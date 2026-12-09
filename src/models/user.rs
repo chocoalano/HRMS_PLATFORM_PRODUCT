@@ -28,7 +28,14 @@ pub struct User {
 }
 
 impl Account for User {
+    /// A deleted account stays anonymised: a late sync must not write the person's data back.
     async fn sync(identity: &Identity) -> laravel::Result<Self> {
+        if let Some(user) = User::first_where(User::sub.eq(identity.sub.as_str())).await?
+            && user.deleted_at.is_some()
+        {
+            return Ok(user);
+        }
+
         let name = identity.name.clone().unwrap_or_default();
         let email = identity.email.clone().unwrap_or_default();
         let email_verified = identity.email_verified;
@@ -57,12 +64,17 @@ impl Account for User {
             return Ok(());
         };
 
-        update!(Employee::query().filter(Employee::user_id.eq(user.id)) { user_id: None::<u64> }).await?;
-        update!(User::query().filter(User::id.eq(user.id)) {
-            name: "Akun dihapus",
-            email: format!("deleted-{}@deleted.invalid", user.id),
-            email_verified: false,
-            deleted_at: Some(laravel::now().timestamp()),
+        laravel::db::transaction(async |_| {
+            update!(Employee::query().filter(Employee::user_id.eq(user.id)) { user_id: None::<u64> }).await?;
+            update!(User::query().filter(User::id.eq(user.id)) {
+                name: "Akun dihapus",
+                email: format!("deleted-{}@deleted.invalid", user.id),
+                email_verified: false,
+                deleted_at: Some(laravel::now().timestamp()),
+            })
+            .await?;
+
+            Ok(())
         })
         .await?;
 

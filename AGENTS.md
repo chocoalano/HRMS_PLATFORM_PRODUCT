@@ -9,7 +9,7 @@ HRMS is a Laravel for Rust application for employee records, import/export, and 
 - `src/http/handlers/` — Request handlers organized by resource.
 - `src/http/middleware/` — Application middleware (including `HandleInertiaRequests`).
 - `src/models/` — Database models and factories.
-- `src/testing.rs` — Test application setup (`app::testing::create`), in-memory SQLite.
+- `src/testing.rs` — Test application configuration (`app::testing::configure`), in-memory SQLite. Do not call `app::testing::create` from tests: the SSO provider needs the `SSO_SAS_*` settings, so tests start from `tests/common::create` (which adds a `FakePlatform`'s env) and sign in with `tests/common::sign_in`.
 - `database/migrations/` — Migrations.
 - `resources/js/pages/` — Inertia Vue page components.
 - `resources/views/app.html` — Root HTML template.

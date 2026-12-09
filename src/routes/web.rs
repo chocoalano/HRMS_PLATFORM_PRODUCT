@@ -2,14 +2,21 @@ use laravel::auth::Authenticate;
 use laravel::prelude::*;
 use sso_sas::Verify;
 
-use crate::http::handlers::sessions;
+use crate::http::handlers::{dashboards, sessions, welcomes, workspaces};
+use crate::http::middleware::resolve_workspace;
 use crate::models::User;
 
 pub fn routes(route: &mut Router) {
-    route.get("/", sessions::welcome);
+    route.get("/", welcomes::show);
     route.get("/login", sessions::login);
 
     route.middleware((Authenticate, Verify::<User>::new())).group(|route| {
-        route.get("/dashboard", sessions::dashboard);
+        route.get("/workspaces", workspaces::index);
+        route.post("/workspace", workspaces::store);
+
+        // Everything below works on a tenant's data, so it needs the tenant the platform allows.
+        route.middleware(resolve_workspace).group(|route| {
+            route.get("/dashboard", dashboards::show);
+        });
     });
 }

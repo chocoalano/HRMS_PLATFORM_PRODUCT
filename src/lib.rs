@@ -1,3 +1,4 @@
+pub mod actions;
 mod app;
 pub mod http;
 pub mod models;

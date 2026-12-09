@@ -30,20 +30,56 @@ pub fn platform() -> FakePlatform {
     platform
 }
 
-pub fn sso_tenant(id: &str, app_role: &str) -> sso_sas::Tenant {
+/// Platform tenants have UUID ids. The tests name them by slug and keep this lookup so that code
+/// which keys a tenant by its slug or name instead of its id fails.
+pub fn tenant_id(slug: &str) -> &'static str {
+    match slug {
+        "maju-jaya" => "6f1c2a52-8d0e-4c1b-9a57-3e0d1b7a4c11",
+        "sentosa" => "b2e49d7c-51f3-4a86-8c2d-70a1f5e9d322",
+        "kencana" => "0d83f6a1-c4b7-4e29-b615-9f2a8d3c7e33",
+        other => panic!("`{other}` is not a tenant the tests know"),
+    }
+}
+
+/// The platform's tenant for a readable slug, with the name a person sees (`Maju Jaya`).
+pub fn sso_tenant(slug: &str, app_role: &str) -> sso_sas::Tenant {
     let mut permissions = vec!["hrms.access".to_owned()];
     if app_role == "admin" {
         permissions.push("hrms.manage".to_owned());
     }
 
+    let name = slug
+        .split('-')
+        .map(|word| word[..1].to_uppercase() + &word[1..])
+        .collect::<Vec<_>>()
+        .join(" ");
+
     sso_sas::Tenant {
-        id: id.to_owned(),
-        slug: Some(id.to_owned()),
-        name: Some(id.to_owned()),
+        id: tenant_id(slug).to_owned(),
+        slug: Some(slug.to_owned()),
+        name: Some(name),
         role: "member".to_owned(),
         app_role: Some(app_role.to_owned()),
         permissions,
     }
+}
+
+/// The platform tells the application a person's access changed, so the next request asks again.
+pub async fn access_changed(app: &Application, platform: &FakePlatform, sub: &str) {
+    push_event(
+        app,
+        &platform.event_token(sub, "access-changed", serde_json::json!({ "tenants": ["changed"] })),
+    )
+    .await
+    .assert_status(202);
+}
+
+/// Posts a security event token the way the platform does.
+pub async fn push_event(app: &Application, token: &str) -> TestResponse {
+    app.post("/api/sso-sas/events")
+        .header("content-type", "application/secevent+jwt")
+        .body(token.to_owned())
+        .await
 }
 
 /// Goes to the platform and comes back with its code, the way a browser does.

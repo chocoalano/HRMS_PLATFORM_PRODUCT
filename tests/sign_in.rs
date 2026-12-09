@@ -1,20 +1,14 @@
 mod common;
 
 use app::models::{Employee, Tenant, User};
-use common::{create, platform, sign_in};
+use common::{create, platform, push_event, sign_in};
 use laravel::model::create;
 use laravel::testing::prelude::*;
 use serde_json::json;
+use sso_sas::{Account, Identity};
 
 async fn user_by_sub(sub: &str) -> laravel::Result<User> {
     Ok(User::first_where(User::sub.eq(sub)).await?.expect("the user exists"))
-}
-
-async fn push_event(app: &Application, token: &str) -> laravel::testing::TestResponse {
-    app.post("/api/sso-sas/events")
-        .header("content-type", "application/secevent+jwt")
-        .body(token.to_owned())
-        .await
 }
 
 #[laravel::test(app = create)]
@@ -35,7 +29,7 @@ async fn a_signed_in_person_is_taken_from_the_welcome_page_to_the_dashboard(app:
     let platform = platform();
     let _fake = platform.serve();
 
-    let signed_in = sign_in(&app, &platform, "sub-sari").await;
+    let signed_in = sign_in(&app, &platform, "sub-budi").await;
     app.get("/")
         .with_cookies_from(&signed_in)
         .await
@@ -60,6 +54,7 @@ async fn signing_in_creates_the_user_by_sub_and_updates_it_later(app: Applicatio
     let user = user_by_sub("sub-sari").await?;
     assert_eq!(user.name, "Sari Wijaya");
     assert_eq!(user.email, "sari@example.test");
+    assert!(user.email_verified);
     first.assert_authenticated_as(&user);
 
     platform.rename("sub-sari", "Sari Kusuma");
@@ -133,7 +128,7 @@ async fn an_account_deleted_event_anonymises_the_user_and_unlinks_the_employee(
 
     let gone = user_by_sub("sub-sari").await?;
     assert!(gone.deleted_at.is_some());
-    assert_ne!(gone.name, "Sari Wijaya");
+    assert_eq!(gone.name, "Akun dihapus");
     assert!(!gone.email.contains("sari"));
     assert!(!gone.email_verified);
 
@@ -154,14 +149,14 @@ async fn revoked_platform_access_ends_the_session(app: Application) {
     let platform = platform();
     let _fake = platform.serve();
 
-    let signed_in = sign_in(&app, &platform, "sub-sari").await;
+    let signed_in = sign_in(&app, &platform, "sub-budi").await;
     app.get("/dashboard").with_cookies_from(&signed_in).await.assert_ok();
 
     // The platform tells the application when someone loses every tenant; asking again alone would not end it.
-    platform.grant("sub-sari", vec![]);
+    platform.grant("sub-budi", vec![]);
     push_event(
         &app,
-        &platform.event_token("sub-sari", "access-changed", json!({ "tenants": [] })),
+        &platform.event_token("sub-budi", "access-changed", json!({ "tenants": [] })),
     )
     .await
     .assert_status(202);
@@ -170,4 +165,33 @@ async fn revoked_platform_access_ends_the_session(app: Application) {
         .with_cookies_from(&signed_in)
         .await
         .assert_redirect_contains("/auth/sso-sas/redirect");
+}
+
+#[laravel::test(app = create)]
+async fn a_deleted_account_is_not_filled_in_again_by_a_later_sync(app: Application) -> laravel::Result<()> {
+    let platform = platform();
+    let _fake = platform.serve();
+    sign_in(&app, &platform, "sub-budi").await;
+    push_event(&app, &platform.event_token("sub-budi", "account-deleted", json!({})))
+        .await
+        .assert_status(202);
+    let gone = user_by_sub("sub-budi").await?;
+
+    let synced = User::sync(&Identity {
+        sub: "sub-budi".to_owned(),
+        name: Some("Sari Wijaya".to_owned()),
+        email: Some("sari@example.test".to_owned()),
+        email_verified: true,
+        tenants: vec![],
+    })
+    .await?;
+
+    assert_eq!(synced.id, gone.id);
+    let after = user_by_sub("sub-budi").await?;
+    assert_eq!(after.name, "Akun dihapus");
+    assert_eq!(after.email, gone.email);
+    assert!(!after.email_verified);
+    assert!(after.deleted_at.is_some());
+
+    Ok(())
 }
