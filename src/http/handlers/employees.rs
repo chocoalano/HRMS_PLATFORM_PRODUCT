@@ -17,9 +17,8 @@ use crate::models::{Employee, EmployeeFilters, EmployeeStatus};
 const PER_PAGE: u64 = 25;
 const NUMBER_TAKEN: &str = "Nomor karyawan sudah dipakai.";
 
-/// What the form for a new employee and for a changed one submit. `tenant` is the platform tenant
-/// the form was opened for. `tenant_id`, `user_id` and `deleted_at` are not here, so no request
-/// can set them.
+/// What the form for a new employee and for a changed one submit. `tenant_id`, `user_id` and
+/// `deleted_at` are not here, so no request can set them.
 #[laravel::input(fills = Employee)]
 pub struct EmployeeForm {
     #[validate(
@@ -76,8 +75,6 @@ pub struct EmployeeForm {
         label = "Alamat"
     )]
     address: Option<String>,
-    #[fill(skip)]
-    tenant: Option<String>,
 }
 
 impl ValidatesRequest for EmployeeForm {
@@ -91,11 +88,10 @@ impl ValidatesRequest for EmployeeForm {
     }
 }
 
-/// The request that deletes an employee. It carries only the tenant the page was opened for.
+/// The request that deletes an employee. It carries nothing but the tenant the page was opened for,
+/// which `allowed` reads.
 #[laravel::input]
-pub struct Removal {
-    tenant: Option<String>,
-}
+pub struct Removal {}
 
 impl ValidatesRequest for Removal {
     async fn authorize(request: &Request) -> laravel::Result<bool> {
@@ -103,11 +99,21 @@ impl ValidatesRequest for Removal {
     }
 }
 
-/// Judges a form before it is read, so that someone who may not write is refused with `403`
-/// whatever they send.
+/// The platform tenant a form was opened for, sent back in the field `tenant`.
+#[laravel::input]
+struct OpenedFor {
+    tenant: Option<String>,
+}
+
+/// Judges a write before its fields are validated: someone who may not write is refused with `403`
+/// whatever they send, and a form opened for another tenant with `409` even when its fields are
+/// wrong, so that a correction sent from a stale tab can never reach the tenant chosen since.
 async fn allowed(request: &Request, needed: &str) -> laravel::Result<bool> {
     let workspace = request.extension::<Workspace>().or_abort(500)?;
     workspace.authorize(needed).await?;
+
+    let opened_for = request.parse::<OpenedFor>().ok().and_then(|form| form.tenant);
+    workspace.confirm(opened_for.as_deref().unwrap_or_default())?;
 
     Ok(true)
 }
@@ -167,6 +173,7 @@ pub async fn index(workspace: Workspace, Query(filters): Query<EmployeeFilters>)
     Ok(inertia::render(
         "employees/Index",
         props! {
+            tenant => workspace.tenant.sso_tenant_id.clone(),
             employees => employees,
             filters => filters,
             statuses => statuses(),
@@ -182,26 +189,31 @@ pub async fn create(workspace: Workspace) -> laravel::Result<Page> {
 }
 
 pub async fn store(workspace: Workspace, Valid(form): Valid<EmployeeForm>) -> laravel::Result<Redirect> {
-    workspace.confirm(form.tenant.as_deref().unwrap_or_default())?;
     if number_taken(&workspace, &form.employee_number, None).await? {
         invalid!(employee_number => NUMBER_TAKEN);
     }
 
     let tenant_id = workspace.tenant.id;
-    let employee = match create!(Employee { tenant_id, ..&form }).await {
+    let created = db::transaction(async |_| {
+        let employee = create!(Employee { tenant_id, ..&form }).await?;
+        audit::record(
+            &workspace.tenant,
+            Some(&workspace.user),
+            "employee.created",
+            &employee.employee_number,
+            json!({ "employee_number": employee.employee_number }),
+        )
+        .await?;
+
+        Ok(employee)
+    })
+    .await;
+    let employee = match created {
         Ok(employee) => employee,
         // Someone took the number between the check and the write.
         Err(error) if db::is_unique_violation(&error) => invalid!(employee_number => NUMBER_TAKEN),
         Err(error) => return Err(error),
     };
-    audit::record(
-        &workspace.tenant,
-        Some(&workspace.user),
-        "employee.created",
-        &employee.employee_number,
-        json!({ "employee_number": employee.employee_number }),
-    )
-    .await?;
     inertia::flash("toast", "Karyawan ditambahkan.")?;
 
     Ok(Redirect::to(format!("/employees/{}", employee.id)).status(303))
@@ -214,6 +226,7 @@ pub async fn show(workspace: Workspace, Params(id): Params<u64>) -> laravel::Res
     Ok(inertia::render(
         "employees/Show",
         props! {
+            tenant => workspace.tenant.sso_tenant_id.clone(),
             employee => EmployeeView::from(employee),
             can => abilities(&workspace).await?,
         },
@@ -232,7 +245,6 @@ pub async fn update(
     Params(id): Params<u64>,
     Valid(form): Valid<EmployeeForm>,
 ) -> laravel::Result<Redirect> {
-    workspace.confirm(form.tenant.as_deref().unwrap_or_default())?;
     let mut employee = find(&workspace, id).await?;
     if number_taken(&workspace, &form.employee_number, Some(employee.id)).await? {
         invalid!(employee_number => NUMBER_TAKEN);
@@ -240,19 +252,24 @@ pub async fn update(
 
     let fields = changed_fields(&employee, &form);
     if !fields.is_empty() {
-        match update!(employee { ..&form }).await {
-            Ok(_) => {}
+        let saved = db::transaction(async |_| {
+            update!(employee { ..&form }).await?;
+
+            audit::record(
+                &workspace.tenant,
+                Some(&workspace.user),
+                "employee.updated",
+                &employee.employee_number,
+                json!({ "fields": fields }),
+            )
+            .await
+        })
+        .await;
+        match saved {
+            Ok(()) => {}
             Err(error) if db::is_unique_violation(&error) => invalid!(employee_number => NUMBER_TAKEN),
             Err(error) => return Err(error),
         }
-        audit::record(
-            &workspace.tenant,
-            Some(&workspace.user),
-            "employee.updated",
-            &employee.employee_number,
-            json!({ "fields": fields }),
-        )
-        .await?;
     }
     inertia::flash("toast", "Perubahan disimpan.")?;
 
@@ -262,22 +279,25 @@ pub async fn update(
 pub async fn destroy(
     workspace: Workspace,
     Params(id): Params<u64>,
-    Valid(removal): Valid<Removal>,
+    Valid(_): Valid<Removal>,
 ) -> laravel::Result<Redirect> {
-    workspace.confirm(removal.tenant.as_deref().unwrap_or_default())?;
     let mut employee = find(&workspace, id).await?;
 
-    update!(employee {
-        deleted_at: laravel::now().timestamp()
+    db::transaction(async |_| {
+        update!(employee {
+            deleted_at: laravel::now().timestamp()
+        })
+        .await?;
+
+        audit::record(
+            &workspace.tenant,
+            Some(&workspace.user),
+            "employee.deleted",
+            &employee.employee_number,
+            json!({ "employee_number": employee.employee_number }),
+        )
+        .await
     })
-    .await?;
-    audit::record(
-        &workspace.tenant,
-        Some(&workspace.user),
-        "employee.deleted",
-        &employee.employee_number,
-        json!({ "employee_number": employee.employee_number }),
-    )
     .await?;
     inertia::flash("toast", "Karyawan dihapus.")?;
 

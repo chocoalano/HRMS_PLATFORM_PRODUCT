@@ -1100,10 +1100,144 @@ async fn pages_are_told_what_the_person_may_do(app: Application) {
         .assert_inertia()
         .equals("can.create", false)
         .equals("can.update", true)
-        .equals("can.delete", false);
+        .equals("can.delete", false)
+        .equals("tenant", tenant_id("maju-jaya"));
     budi.get(&app, format!("/employees/{}", target.id))
         .await
         .assert_inertia()
+        .equals("tenant", tenant_id("maju-jaya"))
         .equals("can.update", true)
         .equals("can.delete", false);
+}
+
+#[laravel::test(app = create)]
+async fn a_stale_tab_is_refused_even_when_its_fields_are_wrong(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let sari = work_in(&app, &platform, "sub-sari", "maju-jaya").await;
+    grant(&sari, "maju-jaya", &[VIEW, CREATE, UPDATE, DELETE]).await;
+    let mine = employee("maju-jaya", "E-001", "Andi").await;
+    let stale = tenant_id("sentosa");
+
+    // An invalid body must not turn into "fix the errors and send it again" in the wrong tenant.
+    app.post("/employees")
+        .with_cookies_from(&sari.cookies)
+        .from("/employees/create")
+        .form([("tenant", stale), ("employee_number", ""), ("status", "retired")])
+        .await
+        .assert_status(409);
+    app.put(format!("/employees/{}", mine.id))
+        .with_cookies_from(&sari.cookies)
+        .from(&format!("/employees/{}/edit", mine.id))
+        .form([("tenant", stale), ("full_name", ""), ("email", "bukan-email")])
+        .await
+        .assert_status(409);
+    app.patch(format!("/employees/{}", mine.id))
+        .with_cookies_from(&sari.cookies)
+        .form([("tenant", stale)])
+        .await
+        .assert_status(409);
+    app.post("/employees")
+        .with_cookies_from(&sari.cookies)
+        .form([("employee_number", "")])
+        .await
+        .assert_status(409);
+    app.delete(format!("/employees/{}", mine.id))
+        .with_cookies_from(&sari.cookies)
+        .form([("tenant", stale), ("junk", "x")])
+        .await
+        .assert_status(409);
+    // Not even an id of this tenant that does not exist (or is another tenant's) is told apart first.
+    app.delete(format!("/employees/{}", mine.id + 1000))
+        .with_cookies_from(&sari.cookies)
+        .form([("tenant", stale)])
+        .await
+        .assert_status(409);
+
+    assert_eq!(count_in("maju-jaya").await, 1);
+    assert_eq!(Employee::find_or_fail(mine.id).await.unwrap().full_name, "Andi");
+    assert!(AuditEvent::query().get().await.unwrap().is_empty());
+
+    // The right tenant with an invalid body is an ordinary validation error.
+    app.post("/employees")
+        .with_cookies_from(&sari.cookies)
+        .from("/employees/create")
+        .form([("tenant", tenant_id("maju-jaya")), ("employee_number", "")])
+        .await
+        .assert_redirect_back_with_errors(&["employee_number"]);
+}
+
+#[laravel::test(app = create)]
+async fn a_forbidden_person_gets_403_before_the_stale_tab_check(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let budi = work_in(&app, &platform, "sub-budi", "maju-jaya").await;
+    let target = employee("maju-jaya", "E-001", "Andi").await;
+
+    app.post("/employees")
+        .with_cookies_from(&budi.cookies)
+        .form([("tenant", tenant_id("sentosa"))])
+        .await
+        .assert_forbidden();
+    app.put(format!("/employees/{}", target.id))
+        .with_cookies_from(&budi.cookies)
+        .form([("tenant", tenant_id("sentosa"))])
+        .await
+        .assert_forbidden();
+    app.delete(format!("/employees/{}", target.id))
+        .with_cookies_from(&budi.cookies)
+        .form([("tenant", tenant_id("sentosa"))])
+        .await
+        .assert_forbidden();
+}
+
+/// Without a trail a write must not happen: the audit table is taken away, so every write fails.
+#[laravel::test(app = create)]
+async fn a_write_whose_audit_event_fails_is_not_kept(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let budi = work_in(&app, &platform, "sub-budi", "maju-jaya").await;
+    grant(&budi, "maju-jaya", &[CREATE, UPDATE, DELETE]).await;
+    let target = employee_in("maju-jaya", "E-001", "Andi", "Keuangan", EmployeeStatus::Active).await;
+    laravel::db::query!("DROP TABLE audit_events")
+        .statement()
+        .await
+        .unwrap();
+
+    app.post("/employees")
+        .with_cookies_from(&budi.cookies)
+        .form(form("maju-jaya", "E-002", "Baru"))
+        .await
+        .assert_internal_server_error();
+    assert_eq!(count_in("maju-jaya").await, 1);
+
+    app.put(format!("/employees/{}", target.id))
+        .with_cookies_from(&budi.cookies)
+        .form(with(form("maju-jaya", "E-001", "Diubah"), "department", "Produksi"))
+        .await
+        .assert_internal_server_error();
+    let unchanged = Employee::find_or_fail(target.id).await.unwrap();
+    assert_eq!(unchanged.full_name, "Andi");
+    assert_eq!(unchanged.department.as_deref(), Some("Keuangan"));
+
+    app.delete(format!("/employees/{}", target.id))
+        .with_cookies_from(&budi.cookies)
+        .form([("tenant", tenant_id("maju-jaya"))])
+        .await
+        .assert_internal_server_error();
+    assert!(Employee::find_or_fail(target.id).await.unwrap().deleted_at.is_none());
+
+    // The number of the failed create is not left taken.
+    laravel::db::query!(
+        "CREATE TABLE audit_events (id integer primary key autoincrement, tenant_id bigint not null, actor_user_id bigint, action text not null, subject text, meta text not null default '{{}}', created_at text not null default CURRENT_TIMESTAMP)"
+    )
+    .statement()
+    .await
+    .unwrap();
+    app.post("/employees")
+        .with_cookies_from(&budi.cookies)
+        .form(form("maju-jaya", "E-002", "Baru"))
+        .await
+        .assert_redirect();
+    assert_eq!(count_in("maju-jaya").await, 2);
 }
