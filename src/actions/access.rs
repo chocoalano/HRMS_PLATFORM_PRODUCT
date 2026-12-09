@@ -90,11 +90,18 @@ pub async fn ensure_tenant(tenant: &Tenant) -> laravel::Result<()> {
             registrar.find_or_create_role(name, GUARD, Some(&team)).await,
             registrar.find_role(name, GUARD, Some(&team)).await,
         )?;
-        registrar
-            .role(&role)
-            .await?
-            .give_permissions_to(permissions.iter().copied())
-            .await?;
+        // Spatie reads what the role holds, then inserts what is missing with a plain INSERT, so a
+        // request attaching the same set at the same moment can make this one hit the primary key
+        // of `role_has_permissions`. That attempt rolls back whole; the second one finds the
+        // winner's rows and has nothing left to add.
+        once_more_on_race(|| async {
+            registrar
+                .role(&role)
+                .await?
+                .give_permissions_to(permissions.iter().copied())
+                .await
+        })
+        .await?;
     }
 
     Ok(())
@@ -170,6 +177,20 @@ fn known(names: &[String], allowed: &[&str]) -> Vec<String> {
     kept.dedup();
 
     kept
+}
+
+/// Runs `attempt`; if it lost a race (a unique violation), runs it once more. The attempt must be
+/// a whole transaction of its own, since on Postgres a violation aborts the transaction it is in.
+#[doc(hidden)]
+pub async fn once_more_on_race<T, F, Fut>(mut attempt: F) -> laravel::Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = laravel::Result<T>>,
+{
+    match attempt().await {
+        Err(error) if db::is_unique_violation(&error) => attempt().await,
+        other => other,
+    }
 }
 
 /// The row created, or after losing a race to create it, the one the winner created.

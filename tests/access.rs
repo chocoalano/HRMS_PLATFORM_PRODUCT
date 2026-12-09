@@ -419,3 +419,72 @@ async fn audit_record_is_scoped_to_the_tenant(_app: Application) -> laravel::Res
 
     Ok(())
 }
+
+#[laravel::test(app = create)]
+async fn ensure_tenant_completes_the_permissions_a_role_already_partly_holds(_app: Application) -> laravel::Result<()> {
+    let tenant = tenant(tenant_id("maju-jaya")).await?;
+    access::ensure_tenant(&tenant).await?;
+
+    // What a request that got there first, or a crashed one, leaves behind.
+    let registrar = laravel::resolve::<Registrar<TeamRole>>().await?;
+    let team = tenant.id.to_string();
+    let manager = registrar.find_role("hr_manager", "web", Some(&team)).await?;
+    let officer = registrar.find_role("hr_officer", "web", Some(&team)).await?;
+    registrar
+        .role(&manager)
+        .await?
+        .sync_permissions(["employees.view", "employees.create"])
+        .await?;
+    registrar
+        .role(&officer)
+        .await?
+        .sync_permissions(Vec::<String>::new())
+        .await?;
+
+    access::ensure_tenant(&tenant).await?;
+
+    assert_eq!(holds(&tenant, "hr_manager").await?.len(), 6);
+    assert_eq!(holds(&tenant, "hr_officer").await?.len(), 5);
+    assert_eq!(holds(&tenant, "employee").await?, ["self.update", "self.view"]);
+    assert_eq!(role_count(&tenant).await?, 3);
+
+    Ok(())
+}
+
+/// The lost race itself cannot be staged on SQLite, which runs one writer at a time. What decides
+/// the outcome is how a unique violation is met, so that is driven here with a real one.
+#[laravel::test(app = create)]
+async fn a_lost_race_is_retried_once_and_only_once(_app: Application) -> laravel::Result<()> {
+    let id = tenant_id("maju-jaya");
+    tenant(id).await?;
+
+    let mut attempts = 0;
+    let settled = access::once_more_on_race(|| {
+        attempts += 1;
+        let first = attempts == 1;
+        async move { if first { tenant(id).await.map(|_| ()) } else { Ok(()) } }
+    })
+    .await;
+    assert!(settled.is_ok());
+    assert_eq!(attempts, 2);
+
+    let mut attempts = 0;
+    let failed = access::once_more_on_race(|| {
+        attempts += 1;
+        async { tenant(id).await.map(|_| ()) }
+    })
+    .await;
+    assert!(failed.is_err());
+    assert_eq!(attempts, 2);
+
+    let mut attempts = 0;
+    let other = access::once_more_on_race(|| {
+        attempts += 1;
+        async { Err::<(), _>(laravel::Error::msg("not a race")) }
+    })
+    .await;
+    assert!(other.is_err());
+    assert_eq!(attempts, 1);
+
+    Ok(())
+}
