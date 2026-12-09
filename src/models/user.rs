@@ -1,7 +1,10 @@
 use laravel::auth::{Authenticatable, RememberToken};
 use laravel::hash::PasswordHash;
-use laravel::model::model;
+use laravel::model::{create, model, update};
 use laravel::time::Timestamp;
+use sso_sas::{Account, Identity};
+
+use crate::models::Employee;
 
 /// A person known to the SSO platform. HRMS never holds a password for them.
 #[model]
@@ -22,4 +25,47 @@ pub struct User {
     pub deleted_at: Option<Timestamp>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
+}
+
+impl Account for User {
+    async fn sync(identity: &Identity) -> laravel::Result<Self> {
+        let name = identity.name.clone().unwrap_or_default();
+        let email = identity.email.clone().unwrap_or_default();
+        let email_verified = identity.email_verified;
+
+        User::update_or_create(
+            User::sub.eq(identity.sub.as_str()),
+            create!(User {
+                name,
+                email,
+                email_verified,
+                ..
+            }),
+        )
+        .await
+    }
+
+    async fn suspended(sub: &str, suspended: bool) -> laravel::Result<()> {
+        update!(User::query().filter(User::sub.eq(sub)) { suspended }).await?;
+        Ok(())
+    }
+
+    /// The row stays so that audit events keep pointing at someone, but it no longer says who.
+    /// The employees HR linked to it are HR's data and stay, unlinked.
+    async fn deleted(sub: &str) -> laravel::Result<()> {
+        let Some(user) = User::first_where(User::sub.eq(sub)).await? else {
+            return Ok(());
+        };
+
+        update!(Employee::query().filter(Employee::user_id.eq(user.id)) { user_id: None::<u64> }).await?;
+        update!(User::query().filter(User::id.eq(user.id)) {
+            name: "Akun dihapus",
+            email: format!("deleted-{}@deleted.invalid", user.id),
+            email_verified: false,
+            deleted_at: Some(laravel::now().timestamp()),
+        })
+        .await?;
+
+        Ok(())
+    }
 }

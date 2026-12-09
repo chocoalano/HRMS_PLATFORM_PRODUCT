@@ -1,0 +1,173 @@
+mod common;
+
+use app::models::{Employee, Tenant, User};
+use common::{create, platform, sign_in};
+use laravel::model::create;
+use laravel::testing::prelude::*;
+use serde_json::json;
+
+async fn user_by_sub(sub: &str) -> laravel::Result<User> {
+    Ok(User::first_where(User::sub.eq(sub)).await?.expect("the user exists"))
+}
+
+async fn push_event(app: &Application, token: &str) -> laravel::testing::TestResponse {
+    app.post("/api/sso-sas/events")
+        .header("content-type", "application/secevent+jwt")
+        .body(token.to_owned())
+        .await
+}
+
+#[laravel::test(app = create)]
+async fn login_redirects_to_the_platform(app: Application) {
+    app.get("/login")
+        .await
+        .assert_redirect_contains("/auth/sso-sas/redirect");
+}
+
+#[laravel::test(app = create)]
+async fn a_guest_is_sent_to_login(app: Application) {
+    app.get("/dashboard").await.assert_redirect_contains("/login");
+    app.get("/").await.assert_ok().assert_inertia().component("Welcome");
+}
+
+#[laravel::test(app = create)]
+async fn a_signed_in_person_is_taken_from_the_welcome_page_to_the_dashboard(app: Application) -> laravel::Result<()> {
+    let platform = platform();
+    let _fake = platform.serve();
+
+    let signed_in = sign_in(&app, &platform, "sub-sari").await;
+    app.get("/")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_redirect_contains("/dashboard");
+    app.get("/dashboard")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Dashboard");
+
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn signing_in_creates_the_user_by_sub_and_updates_it_later(app: Application) -> laravel::Result<()> {
+    let platform = platform();
+    let _fake = platform.serve();
+
+    let first = sign_in(&app, &platform, "sub-sari").await;
+    first.assert_redirect();
+    let user = user_by_sub("sub-sari").await?;
+    assert_eq!(user.name, "Sari Wijaya");
+    assert_eq!(user.email, "sari@example.test");
+    first.assert_authenticated_as(&user);
+
+    platform.rename("sub-sari", "Sari Kusuma");
+    sign_in(&app, &platform, "sub-sari").await;
+
+    assert_eq!(User::query().count().await?, 1);
+    assert_eq!(user_by_sub("sub-sari").await?.name, "Sari Kusuma");
+
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn there_is_no_register_route(app: Application) {
+    app.get("/register").await.assert_not_found();
+    app.post("/register").await.assert_not_found();
+}
+
+#[laravel::test(app = create)]
+async fn a_suspended_account_event_marks_the_user(app: Application) -> laravel::Result<()> {
+    let platform = platform();
+    let _fake = platform.serve();
+    sign_in(&app, &platform, "sub-sari").await;
+
+    push_event(&app, &platform.event_token("sub-sari", "account-suspended", json!({})))
+        .await
+        .assert_status(202);
+    assert!(user_by_sub("sub-sari").await?.suspended);
+
+    push_event(&app, &platform.event_token("sub-sari", "account-restored", json!({})))
+        .await
+        .assert_status(202);
+    assert!(!user_by_sub("sub-sari").await?.suspended);
+
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn an_account_deleted_event_anonymises_the_user_and_unlinks_the_employee(
+    app: Application,
+) -> laravel::Result<()> {
+    let platform = platform();
+    let _fake = platform.serve();
+    sign_in(&app, &platform, "sub-sari").await;
+    sign_in(&app, &platform, "sub-budi").await;
+    let sari = user_by_sub("sub-sari").await?;
+    let budi = user_by_sub("sub-budi").await?;
+
+    let tenant = create!(Tenant {
+        sso_tenant_id: "maju-jaya",
+        name: "Maju Jaya",
+    })
+    .await?;
+    let employee = create!(Employee {
+        tenant_id: tenant.id,
+        employee_number: "EMP-001",
+        full_name: "Sari Wijaya",
+        user_id: Some(sari.id),
+    })
+    .await?;
+    let other = create!(Employee {
+        tenant_id: tenant.id,
+        employee_number: "EMP-002",
+        full_name: "Budi Santoso",
+        user_id: Some(budi.id),
+    })
+    .await?;
+
+    push_event(&app, &platform.event_token("sub-sari", "account-deleted", json!({})))
+        .await
+        .assert_status(202);
+
+    let gone = user_by_sub("sub-sari").await?;
+    assert!(gone.deleted_at.is_some());
+    assert_ne!(gone.name, "Sari Wijaya");
+    assert!(!gone.email.contains("sari"));
+    assert!(!gone.email_verified);
+
+    let kept = Employee::find(employee.id).await?.expect("the employee stays");
+    assert_eq!(kept.user_id, None);
+    assert_eq!(kept.full_name, "Sari Wijaya");
+    assert_eq!(Employee::find(other.id).await?.unwrap().user_id, Some(budi.id));
+
+    let untouched = user_by_sub("sub-budi").await?;
+    assert_eq!(untouched.name, "Budi Santoso");
+    assert!(untouched.deleted_at.is_none());
+
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn revoked_platform_access_ends_the_session(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+
+    let signed_in = sign_in(&app, &platform, "sub-sari").await;
+    app.get("/dashboard").with_cookies_from(&signed_in).await.assert_ok();
+
+    // The platform tells the application when someone loses every tenant; asking again alone would not end it.
+    platform.grant("sub-sari", vec![]);
+    push_event(
+        &app,
+        &platform.event_token("sub-sari", "access-changed", json!({ "tenants": [] })),
+    )
+    .await
+    .assert_status(202);
+
+    app.get("/dashboard")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_redirect_contains("/auth/sso-sas/redirect");
+}

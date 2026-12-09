@@ -1,4 +1,7 @@
+mod common;
+
 use app::models::{AuditEvent, Employee, EmployeeStatus, Tenant, TenantUser, User};
+use common::create;
 use laravel::db;
 use laravel::model::{Model, create, update};
 use laravel::testing::prelude::*;
@@ -32,7 +35,7 @@ async fn employee(tenant: &Tenant, number: &str) -> laravel::Result<Employee> {
     .await
 }
 
-#[laravel::test]
+#[laravel::test(app = create)]
 async fn employee_number_is_unique_per_tenant(_app: Application) -> laravel::Result<()> {
     let first = tenant("0c1d6f0e-0000-4000-8000-000000000001").await?;
     let second = tenant("0c1d6f0e-0000-4000-8000-000000000002").await?;
@@ -46,7 +49,7 @@ async fn employee_number_is_unique_per_tenant(_app: Application) -> laravel::Res
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = create)]
 async fn sso_tenant_id_is_unique(_app: Application) -> laravel::Result<()> {
     tenant("0c1d6f0e-0000-4000-8000-000000000001").await?;
 
@@ -58,7 +61,7 @@ async fn sso_tenant_id_is_unique(_app: Application) -> laravel::Result<()> {
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = create)]
 async fn user_sub_is_unique(_app: Application) -> laravel::Result<()> {
     user("sub-1").await?;
 
@@ -68,7 +71,7 @@ async fn user_sub_is_unique(_app: Application) -> laravel::Result<()> {
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = create)]
 async fn soft_deleted_employee_keeps_its_number(_app: Application) -> laravel::Result<()> {
     let tenant = tenant("0c1d6f0e-0000-4000-8000-000000000001").await?;
     let mut leaver = employee(&tenant, "EMP-001").await?;
@@ -84,7 +87,7 @@ async fn soft_deleted_employee_keeps_its_number(_app: Application) -> laravel::R
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = create)]
 async fn a_user_joins_a_tenant_once(_app: Application) -> laravel::Result<()> {
     let tenant = tenant("0c1d6f0e-0000-4000-8000-000000000001").await?;
     let user = user("sub-1").await?;
@@ -106,7 +109,7 @@ async fn a_user_joins_a_tenant_once(_app: Application) -> laravel::Result<()> {
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = create)]
 async fn employee_defaults_and_columns_round_trip(app: Application) -> laravel::Result<()> {
     let tenant = tenant("0c1d6f0e-0000-4000-8000-000000000001").await?;
     let linked = user("sub-1").await?;
@@ -140,7 +143,7 @@ async fn employee_defaults_and_columns_round_trip(app: Application) -> laravel::
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = create)]
 async fn user_has_no_password_and_defaults(_app: Application) -> laravel::Result<()> {
     let created = user("sub-1").await?;
 
@@ -152,7 +155,7 @@ async fn user_has_no_password_and_defaults(_app: Application) -> laravel::Result
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = create)]
 async fn audit_event_stores_json_meta(app: Application) -> laravel::Result<()> {
     let tenant = tenant("0c1d6f0e-0000-4000-8000-000000000001").await?;
     let actor = user("sub-1").await?;
@@ -173,7 +176,7 @@ async fn audit_event_stores_json_meta(app: Application) -> laravel::Result<()> {
     Ok(())
 }
 
-#[laravel::test]
+#[laravel::test(app = create)]
 async fn roles_are_held_per_tenant(_app: Application) -> laravel::Result<()> {
     let first = tenant("0c1d6f0e-0000-4000-8000-000000000001").await?;
     let second = tenant("0c1d6f0e-0000-4000-8000-000000000002").await?;
