@@ -1,5 +1,6 @@
 use laravel::axum::extract::FromRequestParts;
 use laravel::axum::http::request::Parts;
+use laravel::db;
 use laravel::model::create;
 use laravel::prelude::Session;
 use sso_sas::Sso;
@@ -47,6 +48,44 @@ impl Workspace {
         session.put(SESSION_KEY, &platform_tenant.id);
 
         let tenant = Self::tenant_for(platform_tenant).await?;
+        Self::visit(&tenant, &user).await?;
+
+        Ok(Some(Self {
+            is_admin: sso.is_admin(&platform_tenant.id),
+            user,
+            tenant,
+        }))
+    }
+
+    /// Notes that the person is here now. The first time they reach a tenant they are listed in it
+    /// and given the `employee` role, both in one transaction so that neither happens without the
+    /// other. Later visits only touch `last_seen_at`, so roles an administrator took away stay away.
+    async fn visit(tenant: &Tenant, user: &User) -> laravel::Result<()> {
+        let here = TenantUser::tenant_id.eq(tenant.id) & TenantUser::user_id.eq(user.id);
+        if TenantUser::query().filter(here.clone()).exists().await? {
+            return Self::touch(tenant, user).await;
+        }
+
+        access::ensure_tenant(tenant).await?;
+        let joined = db::transaction(async |_| {
+            create!(TenantUser {
+                tenant_id: tenant.id,
+                user_id: user.id
+            })
+            .await?;
+
+            access::grant_default_role(tenant, user).await
+        })
+        .await;
+
+        match joined {
+            // Another request of the same person got there first and gave the role.
+            Err(error) if db::is_unique_violation(&error) => Self::touch(tenant, user).await,
+            other => other,
+        }
+    }
+
+    async fn touch(tenant: &Tenant, user: &User) -> laravel::Result<()> {
         TenantUser::update_or_create(
             TenantUser::tenant_id.eq(tenant.id) & TenantUser::user_id.eq(user.id),
             create!(TenantUser {
@@ -55,13 +94,8 @@ impl Workspace {
             }),
         )
         .await?;
-        access::ensure_tenant(&tenant, &user).await?;
 
-        Ok(Some(Self {
-            is_admin: sso.is_admin(&platform_tenant.id),
-            user,
-            tenant,
-        }))
+        Ok(())
     }
 
     /// The local row of a platform tenant, created on first sight and kept in step with the
@@ -95,8 +129,15 @@ impl Workspace {
     }
 
     /// Whether the person holds the permission in this tenant.
-    pub async fn can(&self, _permission: &str) -> laravel::Result<bool> {
-        Ok(false)
+    ///
+    /// Being an administrator of HRMS on the platform gives `permissions.manage` and nothing else:
+    /// whatever else they do with people's data is granted to them like to anyone.
+    pub async fn can(&self, permission: &str) -> laravel::Result<bool> {
+        if self.is_admin && permission == access::permission::PERMISSIONS_MANAGE {
+            return Ok(true);
+        }
+
+        access::can(&self.user, &self.tenant, permission).await
     }
 
     /// Stops the request with `403` unless the person holds the permission in this tenant.

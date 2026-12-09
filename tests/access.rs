@@ -1,0 +1,421 @@
+mod common;
+
+use app::actions::access::{self, permission, role};
+use app::actions::audit;
+use app::http::workspace::Workspace;
+use app::models::{AuditEvent, Tenant, User};
+use common::{create, platform, sign_in, tenant_id};
+use laravel::model::create;
+use laravel::testing::prelude::*;
+use serde_json::json;
+use spatie_permission::{Registrar, TeamRole};
+
+async fn tenant(sso_tenant_id: &str) -> laravel::Result<Tenant> {
+    create!(Tenant {
+        sso_tenant_id: sso_tenant_id,
+        name: "PT Maju Jaya",
+    })
+    .await
+}
+
+async fn user(sub: &str) -> laravel::Result<User> {
+    create!(User {
+        sub: sub,
+        name: "Sari",
+        email: format!("{sub}@example.test"),
+    })
+    .await
+}
+
+fn names(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
+}
+
+/// What a default role of a tenant holds, by name.
+async fn holds(tenant: &Tenant, role: &str) -> laravel::Result<Vec<String>> {
+    let registrar = laravel::resolve::<Registrar<TeamRole>>().await?;
+    let role = registrar.find_role(role, "web", Some(&tenant.id.to_string())).await?;
+    let mut held: Vec<String> = registrar
+        .role(&role)
+        .await?
+        .permissions()
+        .await?
+        .into_iter()
+        .map(|permission| permission.name)
+        .collect();
+    held.sort();
+
+    Ok(held)
+}
+
+async fn role_count(tenant: &Tenant) -> laravel::Result<u64> {
+    TeamRole::query()
+        .filter(TeamRole::team_id.eq(tenant.id as i64))
+        .count()
+        .await
+}
+
+async fn person(sub: &str) -> laravel::Result<User> {
+    User::query().filter(User::sub.eq(sub)).first_or_fail().await
+}
+
+async fn local_tenant(slug: &str) -> laravel::Result<Tenant> {
+    Tenant::query()
+        .filter(Tenant::sso_tenant_id.eq(tenant_id(slug)))
+        .first_or_fail()
+        .await
+}
+
+#[laravel::test(app = create)]
+async fn default_roles_hold_the_documented_permissions(_app: Application) -> laravel::Result<()> {
+    let tenant = tenant(tenant_id("maju-jaya")).await?;
+    access::ensure_tenant(&tenant).await?;
+
+    assert_eq!(holds(&tenant, "employee").await?, ["self.update", "self.view"]);
+    assert_eq!(
+        holds(&tenant, "hr_officer").await?,
+        [
+            "employees.create",
+            "employees.export",
+            "employees.import",
+            "employees.update",
+            "employees.view",
+        ]
+    );
+    assert_eq!(
+        holds(&tenant, "hr_manager").await?,
+        [
+            "employees.create",
+            "employees.delete",
+            "employees.export",
+            "employees.import",
+            "employees.update",
+            "employees.view",
+        ]
+    );
+    assert_eq!(role_count(&tenant).await?, 3);
+
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn no_default_role_holds_permissions_manage(_app: Application) -> laravel::Result<()> {
+    let tenant = tenant(tenant_id("maju-jaya")).await?;
+    access::ensure_tenant(&tenant).await?;
+
+    for name in role::ALL {
+        assert!(
+            !holds(&tenant, name)
+                .await?
+                .contains(&permission::PERMISSIONS_MANAGE.to_owned())
+        );
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn permissions_in_one_tenant_do_not_apply_in_another(_app: Application) -> laravel::Result<()> {
+    let first = tenant(tenant_id("maju-jaya")).await?;
+    let second = tenant(tenant_id("sentosa")).await?;
+    let person = user("sub-1").await?;
+
+    access::sync_access(&person, &first, &names(&["hr_officer"]), &[]).await?;
+
+    assert!(access::can(&person, &first, permission::EMPLOYEES_VIEW).await?);
+    assert!(!access::can(&person, &second, permission::EMPLOYEES_VIEW).await?);
+    assert_eq!(access::roles(&person, &first).await?, ["hr_officer"]);
+    assert!(access::roles(&person, &second).await?.is_empty());
+
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn a_direct_grant_in_one_tenant_does_not_apply_in_another(_app: Application) -> laravel::Result<()> {
+    let first = tenant(tenant_id("maju-jaya")).await?;
+    let second = tenant(tenant_id("sentosa")).await?;
+    let person = user("sub-1").await?;
+
+    access::sync_access(&person, &first, &[], &names(&["employees.export"])).await?;
+
+    assert!(access::can(&person, &first, permission::EMPLOYEES_EXPORT).await?);
+    assert!(!access::can(&person, &second, permission::EMPLOYEES_EXPORT).await?);
+    assert_eq!(access::direct_permissions(&person, &first).await?, ["employees.export"]);
+    assert!(access::direct_permissions(&person, &second).await?.is_empty());
+
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn a_platform_admin_gets_only_permissions_manage(_app: Application) -> laravel::Result<()> {
+    let tenant = tenant(tenant_id("maju-jaya")).await?;
+    let admin = Workspace {
+        user: user("sub-1").await?,
+        tenant,
+        is_admin: true,
+    };
+
+    assert!(admin.can(permission::PERMISSIONS_MANAGE).await?);
+    for other in permission::ALL
+        .into_iter()
+        .filter(|name| *name != permission::PERMISSIONS_MANAGE)
+    {
+        assert!(!admin.can(other).await?, "{other} must be granted explicitly");
+    }
+    admin.authorize(permission::PERMISSIONS_MANAGE).await?;
+    assert!(admin.authorize(permission::EMPLOYEES_VIEW).await.is_err());
+
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn permissions_manage_is_not_given_to_someone_who_is_not_an_admin(_app: Application) -> laravel::Result<()> {
+    let tenant = tenant(tenant_id("maju-jaya")).await?;
+    let member = Workspace {
+        user: user("sub-1").await?,
+        tenant,
+        is_admin: false,
+    };
+    access::sync_access(&member.user, &member.tenant, &names(&["hr_manager"]), &[]).await?;
+
+    assert!(!member.can(permission::PERMISSIONS_MANAGE).await?);
+    assert!(member.can(permission::EMPLOYEES_DELETE).await?);
+
+    member.authorize(permission::EMPLOYEES_DELETE).await?;
+
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn permissions_manage_can_be_granted_directly(_app: Application) -> laravel::Result<()> {
+    let tenant = tenant(tenant_id("maju-jaya")).await?;
+    let member = Workspace {
+        user: user("sub-1").await?,
+        tenant,
+        is_admin: false,
+    };
+    access::sync_access(&member.user, &member.tenant, &[], &names(&["permissions.manage"])).await?;
+
+    assert!(member.can(permission::PERMISSIONS_MANAGE).await?);
+
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn first_visit_gives_the_employee_role_once(app: Application) -> laravel::Result<()> {
+    let platform = platform();
+    let _fake = platform.serve();
+
+    let signed_in = sign_in(&app, &platform, "sub-budi").await;
+    for _ in 0..2 {
+        app.get("/dashboard").with_cookies_from(&signed_in).await.assert_ok();
+    }
+
+    let (budi, tenant) = (person("sub-budi").await?, local_tenant("maju-jaya").await?);
+    assert_eq!(access::roles(&budi, &tenant).await?, ["employee"]);
+    assert!(access::can(&budi, &tenant, permission::SELF_VIEW).await?);
+    assert!(!access::can(&budi, &tenant, permission::EMPLOYEES_VIEW).await?);
+    assert_eq!(role_count(&tenant).await?, 3);
+
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn removing_every_role_is_not_undone_by_the_next_visit(app: Application) -> laravel::Result<()> {
+    let platform = platform();
+    let _fake = platform.serve();
+
+    let signed_in = sign_in(&app, &platform, "sub-budi").await;
+    app.get("/dashboard").with_cookies_from(&signed_in).await.assert_ok();
+
+    let (budi, tenant) = (person("sub-budi").await?, local_tenant("maju-jaya").await?);
+    access::sync_access(&budi, &tenant, &[], &[]).await?;
+    assert!(access::roles(&budi, &tenant).await?.is_empty());
+
+    app.get("/dashboard").with_cookies_from(&signed_in).await.assert_ok();
+    app.get("/dashboard").with_cookies_from(&signed_in).await.assert_ok();
+
+    assert!(access::roles(&budi, &tenant).await?.is_empty());
+    assert!(!access::can(&budi, &tenant, permission::SELF_VIEW).await?);
+
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn the_employee_role_is_given_in_each_tenant_on_its_own_first_visit(app: Application) -> laravel::Result<()> {
+    let platform = platform();
+    let _fake = platform.serve();
+
+    let signed_in = sign_in(&app, &platform, "sub-sari").await;
+    app.post("/workspace")
+        .with_cookies_from(&signed_in)
+        .form([("tenant", tenant_id("maju-jaya"))])
+        .await;
+    app.get("/dashboard").with_cookies_from(&signed_in).await.assert_ok();
+
+    let sari = person("sub-sari").await?;
+    let first = local_tenant("maju-jaya").await?;
+    assert_eq!(access::roles(&sari, &first).await?, ["employee"]);
+
+    app.post("/workspace")
+        .with_cookies_from(&signed_in)
+        .form([("tenant", tenant_id("sentosa"))])
+        .await;
+    app.get("/dashboard").with_cookies_from(&signed_in).await.assert_ok();
+
+    let second = local_tenant("sentosa").await?;
+    assert_eq!(access::roles(&sari, &second).await?, ["employee"]);
+    assert_eq!(access::roles(&sari, &first).await?, ["employee"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn two_first_requests_at_once_give_one_role_and_seed_once(app: Application) -> laravel::Result<()> {
+    let platform = platform();
+    let _fake = platform.serve();
+
+    let signed_in = sign_in(&app, &platform, "sub-budi").await;
+    let (one, two) = tokio::join!(
+        app.get("/dashboard").with_cookies_from(&signed_in),
+        app.get("/dashboard").with_cookies_from(&signed_in),
+    );
+    one.assert_ok();
+    two.assert_ok();
+
+    let (budi, tenant) = (person("sub-budi").await?, local_tenant("maju-jaya").await?);
+    assert_eq!(access::roles(&budi, &tenant).await?, ["employee"]);
+    assert_eq!(role_count(&tenant).await?, 3);
+
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn ensure_tenant_is_idempotent(_app: Application) -> laravel::Result<()> {
+    let tenant = tenant(tenant_id("maju-jaya")).await?;
+    let other = self::tenant(tenant_id("sentosa")).await?;
+
+    access::ensure_tenant(&tenant).await?;
+    access::ensure_tenant(&tenant).await?;
+    let (a, b, c) = tokio::join!(
+        access::ensure_tenant(&other),
+        access::ensure_tenant(&other),
+        access::ensure_tenant(&other),
+    );
+    a?;
+    b?;
+    c?;
+
+    assert_eq!(role_count(&tenant).await?, 3);
+    assert_eq!(role_count(&other).await?, 3);
+    assert_eq!(holds(&tenant, "hr_manager").await?.len(), 6);
+    assert_eq!(holds(&other, "hr_manager").await?.len(), 6);
+
+    let permissions = spatie_permission::Permission::query().count().await?;
+    assert_eq!(permissions, 9);
+
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn unknown_names_are_ignored_by_sync_access(_app: Application) -> laravel::Result<()> {
+    let tenant = tenant(tenant_id("maju-jaya")).await?;
+    let person = user("sub-1").await?;
+
+    access::sync_access(
+        &person,
+        &tenant,
+        &names(&["hr_officer", "superuser"]),
+        &names(&["employees.export", "employees.fly", ""]),
+    )
+    .await?;
+
+    assert_eq!(access::roles(&person, &tenant).await?, ["hr_officer"]);
+    assert_eq!(
+        access::direct_permissions(&person, &tenant).await?,
+        ["employees.export"]
+    );
+    assert!(!access::can(&person, &tenant, "employees.fly").await?);
+
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn sync_access_replaces_what_the_tenant_held_and_nothing_elsewhere(_app: Application) -> laravel::Result<()> {
+    let first = tenant(tenant_id("maju-jaya")).await?;
+    let second = tenant(tenant_id("sentosa")).await?;
+    let person = user("sub-1").await?;
+    let other = user("sub-2").await?;
+
+    access::sync_access(
+        &person,
+        &first,
+        &names(&["hr_manager"]),
+        &names(&["permissions.manage"]),
+    )
+    .await?;
+    access::sync_access(&person, &second, &names(&["hr_officer"]), &names(&["self.view"])).await?;
+    access::sync_access(&other, &first, &names(&["employee"]), &[]).await?;
+
+    access::sync_access(&person, &first, &names(&["employee"]), &[]).await?;
+
+    assert_eq!(access::roles(&person, &first).await?, ["employee"]);
+    assert!(access::direct_permissions(&person, &first).await?.is_empty());
+    assert_eq!(access::roles(&person, &second).await?, ["hr_officer"]);
+    assert_eq!(access::direct_permissions(&person, &second).await?, ["self.view"]);
+    assert_eq!(access::roles(&other, &first).await?, ["employee"]);
+
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn a_user_without_roles_holds_nothing(_app: Application) -> laravel::Result<()> {
+    let tenant = tenant(tenant_id("maju-jaya")).await?;
+    let person = user("sub-1").await?;
+    access::ensure_tenant(&tenant).await?;
+
+    assert!(access::roles(&person, &tenant).await?.is_empty());
+    for name in permission::ALL {
+        assert!(!access::can(&person, &tenant, name).await?);
+    }
+    assert!(!access::can(&person, &tenant, "not.a.permission").await?);
+
+    Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn audit_record_is_scoped_to_the_tenant(_app: Application) -> laravel::Result<()> {
+    let first = tenant(tenant_id("maju-jaya")).await?;
+    let second = tenant(tenant_id("sentosa")).await?;
+    let actor = user("sub-1").await?;
+
+    audit::record(
+        &first,
+        Some(&actor),
+        "access.changed",
+        "user:7",
+        json!({ "roles": ["hr_officer"] }),
+    )
+    .await?;
+    audit::record(&second, None, "employees.imported", "import:1", json!({})).await?;
+
+    let in_first = AuditEvent::query()
+        .filter(AuditEvent::tenant_id.eq(first.id))
+        .get()
+        .await?;
+    assert_eq!(in_first.len(), 1);
+    assert_eq!(in_first[0].action, "access.changed");
+    assert_eq!(in_first[0].actor_user_id, Some(actor.id));
+    assert_eq!(in_first[0].subject.as_deref(), Some("user:7"));
+    assert_eq!(in_first[0].meta.0, json!({ "roles": ["hr_officer"] }));
+
+    let in_second = AuditEvent::query()
+        .filter(AuditEvent::tenant_id.eq(second.id))
+        .get()
+        .await?;
+    assert_eq!(in_second.len(), 1);
+    assert_eq!(in_second[0].actor_user_id, None);
+    assert_eq!(in_second[0].action, "employees.imported");
+
+    Ok(())
+}
