@@ -12,70 +12,10 @@ use serde_json::{Value, json};
 use crate::actions::access::permission;
 use crate::actions::{audit, linking};
 use crate::http::workspace::Workspace;
-use crate::models::{Employee, EmployeeFilters, EmployeeStatus};
+use crate::models::{Employee, EmployeeFilters, EmployeeForm, EmployeeStatus};
 
 const PER_PAGE: u64 = 25;
 const NUMBER_TAKEN: &str = "Nomor karyawan sudah dipakai.";
-
-/// What the form for a new employee and for a changed one submit. `tenant_id`, `user_id` and
-/// `deleted_at` are not here, so no request can set them.
-#[laravel::input(fills = Employee)]
-pub struct EmployeeForm {
-    #[validate(
-        required.message(":Attribute wajib diisi."),
-        max_length(32).message(":Attribute paling banyak :max karakter."),
-        label = "Nomor karyawan"
-    )]
-    employee_number: String,
-    #[validate(
-        required.message(":Attribute wajib diisi."),
-        max_length(160).message(":Attribute paling banyak :max karakter."),
-        label = "Nama lengkap"
-    )]
-    full_name: String,
-    #[transform(lowercase)]
-    #[validate(
-        email.message("Masukkan alamat email yang valid."),
-        max_length(160).message(":Attribute paling banyak :max karakter."),
-        label = "Email"
-    )]
-    email: Option<String>,
-    #[validate(
-        max_length(32).message(":Attribute paling banyak :max karakter."),
-        label = "Telepon"
-    )]
-    phone: Option<String>,
-    #[validate(invalid = "Tanggal lahir tidak valid.", label = "Tanggal lahir")]
-    birth_date: Option<Date>,
-    #[validate(
-        one_of("male", "female").message("Jenis kelamin tidak valid."),
-        label = "Jenis kelamin"
-    )]
-    gender: Option<String>,
-    #[validate(
-        max_length(120).message(":Attribute paling banyak :max karakter."),
-        label = "Departemen"
-    )]
-    department: Option<String>,
-    #[validate(
-        max_length(120).message(":Attribute paling banyak :max karakter."),
-        label = "Jabatan"
-    )]
-    position: Option<String>,
-    #[validate(invalid = "Tanggal masuk tidak valid.", label = "Tanggal masuk")]
-    hire_date: Option<Date>,
-    #[validate(
-        required.message(":Attribute wajib diisi."),
-        invalid = "Status tidak valid.",
-        label = "Status"
-    )]
-    status: EmployeeStatus,
-    #[validate(
-        max_length(500).message(":Attribute paling banyak :max karakter."),
-        label = "Alamat"
-    )]
-    address: Option<String>,
-}
 
 impl ValidatesRequest for EmployeeForm {
     async fn authorize(request: &Request) -> laravel::Result<bool> {
@@ -266,7 +206,7 @@ pub async fn update(
         invalid!(employee_number => NUMBER_TAKEN);
     }
 
-    let fields = changed_fields(&employee, &form);
+    let fields = form.changes(&employee);
     if !fields.is_empty() {
         let saved = db::transaction(async |_| {
             update!(employee { ..&form }).await?;
@@ -346,25 +286,6 @@ async fn number_taken(workspace: &Workspace, number: &str, except: Option<u64>) 
         .filter(except.map(|id| Employee::id.ne(id)))
         .exists()
         .await
-}
-
-fn changed_fields(employee: &Employee, form: &EmployeeForm) -> Vec<&'static str> {
-    [
-        ("employee_number", employee.employee_number != form.employee_number),
-        ("full_name", employee.full_name != form.full_name),
-        ("email", employee.email != form.email),
-        ("phone", employee.phone != form.phone),
-        ("birth_date", employee.birth_date != form.birth_date),
-        ("gender", employee.gender != form.gender),
-        ("department", employee.department != form.department),
-        ("position", employee.position != form.position),
-        ("hire_date", employee.hire_date != form.hire_date),
-        ("status", employee.status != form.status),
-        ("address", employee.address != form.address),
-    ]
-    .into_iter()
-    .filter_map(|(name, changed)| changed.then_some(name))
-    .collect()
 }
 
 fn form_page(workspace: &Workspace, employee: Option<Employee>) -> Page {

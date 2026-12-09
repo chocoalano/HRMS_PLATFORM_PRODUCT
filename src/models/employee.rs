@@ -69,6 +69,89 @@ impl Employee {
     }
 }
 
+/// What the form for a new employee and for a changed one submit, and what each row of an imported
+/// file becomes, so both are held to the same rules. `tenant_id`, `user_id` and `deleted_at` are not
+/// here, so neither a request nor a file can set them.
+#[laravel::input(fills = Employee)]
+pub struct EmployeeForm {
+    #[validate(
+        required.message(":Attribute wajib diisi."),
+        max_length(32).message(":Attribute paling banyak :max karakter."),
+        label = "Nomor karyawan"
+    )]
+    pub employee_number: String,
+    #[validate(
+        required.message(":Attribute wajib diisi."),
+        max_length(160).message(":Attribute paling banyak :max karakter."),
+        label = "Nama lengkap"
+    )]
+    pub full_name: String,
+    #[transform(lowercase)]
+    #[validate(
+        email.message("Masukkan alamat email yang valid."),
+        max_length(160).message(":Attribute paling banyak :max karakter."),
+        label = "Email"
+    )]
+    pub email: Option<String>,
+    #[validate(
+        max_length(32).message(":Attribute paling banyak :max karakter."),
+        label = "Telepon"
+    )]
+    pub phone: Option<String>,
+    #[validate(invalid = "Tanggal lahir tidak valid.", label = "Tanggal lahir")]
+    pub birth_date: Option<Date>,
+    #[validate(
+        one_of("male", "female").message("Jenis kelamin tidak valid."),
+        label = "Jenis kelamin"
+    )]
+    pub gender: Option<String>,
+    #[validate(
+        max_length(120).message(":Attribute paling banyak :max karakter."),
+        label = "Departemen"
+    )]
+    pub department: Option<String>,
+    #[validate(
+        max_length(120).message(":Attribute paling banyak :max karakter."),
+        label = "Jabatan"
+    )]
+    pub position: Option<String>,
+    #[validate(invalid = "Tanggal masuk tidak valid.", label = "Tanggal masuk")]
+    pub hire_date: Option<Date>,
+    #[validate(
+        required.message(":Attribute wajib diisi."),
+        invalid = "Status tidak valid.",
+        label = "Status"
+    )]
+    pub status: EmployeeStatus,
+    #[validate(
+        max_length(500).message(":Attribute paling banyak :max karakter."),
+        label = "Alamat"
+    )]
+    pub address: Option<String>,
+}
+
+impl EmployeeForm {
+    /// The names of the fields whose value differs from the employee's.
+    pub fn changes(&self, employee: &Employee) -> Vec<&'static str> {
+        [
+            ("employee_number", employee.employee_number != self.employee_number),
+            ("full_name", employee.full_name != self.full_name),
+            ("email", employee.email != self.email),
+            ("phone", employee.phone != self.phone),
+            ("birth_date", employee.birth_date != self.birth_date),
+            ("gender", employee.gender != self.gender),
+            ("department", employee.department != self.department),
+            ("position", employee.position != self.position),
+            ("hire_date", employee.hire_date != self.hire_date),
+            ("status", employee.status != self.status),
+            ("address", employee.address != self.address),
+        ]
+        .into_iter()
+        .filter_map(|(name, changed)| changed.then_some(name))
+        .collect()
+    }
+}
+
 /// What the employee list is narrowed by. `q` looks in the number, name and email, and `department`
 /// is the exact text. A bookmark that makes no sense falls back to showing everything.
 #[laravel::query]
