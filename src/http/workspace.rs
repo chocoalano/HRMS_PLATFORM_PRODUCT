@@ -140,6 +140,13 @@ impl Workspace {
         access::can(&self.user, &self.tenant, permission).await
     }
 
+    /// Stops a write with `409` unless the form was opened for the tenant the person works in now.
+    /// A page left open in another tab keeps the tenant it was opened for, and writing from it into
+    /// the tenant chosen since would put the data where the person did not mean to.
+    pub fn confirm(&self, opened_for: &str) -> laravel::Result<()> {
+        laravel::abort_unless(self.tenant.sso_tenant_id == opened_for, 409)
+    }
+
     /// Stops the request with `403` unless the person holds the permission in this tenant.
     pub async fn authorize(&self, permission: &str) -> laravel::Result<()> {
         laravel::abort_unless(self.can(permission).await?, 403)

@@ -19,7 +19,7 @@ pub async fn resolve_workspace(
     let user = auth.user().await?.or_abort(401)?;
 
     let Some(workspace) = Workspace::open(user, &sso, &session).await? else {
-        return Ok(Redirect::to("/workspaces").into_response());
+        return Ok(Redirect::to("/workspaces").status(303).into_response());
     };
     request.extensions_mut().insert(workspace);
 

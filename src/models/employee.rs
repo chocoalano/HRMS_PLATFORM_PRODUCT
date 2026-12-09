@@ -1,3 +1,4 @@
+use laravel::db::{Builder, Condition};
 use laravel::model::{BelongsTo, model};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
@@ -41,4 +42,43 @@ pub struct Employee {
     pub tenant: BelongsTo<Tenant>,
     #[belongs_to]
     pub user: BelongsTo<Option<User>>,
+}
+
+impl Employee {
+    /// Employees of the tenant that have not been deleted. Every read of employees starts here, and
+    /// the tenant comes from the active workspace, never from a request.
+    pub fn in_tenant(tenant_id: u64) -> Condition {
+        Employee::tenant_id.eq(tenant_id) & Employee::deleted_at.is_null()
+    }
+
+    /// The tenant's employees that match what the list page filters by, ordered by number.
+    pub fn filtered(tenant_id: u64, filters: &EmployeeFilters) -> Builder<Employee> {
+        let matching = filters.q.as_deref().filter(|term| !term.trim().is_empty()).map(|term| {
+            Employee::employee_number.contains(term)
+                | Employee::full_name.contains(term)
+                | Employee::email.contains(term)
+        });
+
+        Employee::query()
+            .filter(Employee::in_tenant(tenant_id))
+            .filter(matching)
+            .filter(filters.status.map(|status| Employee::status.eq(status)))
+            .filter(filters.department.as_deref().map(|name| Employee::department.eq(name)))
+            .order_by(Employee::employee_number.asc())
+            .order_by(Employee::id.asc())
+    }
+}
+
+/// What the employee list is narrowed by. `q` looks in the number, name and email, and `department`
+/// is the exact text. A bookmark that makes no sense falls back to showing everything.
+#[laravel::query]
+#[derive(Serialize)]
+pub struct EmployeeFilters {
+    #[validate(max_length(100))]
+    pub q: Option<String>,
+    pub status: Option<EmployeeStatus>,
+    #[validate(max_length(120))]
+    pub department: Option<String>,
+    #[validate(min_value(1))]
+    pub page: Option<u32>,
 }

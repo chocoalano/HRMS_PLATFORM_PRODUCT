@@ -1,8 +1,9 @@
 use laravel::auth::Authenticate;
 use laravel::prelude::*;
+use laravel::routing::resource;
 use sso_sas::Verify;
 
-use crate::http::handlers::{dashboards, sessions, welcomes, workspaces};
+use crate::http::handlers::{dashboards, employees, sessions, welcomes, workspaces};
 use crate::http::middleware::resolve_workspace;
 use crate::models::User;
 
@@ -17,6 +18,8 @@ pub fn routes(route: &mut Router) {
         // Everything below works on a tenant's data, so it needs the tenant the platform allows.
         route.middleware(resolve_workspace).group(|route| {
             route.get("/dashboard", dashboards::show);
+
+            resource!(employees);
         });
     });
 }
