@@ -1,12 +1,21 @@
 use laravel::Application;
 use laravel::foundation::ApplicationBuilder;
 use laravel::inertia;
+use spatie_permission::{PermissionConfig, TeamRole, service_provider};
 
 use crate::http::middleware::HandleInertiaRequests;
+use crate::models::User;
 use crate::routes;
 
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
+        .with_providers(|providers| {
+            providers.add(service_provider::<User, TeamRole>());
+        })
+        // A role is held within one tenant, and `tenants.id` is the team id.
+        .with_config(|config, _| {
+            config.section_mut::<PermissionConfig>().teams = true;
+        })
         .with_migrations(laravel::db::migrations!("database/migrations"))
         .with_schema(laravel::db::schema!("database/schema"))
         .with_routing(|routing, _| {
