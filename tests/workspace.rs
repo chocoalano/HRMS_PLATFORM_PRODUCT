@@ -1,9 +1,15 @@
 mod common;
 
+use app::http::middleware::resolve_workspace;
+use app::http::workspace::Workspace;
 use app::models::{Tenant, TenantUser, User};
 use common::{access_changed, create, platform, sign_in, sso_tenant, tenant_id};
+use laravel::auth::Authenticate;
+use laravel::prelude::Router;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use sso_sas::Verify;
+use sso_sas::testing::FakePlatform;
 
 async fn choose(app: &Application, signed_in: &TestResponse, slug: &str) -> TestResponse {
     app.post("/workspace")
@@ -142,7 +148,7 @@ async fn a_tenant_removed_from_the_platform_mid_session_falls_back_to_the_picker
 }
 
 #[laravel::test(app = create)]
-async fn when_one_tenant_is_left_the_removed_one_is_not_used(app: Application) {
+async fn when_one_tenant_is_left_the_picker_comes_first_and_then_it_is_used(app: Application) {
     let platform = platform();
     let _fake = platform.serve();
     let signed_in = sign_in(&app, &platform, "sub-sari").await;
@@ -152,12 +158,59 @@ async fn when_one_tenant_is_left_the_removed_one_is_not_used(app: Application) {
     platform.grant("sub-sari", vec![sso_tenant("maju-jaya", "admin")]);
     access_changed(&app, &platform, "sub-sari").await;
 
+    // The request in flight never runs in the tenant that is left: the person has to see the change.
+    app.get("/dashboard")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_redirect_contains("/workspaces");
     app.get("/dashboard")
         .with_cookies_from(&signed_in)
         .await
         .assert_ok()
         .assert_inertia()
         .equals("tenant.name", "Maju Jaya");
+}
+
+/// A route that writes, as the employee forms will: it must never run in a tenant the person did
+/// not choose.
+fn probe_routes(route: &mut Router) {
+    async fn probe(workspace: Workspace) -> String {
+        workspace.tenant.name
+    }
+
+    route.middleware((Authenticate, Verify::<User>::new())).group(|route| {
+        route.middleware(resolve_workspace).group(|route| {
+            route.post("/probe", probe);
+        });
+    });
+}
+
+#[laravel::test(app = create_with_probe)]
+async fn a_write_in_flight_when_the_tenant_is_removed_is_not_processed_in_the_tenant_left(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let signed_in = sign_in(&app, &platform, "sub-sari").await;
+    choose(&app, &signed_in, "sentosa").await.assert_redirect();
+    app.post("/probe")
+        .with_cookies_from(&signed_in)
+        .await
+        .assert_ok()
+        .assert_see("Sentosa");
+
+    platform.grant("sub-sari", vec![sso_tenant("maju-jaya", "admin")]);
+    access_changed(&app, &platform, "sub-sari").await;
+
+    let late = app.post("/probe").with_cookies_from(&signed_in).await;
+    late.assert_redirect_contains("/workspaces");
+    late.assert_dont_see("Maju Jaya");
+}
+
+fn create_with_probe() -> Application {
+    common::configure(&FakePlatform::new())
+        .with_routing(|routing, _| {
+            routing.web(probe_routes);
+        })
+        .create()
 }
 
 #[laravel::test(app = create)]

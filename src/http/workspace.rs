@@ -25,18 +25,24 @@ pub struct Workspace {
 
 impl Workspace {
     /// The tenant the person works in now: the one in their session if the platform still lets
-    /// them in, else their only tenant. `None` means they have to choose, or have no tenant at all.
+    /// them in. Only with nothing chosen yet is their single tenant used. `None` means they have to
+    /// choose, or have no tenant at all.
     pub async fn open(user: User, sso: &Sso, session: &Session) -> laravel::Result<Option<Self>> {
         let chosen: Option<String> = session.get(SESSION_KEY);
-        let platform_tenant = match chosen.as_deref().and_then(|id| sso.tenant(id)) {
-            Some(tenant) => tenant,
-            None => {
-                session.forget(SESSION_KEY);
-                match sso.tenants() {
-                    [only] => only,
-                    _ => return Ok(None),
+        let platform_tenant = match chosen.as_deref() {
+            Some(id) => match sso.tenant(id) {
+                Some(tenant) => tenant,
+                // The tenant the person was working in is gone. Carrying on in another one would
+                // put what they were doing (a form, an import) into a tenant they never chose.
+                None => {
+                    session.forget(SESSION_KEY);
+                    return Ok(None);
                 }
-            }
+            },
+            None => match sso.tenants() {
+                [only] => only,
+                _ => return Ok(None),
+            },
         };
         session.put(SESSION_KEY, &platform_tenant.id);
 
