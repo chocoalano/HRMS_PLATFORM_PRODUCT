@@ -4,7 +4,8 @@ use laravel::model::{create, model, update};
 use laravel::time::Timestamp;
 use sso_sas::{Account, Identity};
 
-use crate::models::Employee;
+use crate::actions::linking;
+use crate::models::{Employee, Tenant};
 
 /// A person known to the SSO platform. HRMS never holds a password for them.
 #[model]
@@ -40,7 +41,7 @@ impl Account for User {
         let email = identity.email.clone().unwrap_or_default();
         let email_verified = identity.email_verified;
 
-        User::update_or_create(
+        let user = User::update_or_create(
             User::sub.eq(identity.sub.as_str()),
             create!(User {
                 name,
@@ -49,7 +50,20 @@ impl Account for User {
                 ..
             }),
         )
-        .await
+        .await?;
+
+        // Only the tenants the platform lets this person into, and only those already known here.
+        let platform_ids: Vec<&str> = identity.tenants.iter().map(|tenant| tenant.id.as_str()).collect();
+        let tenant_ids: Vec<u64> = Tenant::query()
+            .filter(Tenant::sso_tenant_id.is_in(platform_ids))
+            .get()
+            .await?
+            .into_iter()
+            .map(|tenant| tenant.id)
+            .collect();
+        linking::link_by_email(&user, &tenant_ids).await?;
+
+        Ok(user)
     }
 
     async fn suspended(sub: &str, suspended: bool) -> laravel::Result<()> {

@@ -1,4 +1,5 @@
 pub mod dashboards;
+pub mod employee_accounts;
 pub mod employees;
 pub mod sessions;
 pub mod welcomes;

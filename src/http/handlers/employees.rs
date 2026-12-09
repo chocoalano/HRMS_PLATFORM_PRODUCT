@@ -10,7 +10,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::actions::access::permission;
-use crate::actions::audit;
+use crate::actions::{audit, linking};
 use crate::http::workspace::Workspace;
 use crate::models::{Employee, EmployeeFilters, EmployeeStatus};
 
@@ -108,7 +108,7 @@ struct OpenedFor {
 /// Judges a write before its fields are validated: someone who may not write is refused with `403`
 /// whatever they send, and a form opened for another tenant with `409` even when its fields are
 /// wrong, so that a correction sent from a stale tab can never reach the tenant chosen since.
-async fn allowed(request: &Request, needed: &str) -> laravel::Result<bool> {
+pub(super) async fn allowed(request: &Request, needed: &str) -> laravel::Result<bool> {
     let workspace = request.extension::<Workspace>().or_abort(500)?;
     workspace.authorize(needed).await?;
 
@@ -195,7 +195,8 @@ pub async fn store(workspace: Workspace, Valid(form): Valid<EmployeeForm>) -> la
 
     let tenant_id = workspace.tenant.id;
     let created = db::transaction(async |_| {
-        let employee = create!(Employee { tenant_id, ..&form }).await?;
+        let mut employee = create!(Employee { tenant_id, ..&form }).await?;
+        linking::link_new(&mut employee).await?;
         audit::record(
             &workspace.tenant,
             Some(&workspace.user),
@@ -222,11 +223,26 @@ pub async fn store(workspace: Workspace, Valid(form): Valid<EmployeeForm>) -> la
 pub async fn show(workspace: Workspace, Params(id): Params<u64>) -> laravel::Result<Page> {
     workspace.authorize(permission::EMPLOYEES_VIEW).await?;
     let employee = find(&workspace, id).await?;
+    let account = linking::account_of(&employee).await?;
+    // Only someone who can link gets to see who could be linked.
+    let candidates = if workspace.can(permission::EMPLOYEES_UPDATE).await? {
+        let people = linking::candidates(workspace.tenant.id).await?;
+        Some(
+            people
+                .into_iter()
+                .map(|user| json!({ "id": user.id, "name": user.name, "email": user.email }))
+                .collect::<Vec<_>>(),
+        )
+    } else {
+        None
+    };
 
     Ok(inertia::render(
         "employees/Show",
         props! {
             tenant => workspace.tenant.sso_tenant_id.clone(),
+            account => account.map(|user| json!({ "id": user.id, "name": user.name, "email": user.email })),
+            candidates => candidates,
             employee => EmployeeView::from(employee),
             can => abilities(&workspace).await?,
         },
@@ -254,6 +270,9 @@ pub async fn update(
     if !fields.is_empty() {
         let saved = db::transaction(async |_| {
             update!(employee { ..&form }).await?;
+            if fields.contains(&"email") {
+                linking::link_new(&mut employee).await?;
+            }
 
             audit::record(
                 &workspace.tenant,
@@ -283,9 +302,15 @@ pub async fn destroy(
 ) -> laravel::Result<Redirect> {
     let mut employee = find(&workspace, id).await?;
 
+    // A deleted record lets go of its account, so the account can be linked to another record.
+    let mut meta = json!({ "employee_number": employee.employee_number });
+    if let Some(user_id) = employee.user_id {
+        meta["user_id"] = json!(user_id);
+    }
     db::transaction(async |_| {
         update!(employee {
-            deleted_at: laravel::now().timestamp()
+            deleted_at: laravel::now().timestamp(),
+            user_id: None::<u64>,
         })
         .await?;
 
@@ -294,7 +319,7 @@ pub async fn destroy(
             Some(&workspace.user),
             "employee.deleted",
             &employee.employee_number,
-            json!({ "employee_number": employee.employee_number }),
+            meta,
         )
         .await
     })
@@ -306,7 +331,7 @@ pub async fn destroy(
 
 /// The employee of the active tenant, or `404`. One of another tenant, or one that was deleted, is
 /// answered exactly like one that never existed.
-async fn find(workspace: &Workspace, id: u64) -> laravel::Result<Employee> {
+pub(super) async fn find(workspace: &Workspace, id: u64) -> laravel::Result<Employee> {
     Employee::query()
         .filter(Employee::in_tenant(workspace.tenant.id) & Employee::id.eq(id))
         .first_or_fail()
