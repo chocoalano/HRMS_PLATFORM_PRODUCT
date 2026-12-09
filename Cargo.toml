@@ -10,8 +10,10 @@ publish = false
 name = "app"
 
 [dependencies]
+csv = "1.4.0"
 laravel-rust = { version = "0.1", features = ["database-postgres", "database-sqlite"] }
 mimalloc = "0.1"
+rust_xlsxwriter = "0.105.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 spatie-laravel-permission = "0.1.4"
@@ -19,6 +21,7 @@ sso-sas = { path = "../SSO-AUTH/packages/sso-sas" }
 tracing = "0.1"
 
 [dev-dependencies]
+calamine = "0.40.0"
 sso-sas = { path = "../SSO-AUTH/packages/sso-sas", features = ["testing"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 url = "2"

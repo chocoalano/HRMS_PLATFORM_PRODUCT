@@ -4,7 +4,7 @@ use laravel::routing::resource;
 use sso_sas::Verify;
 
 use crate::http::handlers::{
-    dashboards, employee_accounts, employees, people, profiles, sessions, welcomes, workspaces,
+    dashboards, employee_accounts, employee_exports, employees, people, profiles, sessions, welcomes, workspaces,
 };
 use crate::http::middleware::resolve_workspace;
 use crate::models::User;
@@ -24,6 +24,8 @@ pub fn routes(route: &mut Router) {
             resource!(employees);
             route.put("/employees/{employee}/account", employee_accounts::update);
             route.delete("/employees/{employee}/account", employee_accounts::destroy);
+
+            route.get("/employee-exports", employee_exports::index);
 
             route.get("/people", people::index);
             route.get("/people/{user}/edit", people::edit);

@@ -1,0 +1,559 @@
+mod common;
+
+use app::actions::access::{self, permission};
+use app::actions::{employee_export, spreadsheet};
+use app::models::{AuditEvent, Employee, EmployeeFilters, EmployeeStatus, Tenant, User};
+use calamine::{Data, Reader, Xlsx};
+use common::{create, platform, sign_in, tenant_id};
+use laravel::model::{create, update};
+use laravel::testing::prelude::*;
+use laravel::testing::{TestRequest, TestResponse};
+use laravel::time::civil::date;
+use sso_sas::testing::FakePlatform;
+
+const EXPORT: &str = permission::EMPLOYEES_EXPORT;
+const VIEW: &str = permission::EMPLOYEES_VIEW;
+const BOM: char = '\u{FEFF}';
+
+struct Person {
+    cookies: TestResponse,
+    sub: &'static str,
+}
+
+impl Person {
+    fn get(&self, app: &Application, uri: impl Into<String>) -> TestRequest {
+        app.get(uri.into()).with_cookies_from(&self.cookies)
+    }
+}
+
+/// Signs in, works in the tenant and has been seen there, so that permissions can be granted.
+async fn work_in(app: &Application, platform: &FakePlatform, sub: &'static str, slug: &str) -> Person {
+    let cookies = sign_in(app, platform, sub).await;
+    if sub == "sub-sari" {
+        app.post("/workspace")
+            .with_cookies_from(&cookies)
+            .form([("tenant", tenant_id(slug))])
+            .await
+            .assert_redirect();
+    }
+    app.get("/dashboard").with_cookies_from(&cookies).await.assert_ok();
+
+    Person { cookies, sub }
+}
+
+async fn local_tenant(slug: &str) -> Tenant {
+    Tenant::first_or_create(
+        Tenant::sso_tenant_id.eq(tenant_id(slug)),
+        create!(Tenant { name: slug, .. }),
+    )
+    .await
+    .unwrap()
+}
+
+/// Replaces what the person holds in the tenant with exactly these permissions.
+async fn grant(person: &Person, slug: &str, permissions: &[&str]) {
+    let user = User::first_where(User::sub.eq(person.sub)).await.unwrap().unwrap();
+    let permissions: Vec<String> = permissions.iter().map(|name| (*name).to_owned()).collect();
+    access::sync_access(&user, &local_tenant(slug).await, &[], &permissions)
+        .await
+        .unwrap();
+}
+
+async fn employee(slug: &str, number: &str, name: &str) -> Employee {
+    create!(Employee {
+        tenant_id: local_tenant(slug).await.id,
+        employee_number: number,
+        full_name: name,
+    })
+    .await
+    .unwrap()
+}
+
+async fn employee_in(slug: &str, number: &str, name: &str, department: &str, status: EmployeeStatus) -> Employee {
+    create!(Employee {
+        tenant_id: local_tenant(slug).await.id,
+        employee_number: number,
+        full_name: name,
+        department: department,
+        status: status,
+    })
+    .await
+    .unwrap()
+}
+
+async fn events() -> Vec<AuditEvent> {
+    AuditEvent::query()
+        .filter(AuditEvent::action.eq("employee.exported"))
+        .order_by(AuditEvent::id.asc())
+        .get()
+        .await
+        .unwrap()
+}
+
+/// The records of a CSV body, BOM removed.
+fn records(csv: &str) -> Vec<Vec<String>> {
+    let csv = csv.strip_prefix(BOM).expect("the file starts with a BOM");
+    csv::ReaderBuilder::new()
+        .has_headers(false)
+        .from_reader(csv.as_bytes())
+        .records()
+        .map(|record| record.unwrap().iter().map(str::to_owned).collect())
+        .collect()
+}
+
+fn header() -> Vec<String> {
+    spreadsheet::COLUMNS.iter().map(|name| (*name).to_owned()).collect()
+}
+
+/// A person who may export in Maju Jaya, with the page loaded once.
+async fn exporter(app: &Application, platform: &FakePlatform) -> Person {
+    let budi = work_in(app, platform, "sub-budi", "maju-jaya").await;
+    grant(&budi, "maju-jaya", &[EXPORT]).await;
+
+    budi
+}
+
+#[laravel::test(app = create)]
+async fn export_requires_permission(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let budi = work_in(&app, &platform, "sub-budi", "maju-jaya").await;
+    employee("maju-jaya", "E-001", "Andi Pratama").await;
+
+    budi.get(&app, "/employee-exports?format=csv").await.assert_forbidden();
+    budi.get(&app, "/employee-exports").await.assert_forbidden();
+
+    // Viewing the list is not exporting it.
+    grant(&budi, "maju-jaya", &[VIEW]).await;
+    budi.get(&app, "/employee-exports?format=csv").await.assert_forbidden();
+
+    // The permission is checked before the format is.
+    budi.get(&app, "/employee-exports?format=pdf").await.assert_forbidden();
+    assert!(events().await.is_empty());
+
+    grant(&budi, "maju-jaya", &[EXPORT]).await;
+    budi.get(&app, "/employee-exports?format=csv").await.assert_ok();
+}
+
+#[laravel::test(app = create)]
+async fn a_guest_is_sent_to_sign_in(app: Application) {
+    app.get("/employee-exports?format=csv")
+        .await
+        .assert_redirect_contains("/login");
+}
+
+#[laravel::test(app = create)]
+async fn permission_in_one_tenant_gives_nothing_in_the_other(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let sari = work_in(&app, &platform, "sub-sari", "maju-jaya").await;
+    grant(&sari, "maju-jaya", &[EXPORT]).await;
+    employee("sentosa", "S-001", "Orang Sentosa").await;
+
+    app.post("/workspace")
+        .with_cookies_from(&sari.cookies)
+        .form([("tenant", tenant_id("sentosa"))])
+        .await
+        .assert_redirect();
+    app.get("/dashboard").with_cookies_from(&sari.cookies).await.assert_ok();
+
+    sari.get(&app, "/employee-exports?format=csv").await.assert_forbidden();
+    sari.get(&app, "/employee-exports?format=xlsx").await.assert_forbidden();
+    assert!(events().await.is_empty());
+}
+
+#[laravel::test(app = create)]
+async fn csv_has_header_and_only_the_tenants_active_employees(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let sari = work_in(&app, &platform, "sub-sari", "maju-jaya").await;
+    // Sari may export in both tenants, and works in only one at a time.
+    grant(&sari, "maju-jaya", &[EXPORT]).await;
+    grant(&sari, "sentosa", &[EXPORT]).await;
+    create!(Employee {
+        tenant_id: local_tenant("maju-jaya").await.id,
+        employee_number: "E-002",
+        full_name: "Budi Santoso",
+        email: "budi@example.test",
+        phone: "0812345",
+        birth_date: Some(date(1990, 5, 17)),
+        gender: "male",
+        department: "Keuangan",
+        position: "Akuntan",
+        hire_date: Some(date(2024, 1, 2)),
+        status: EmployeeStatus::Inactive,
+        address: "Jl. Merdeka 1",
+    })
+    .await
+    .unwrap();
+    employee("maju-jaya", "E-001", "Andi Pratama").await;
+    employee("sentosa", "E-001", "Orang Sentosa").await;
+    employee("sentosa", "S-777", "Rahasia Sentosa").await;
+
+    let response = sari.get(&app, "/employee-exports?format=csv").await;
+    response.assert_ok();
+    response.assert_header_contains("content-type", "text/csv");
+    let text = response.text();
+    assert!(text.starts_with(BOM), "the file starts with a BOM");
+    assert!(!text.contains("Sentosa"));
+    assert_eq!(
+        records(&text),
+        vec![
+            header(),
+            ["E-001", "Andi Pratama", "", "", "", "", "", "", "", "active", ""]
+                .map(String::from)
+                .to_vec(),
+            [
+                "E-002",
+                "Budi Santoso",
+                "budi@example.test",
+                "0812345",
+                "1990-05-17",
+                "male",
+                "Keuangan",
+                "Akuntan",
+                "2024-01-02",
+                "inactive",
+                "Jl. Merdeka 1",
+            ]
+            .map(String::from)
+            .to_vec(),
+        ]
+    );
+
+    // The other tenant, once it is the one Sari works in, gives only its own.
+    app.post("/workspace")
+        .with_cookies_from(&sari.cookies)
+        .form([("tenant", tenant_id("sentosa"))])
+        .await
+        .assert_redirect();
+    let other = sari.get(&app, "/employee-exports?format=csv").await;
+    other.assert_ok();
+    let other = records(&other.text());
+    assert_eq!(other.len(), 3);
+    assert!(other.iter().all(|row| !row.contains(&"Andi Pratama".to_owned())));
+}
+
+#[laravel::test(app = create)]
+async fn the_file_is_named_and_typed_for_its_format(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let budi = exporter(&app, &platform).await;
+    employee("maju-jaya", "E-001", "Andi Pratama").await;
+    let today = laravel::now().format("%Y%m%d");
+
+    let csv = budi.get(&app, "/employee-exports?format=csv").await;
+    csv.assert_ok()
+        .assert_download(&format!("karyawan-maju-jaya-{today}.csv"));
+    csv.assert_header_contains("content-type", "text/csv");
+
+    let xlsx = budi.get(&app, "/employee-exports?format=xlsx").await;
+    xlsx.assert_ok()
+        .assert_download(&format!("karyawan-maju-jaya-{today}.xlsx"));
+    xlsx.assert_header(
+        "content-type",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    );
+    assert!(xlsx.text().starts_with("PK"), "an xlsx file is a zip archive");
+
+    // No format asked for means a spreadsheet.
+    let default = budi.get(&app, "/employee-exports").await;
+    default
+        .assert_ok()
+        .assert_download(&format!("karyawan-maju-jaya-{today}.xlsx"));
+}
+
+#[laravel::test(app = create)]
+async fn export_follows_the_list_filters(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let budi = exporter(&app, &platform).await;
+    employee_in("maju-jaya", "E-1", "Satu", "Keuangan", EmployeeStatus::Active).await;
+    employee_in("maju-jaya", "E-2", "Dua", "Keuangan", EmployeeStatus::Inactive).await;
+    employee_in("maju-jaya", "E-3", "Tiga", "Produksi", EmployeeStatus::Active).await;
+    employee_in("maju-jaya", "E-4", "Empat", "Keuangan", EmployeeStatus::Terminated).await;
+
+    let numbers = |uri: &'static str| {
+        let (app, budi) = (&app, &budi);
+        async move {
+            let response = budi.get(app, uri).await;
+            response.assert_ok();
+            records(&response.text())
+                .into_iter()
+                .skip(1)
+                .map(|row| row[0].clone())
+                .collect::<Vec<_>>()
+        }
+    };
+
+    assert_eq!(
+        numbers("/employee-exports?format=csv").await,
+        ["E-1", "E-2", "E-3", "E-4"]
+    );
+    assert_eq!(
+        numbers("/employee-exports?format=csv&status=active").await,
+        ["E-1", "E-3"]
+    );
+    assert_eq!(
+        numbers("/employee-exports?format=csv&department=Keuangan").await,
+        ["E-1", "E-2", "E-4"]
+    );
+    assert_eq!(
+        numbers("/employee-exports?format=csv&department=Keuangan&status=active").await,
+        ["E-1"]
+    );
+    assert_eq!(numbers("/employee-exports?format=csv&q=tiga").await, ["E-3"]);
+    // The list's page number does not cut an export short.
+    assert_eq!(
+        numbers("/employee-exports?format=csv&page=2").await,
+        ["E-1", "E-2", "E-3", "E-4"]
+    );
+}
+
+#[laravel::test(app = create)]
+async fn soft_deleted_employees_are_excluded(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let budi = exporter(&app, &platform).await;
+    employee("maju-jaya", "E-1", "Satu").await;
+    let mut gone = employee("maju-jaya", "E-2", "Dihapus").await;
+    update!(gone {
+        deleted_at: laravel::now().timestamp()
+    })
+    .await
+    .unwrap();
+
+    let response = budi.get(&app, "/employee-exports?format=csv").await;
+    response.assert_ok();
+    assert_eq!(records(&response.text()).len(), 2);
+    response.assert_dont_see("Dihapus");
+}
+
+#[laravel::test(app = create)]
+async fn csv_keeps_commas_quotes_and_newlines_in_a_name(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let budi = exporter(&app, &platform).await;
+    let name = "Andi, \"Si Kecil\"\nPratama";
+    employee("maju-jaya", "E-1", name).await;
+
+    let response = budi.get(&app, "/employee-exports?format=csv").await;
+    response.assert_ok();
+    let rows = records(&response.text());
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[1][1], name);
+}
+
+#[laravel::test(app = create)]
+async fn formula_cells_are_neutralised(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let budi = exporter(&app, &platform).await;
+    employee("maju-jaya", "E-1", "=HYPERLINK(\"x\")").await;
+    employee("maju-jaya", "E-2", "+1").await;
+    employee("maju-jaya", "E-3", "-1").await;
+    employee("maju-jaya", "E-4", "@SUM(A1)").await;
+    employee("maju-jaya", "E-5", "Andi Pratama").await;
+    create!(Employee {
+        tenant_id: local_tenant("maju-jaya").await.id,
+        employee_number: "E-6",
+        full_name: "Telepon",
+        phone: "0812345",
+        address: "\t=cmd",
+    })
+    .await
+    .unwrap();
+
+    let response = budi.get(&app, "/employee-exports?format=csv").await;
+    response.assert_ok();
+    let rows = records(&response.text());
+    let names: Vec<&str> = rows.iter().skip(1).map(|row| row[1].as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "'=HYPERLINK(\"x\")",
+            "'+1",
+            "'-1",
+            "'@SUM(A1)",
+            "Andi Pratama",
+            "Telepon"
+        ]
+    );
+    // What is not at risk is left alone.
+    assert_eq!(rows[6][3], "0812345");
+    assert_eq!(rows[6][10], "'\t=cmd");
+}
+
+#[laravel::test(app = create)]
+async fn unknown_format_is_422(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let budi = exporter(&app, &platform).await;
+    employee("maju-jaya", "E-1", "Satu").await;
+
+    for uri in [
+        "/employee-exports?format=pdf",
+        "/employee-exports?format=CSV%20",
+        "/employee-exports?format=xls",
+        "/employee-exports?format=CSV",
+    ] {
+        budi.get(&app, uri).await.assert_unprocessable();
+    }
+    assert!(events().await.is_empty());
+}
+
+#[laravel::test(app = create)]
+async fn export_is_audited(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let budi = exporter(&app, &platform).await;
+    employee_in("maju-jaya", "E-1", "Satu", "Keuangan", EmployeeStatus::Active).await;
+    employee_in("maju-jaya", "E-2", "Dua", "Keuangan", EmployeeStatus::Inactive).await;
+    employee_in("sentosa", "E-1", "Orang Sentosa", "Keuangan", EmployeeStatus::Active).await;
+
+    budi.get(
+        &app,
+        "/employee-exports?format=csv&status=active&department=Keuangan&q=sat&page=3",
+    )
+    .await
+    .assert_ok();
+    budi.get(&app, "/employee-exports").await.assert_ok();
+
+    let events = events().await;
+    assert_eq!(events.len(), 2);
+    let tenant = local_tenant("maju-jaya").await;
+    let budi_id = User::first_where(User::sub.eq("sub-budi")).await.unwrap().unwrap().id;
+    assert!(events.iter().all(|event| event.tenant_id == tenant.id));
+    assert!(events.iter().all(|event| event.actor_user_id == Some(budi_id)));
+    assert_eq!(events[0].subject.as_deref(), Some("employees"));
+    assert_eq!(
+        events[0].meta.0,
+        serde_json::json!({
+            "format": "csv",
+            "count": 1,
+            "filters": { "q": "sat", "status": "active", "department": "Keuangan" },
+        })
+    );
+    assert_eq!(
+        events[1].meta.0,
+        serde_json::json!({ "format": "xlsx", "count": 2, "filters": {} })
+    );
+}
+
+#[laravel::test(app = create)]
+async fn a_failed_audit_hands_out_no_file(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let budi = exporter(&app, &platform).await;
+    employee("maju-jaya", "E-1", "Satu").await;
+    laravel::db::query!("DROP TABLE audit_events")
+        .statement()
+        .await
+        .unwrap();
+
+    let response = budi.get(&app, "/employee-exports?format=csv").await;
+    response.assert_server_error();
+    response.assert_dont_see("Satu");
+    response.assert_header_missing("content-disposition");
+}
+
+#[laravel::test(app = create)]
+async fn xlsx_opens_with_the_same_rows(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let budi = exporter(&app, &platform).await;
+    let tenant_id = local_tenant("maju-jaya").await.id;
+    create!(Employee {
+        tenant_id: tenant_id,
+        employee_number: "E-1",
+        full_name: "Andi, \"Si Kecil\"\nPratama",
+        email: "andi@example.test",
+        phone: "0812345",
+        birth_date: Some(date(1990, 5, 17)),
+        hire_date: Some(date(2024, 1, 2)),
+        status: EmployeeStatus::Terminated,
+        address: "=1+1",
+    })
+    .await
+    .unwrap();
+    employee("maju-jaya", "E-2", "+62 Orang").await;
+    budi.get(&app, "/employee-exports?format=xlsx").await.assert_ok();
+
+    // The response body cannot be read back as bytes, so the file is made the way the handler makes it.
+    let employees = Employee::filtered(
+        tenant_id,
+        &EmployeeFilters {
+            q: None,
+            status: None,
+            department: None,
+            page: None,
+        },
+    )
+    .get()
+    .await
+    .unwrap();
+    let rows = employee_export::rows(&employees);
+    let bytes = spreadsheet::xlsx_bytes(&rows).unwrap();
+    assert!(bytes.starts_with(b"PK"));
+
+    let mut workbook: Xlsx<_> = calamine::open_workbook_from_rs(std::io::Cursor::new(bytes)).unwrap();
+    let sheet = workbook.worksheet_range_at(0).unwrap().unwrap();
+    let read: Vec<Vec<String>> = sheet
+        .rows()
+        .map(|row| {
+            row.iter()
+                .map(|cell| match cell {
+                    Data::String(text) => text.clone(),
+                    Data::Empty => String::new(),
+                    other => panic!("every cell is text, found {other:?}"),
+                })
+                .collect()
+        })
+        .collect();
+
+    assert_eq!(read.len(), 3);
+    assert_eq!(read[0], header());
+    assert_eq!(read[1][1], "Andi, \"Si Kecil\"\nPratama");
+    assert_eq!(read[1][4], "1990-05-17");
+    assert_eq!(read[1][9], "terminated");
+    // A formula is text in the file, and it is neutralised as in the CSV.
+    assert_eq!(read[1][10], "'=1+1");
+    assert_eq!(read[2][1], "'+62 Orang");
+    assert_eq!(read, rows);
+}
+
+#[test]
+fn safe_cell_prefixes_only_what_a_spreadsheet_would_run() {
+    for risky in ["=1+1", "+62812", "-1", "@SUM(A1)", "\tx", "\rx"] {
+        assert_eq!(spreadsheet::safe_cell(risky), format!("'{risky}"));
+    }
+    for plain in [
+        "",
+        "Andi",
+        "0812345",
+        "2024-01-02",
+        "a=b",
+        "x+y",
+        " =x",
+        "'=x",
+        "active",
+        "Jl. Merdeka 1",
+    ] {
+        assert_eq!(spreadsheet::safe_cell(plain), plain);
+    }
+}
+
+#[test]
+fn csv_bytes_start_with_a_bom_and_quote_what_needs_it() {
+    let rows = vec![
+        vec!["a".to_owned(), "b,c".to_owned()],
+        vec!["d\"e".to_owned(), "f\ng".to_owned()],
+    ];
+    let bytes = spreadsheet::csv_bytes(&rows).unwrap();
+
+    assert!(bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        format!("{BOM}a,\"b,c\"\n\"d\"\"e\",\"f\ng\"\n")
+    );
+}
