@@ -5,7 +5,7 @@ use laravel::time::Timestamp;
 use sso_sas::{Account, Identity};
 
 use crate::actions::linking;
-use crate::models::{Employee, Tenant};
+use crate::models::{Employee, Tenant, TenantUser};
 
 /// A person known to the SSO platform. HRMS never holds a password for them.
 #[model]
@@ -61,6 +61,7 @@ impl Account for User {
             .into_iter()
             .map(|tenant| tenant.id)
             .collect();
+        keep_memberships_in_step(&user, &tenant_ids).await?;
         linking::link_by_email(&user, &tenant_ids).await?;
 
         Ok(user)
@@ -94,4 +95,22 @@ impl Account for User {
 
         Ok(())
     }
+}
+
+/// Marks the tenants the platform no longer lists for the person as revoked, and the ones it lists
+/// as active. The rows stay: `tenant_users` is where the person has been.
+async fn keep_memberships_in_step(user: &User, tenant_ids: &[u64]) -> laravel::Result<()> {
+    let mine = TenantUser::user_id.eq(user.id);
+    let listed = TenantUser::tenant_id.is_in(tenant_ids.to_vec());
+
+    update!(TenantUser::query().filter(mine.clone() & listed.clone() & !TenantUser::revoked_at.is_null()) {
+        revoked_at: None::<Timestamp>
+    })
+    .await?;
+    update!(TenantUser::query().filter(mine & !listed & TenantUser::revoked_at.is_null()) {
+        revoked_at: Some(laravel::now().timestamp())
+    })
+    .await?;
+
+    Ok(())
 }

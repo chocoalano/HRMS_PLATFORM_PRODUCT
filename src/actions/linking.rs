@@ -61,7 +61,11 @@ pub async fn link_new(employee: &mut Employee) -> laravel::Result<()> {
     let mut fitting = Vec::new();
     for account in accounts {
         let belongs = TenantUser::query()
-            .filter(TenantUser::tenant_id.eq(employee.tenant_id) & TenantUser::user_id.eq(account.id))
+            .filter(
+                TenantUser::tenant_id.eq(employee.tenant_id)
+                    & TenantUser::user_id.eq(account.id)
+                    & TenantUser::revoked_at.is_null(),
+            )
             .exists()
             .await?;
         if belongs && !holds_employee(employee.tenant_id, account.id).await? {
@@ -93,7 +97,7 @@ pub async fn unlink(employee: &mut Employee) -> laravel::Result<()> {
     Ok(())
 }
 
-/// The people of the tenant an account could be linked to by hand: not deleted, not linked to an
+/// The people of the tenant an account could be linked to by hand: still let in by the platform, not deleted, not linked to an
 /// employee of the tenant yet.
 pub async fn candidates(tenant_id: u64) -> laravel::Result<Vec<User>> {
     available_people(tenant_id)
@@ -124,7 +128,7 @@ pub async fn account_of(employee: &Employee) -> laravel::Result<Option<User>> {
 
 fn available_people(tenant_id: u64) -> Builder<User> {
     let members = TenantUser::query()
-        .filter(TenantUser::tenant_id.eq(tenant_id))
+        .filter(TenantUser::tenant_id.eq(tenant_id) & TenantUser::revoked_at.is_null())
         .select_column(TenantUser::user_id);
     let linked = Employee::query()
         .filter(Employee::tenant_id.eq(tenant_id) & !Employee::user_id.is_null())

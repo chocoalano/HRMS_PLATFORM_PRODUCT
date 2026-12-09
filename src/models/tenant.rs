@@ -23,6 +23,8 @@ pub struct TenantUser {
     pub user_id: u64,
     #[default]
     pub last_seen_at: Timestamp,
+    /// Set while the platform no longer lists the tenant for the person; they stay on record.
+    pub revoked_at: Option<Timestamp>,
 
     #[belongs_to]
     pub tenant: BelongsTo<Tenant>,

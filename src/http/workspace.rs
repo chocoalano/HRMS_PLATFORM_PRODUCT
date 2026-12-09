@@ -1,8 +1,9 @@
 use laravel::axum::extract::FromRequestParts;
 use laravel::axum::http::request::Parts;
 use laravel::db;
-use laravel::model::create;
+use laravel::model::{create, update};
 use laravel::prelude::Session;
+use laravel::time::Timestamp;
 use sso_sas::Sso;
 
 use crate::actions::access;
@@ -86,13 +87,12 @@ impl Workspace {
     }
 
     async fn touch(tenant: &Tenant, user: &User) -> laravel::Result<()> {
-        TenantUser::update_or_create(
-            TenantUser::tenant_id.eq(tenant.id) & TenantUser::user_id.eq(user.id),
-            create!(TenantUser {
-                last_seen_at: laravel::now().timestamp(),
-                ..
-            }),
-        )
+        // The platform let the person in on this very request, so whatever marked them as having
+        // left no longer holds.
+        update!(TenantUser::query().filter(TenantUser::tenant_id.eq(tenant.id) & TenantUser::user_id.eq(user.id)) {
+            last_seen_at: laravel::now().timestamp(),
+            revoked_at: None::<Timestamp>,
+        })
         .await?;
 
         Ok(())
