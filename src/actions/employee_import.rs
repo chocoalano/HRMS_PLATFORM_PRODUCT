@@ -58,8 +58,7 @@ pub async fn run(tenant: &Tenant, actor: &User, rows: Vec<SheetRow>) -> laravel:
             0,
             FILE,
             format!(
-                "File berisi {} baris data, padahal paling banyak {MAX_ROWS} baris dapat diimpor sekaligus.",
-                rows.len()
+                "File berisi lebih dari {MAX_ROWS} baris data. Paling banyak {MAX_ROWS} baris dapat diimpor sekaligus."
             ),
         ));
     }

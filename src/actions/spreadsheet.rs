@@ -1,9 +1,13 @@
+use std::collections::BTreeMap;
 use std::fmt;
-use std::io::Cursor;
+use std::io::{self, Cursor, Read};
 use std::path::Path;
 
-use calamine::{Data, Range, Reader, Xlsx};
+use calamine::{Data, Reader, Xlsx};
 use rust_xlsxwriter::Workbook;
+use zip::ZipArchive;
+
+use crate::actions::employee_import::MAX_ROWS;
 
 /// The columns of an employee export, in order. The first row of every file.
 pub const COLUMNS: [&str; 11] = [
@@ -84,58 +88,102 @@ impl fmt::Display for SheetError {
 
 impl std::error::Error for SheetError {}
 
+/// The most rows `read_rows` gives back: the header and one row more than an import takes, which is
+/// enough to tell that a file is too long without reading all of it.
+const MAX_READ_ROWS: usize = MAX_ROWS + 2;
+/// The workbook columns that are read. An employee has 11; a cell far to the right is ignored.
+const MAX_COLUMNS: usize = 64;
+/// How large a workbook (a zip file) may be once unpacked.
+const MAX_UNPACKED_BYTES: u64 = 50 * 1024 * 1024;
+
 /// The rows of an uploaded xlsx workbook (its first sheet) or CSV file, told apart by the file's
 /// extension. Every cell is trimmed the way a submitted form field is, and loses the `'` that
 /// `safe_cell` puts in front of it, so an exported file reads back as it was. A date cell reads as
 /// `YYYY-MM-DD` and a whole number without a fraction. Blank rows are left out, and the others keep
-/// their numbers.
+/// their numbers. Reading stops after `MAX_ROWS + 2` rows that are not blank.
 pub fn read_rows(bytes: &[u8], file_name: &str) -> Result<Vec<SheetRow>, SheetError> {
     let extension = Path::new(file_name)
         .extension()
         .and_then(|extension| extension.to_str())
         .map(str::to_ascii_lowercase);
-    let rows = match extension.as_deref() {
-        Some("xlsx") => workbook_rows(bytes)?,
-        Some("csv") => csv_rows(bytes)?,
-        _ => return Err(SheetError("File harus berformat .xlsx atau .csv.".to_owned())),
-    };
 
-    Ok(rows
-        .into_iter()
-        .filter(|row| row.cells.iter().any(|cell| !cell.is_empty()))
-        .collect())
+    match extension.as_deref() {
+        Some("xlsx") => workbook_rows(bytes),
+        Some("csv") => csv_rows(bytes),
+        _ => Err(SheetError("File harus berformat .xlsx atau .csv.".to_owned())),
+    }
 }
 
 fn workbook_rows(bytes: &[u8]) -> Result<Vec<SheetRow>, SheetError> {
     // The file is whatever someone uploaded; a reader that trips over it must not take the request down...
-    let sheet = std::panic::catch_unwind(|| first_sheet(bytes)).unwrap_or(None);
-    let Some(sheet) = sheet else {
-        return Err(SheetError(
-            "File .xlsx tidak dapat dibaca. Simpan ulang sebagai buku kerja Excel (.xlsx) lalu coba lagi.".to_owned(),
-        ));
-    };
-    let Some((top, left)) = sheet.start() else {
-        return Ok(Vec::new());
-    };
-
-    // The sheet starts at its first used cell, so the rows and columns before it are added back.
-    let (top, left) = (top as usize, left as usize);
-    Ok(sheet
-        .rows()
-        .enumerate()
-        .map(|(index, cells)| SheetRow {
-            number: top + index + 1,
-            cells: std::iter::repeat_n(String::new(), left)
-                .chain(cells.iter().map(cell_text))
-                .collect(),
-        })
-        .collect())
+    std::panic::catch_unwind(|| {
+        check_unpacked_size(bytes)?;
+        first_sheet_rows(bytes).ok_or_else(unreadable_workbook)
+    })
+    .unwrap_or_else(|_| Err(unreadable_workbook()))
 }
 
-fn first_sheet(bytes: &[u8]) -> Option<Range<Data>> {
-    let mut workbook = Xlsx::new(Cursor::new(bytes)).ok()?;
+/// Refuses a workbook that unpacks to more than `MAX_UNPACKED_BYTES`. Each part is unpacked into
+/// nothing to find out, because the sizes a zip file states about itself can be made up.
+fn check_unpacked_size(bytes: &[u8]) -> Result<(), SheetError> {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|_| unreadable_workbook())?;
+    let mut left = MAX_UNPACKED_BYTES;
+    for index in 0..archive.len() {
+        let part = archive.by_index(index).map_err(|_| unreadable_workbook())?;
+        let unpacked = io::copy(&mut part.take(left + 1), &mut io::sink()).map_err(|_| unreadable_workbook())?;
+        if unpacked > left {
+            return Err(SheetError("Isi file .xlsx terlalu besar untuk diimpor.".to_owned()));
+        }
+        left -= unpacked;
+    }
 
-    workbook.worksheet_range_at(0)?.ok()
+    Ok(())
+}
+
+/// The rows of the first sheet, read cell by cell: only cells that hold something take memory,
+/// never the grid between them, however far apart they are.
+fn first_sheet_rows(bytes: &[u8]) -> Option<Vec<SheetRow>> {
+    let mut workbook = Xlsx::new(Cursor::new(bytes)).ok()?;
+    let name = workbook.sheet_names().into_iter().next()?;
+    let mut cells = workbook.worksheet_cells_reader(&name).ok()?;
+
+    let mut rows: BTreeMap<u32, Vec<String>> = BTreeMap::new();
+    while let Some(cell) = cells.next_cell().ok()? {
+        let (row, column) = cell.get_position();
+        let column = column as usize;
+        let text = cell_text(&Data::from(cell.get_value().clone()));
+        if column >= MAX_COLUMNS || text.is_empty() {
+            continue;
+        }
+        if !rows.contains_key(&row) && rows.len() == MAX_READ_ROWS {
+            break;
+        }
+
+        let values = rows.entry(row).or_default();
+        if values.len() <= column {
+            values.resize(column + 1, String::new());
+        }
+        values[column] = text;
+    }
+
+    let width = rows.values().map(Vec::len).max().unwrap_or_default();
+    Some(
+        rows.into_iter()
+            .map(|(row, mut cells)| {
+                cells.resize(width, String::new());
+                SheetRow {
+                    number: row as usize + 1,
+                    cells,
+                }
+            })
+            .collect(),
+    )
+}
+
+fn unreadable_workbook() -> SheetError {
+    SheetError(
+        "File .xlsx tidak dapat dibaca. Simpan ulang sebagai buku kerja Excel (.xlsx) lalu coba lagi.".to_owned(),
+    )
 }
 
 fn cell_text(cell: &Data) -> String {
@@ -166,11 +214,17 @@ fn csv_rows(bytes: &[u8]) -> Result<Vec<SheetRow>, SheetError> {
             csv::ErrorKind::Utf8 { .. } => SheetError("File .csv harus disimpan dengan enkode UTF-8.".to_owned()),
             _ => SheetError("File .csv tidak dapat dibaca.".to_owned()),
         })?;
-        rows.push(SheetRow {
-            number: first_line(bytes, record.position()).saturating_sub(breaks_in_cells),
-            cells: record.iter().map(plain).collect(),
-        });
+        let number = first_line(bytes, record.position()).saturating_sub(breaks_in_cells);
         breaks_in_cells += record.iter().map(|cell| cell.matches('\n').count()).sum::<usize>();
+
+        let cells: Vec<String> = record.iter().map(plain).collect();
+        if cells.iter().all(String::is_empty) {
+            continue;
+        }
+        rows.push(SheetRow { number, cells });
+        if rows.len() == MAX_READ_ROWS {
+            break;
+        }
     }
 
     Ok(rows)

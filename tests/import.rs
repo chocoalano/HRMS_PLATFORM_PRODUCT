@@ -1,5 +1,6 @@
 mod common;
 
+use std::io::{Cursor, Write};
 use std::time::{Duration, Instant};
 
 use app::actions::access::{self, permission};
@@ -16,6 +17,8 @@ use laravel::time::civil::date;
 use rust_xlsxwriter::{Format, Workbook};
 use serde_json::json;
 use sso_sas::testing::FakePlatform;
+use zip::write::SimpleFileOptions;
+use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 const IMPORT: &str = permission::EMPLOYEES_IMPORT;
 const VIEW: &str = permission::EMPLOYEES_VIEW;
@@ -323,6 +326,69 @@ fn a_broken_file_is_a_sheet_error_not_a_panic() {
     assert!(spreadsheet::read_rows(b"employee_number,full_name\nE-1,Jos\xe9\n", "karyawan.csv").is_err());
     assert!(spreadsheet::read_rows(b"employee_number\nE-1\n", "karyawan.pdf").is_err());
     assert!(spreadsheet::read_rows(b"employee_number\nE-1\n", "karyawan").is_err());
+}
+
+#[test]
+fn a_sparse_workbook_is_read_without_filling_the_gaps() {
+    // Two cells, but a sheet from A1 to XFD6000: read as a grid that is about 98 million cells.
+    let bytes = xlsx(|sheet| {
+        sheet.write_string(0, 0, "employee_number").unwrap();
+        sheet.write_string(5_999, 16_383, "jauh").unwrap();
+    });
+
+    let started = Instant::now();
+    let rows = spreadsheet::read_rows(&bytes, "karyawan.xlsx").unwrap();
+
+    // A cell far beyond any column of an employee is not read, so its row is blank.
+    assert_eq!(rows, vec![row(1, &["employee_number"])]);
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+}
+
+#[test]
+fn a_workbook_that_unpacks_too_large_is_a_sheet_error() {
+    let workbook = xlsx(|sheet| {
+        sheet.write_string(0, 0, "employee_number").unwrap();
+        sheet.write_string(1, 0, "E-001").unwrap();
+    });
+    // The same workbook with one more part: well under 1 MB packed, 60 MB unpacked.
+    let mut source = ZipArchive::new(Cursor::new(workbook)).unwrap();
+    let mut packed = ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..source.len() {
+        packed.raw_copy_file(source.by_index_raw(index).unwrap()).unwrap();
+    }
+    let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+    packed.start_file("xl/media/padding.bin", options).unwrap();
+    let block = vec![0_u8; 1024 * 1024];
+    for _ in 0..60 {
+        packed.write_all(&block).unwrap();
+    }
+    let bytes = packed.finish().unwrap().into_inner();
+    assert!(bytes.len() < 1024 * 1024, "{} bytes", bytes.len());
+
+    let error = spreadsheet::read_rows(&bytes, "karyawan.xlsx").unwrap_err();
+
+    assert!(error.to_string().contains("terlalu besar"), "{error}");
+}
+
+#[test]
+fn a_long_file_is_read_only_as_far_as_the_import_needs() {
+    // A million tiny rows: the reader stops once it has the header and one row too many.
+    let mut text = String::from("employee_number\n");
+    for _ in 0..1_000_000 {
+        text.push_str("E\n");
+    }
+    let rows = spreadsheet::read_rows(text.as_bytes(), "karyawan.csv").unwrap();
+    assert_eq!(rows.len(), MAX_ROWS + 2);
+    assert_eq!(rows.last().unwrap().number, MAX_ROWS + 2);
+
+    let workbook = xlsx(|sheet| {
+        for index in 0..8_000 {
+            sheet.write_string(index, 0, "E").unwrap();
+        }
+    });
+    let rows = spreadsheet::read_rows(&workbook, "karyawan.xlsx").unwrap();
+    assert_eq!(rows.len(), MAX_ROWS + 2);
+    assert_eq!(rows.last().unwrap().number, MAX_ROWS + 2);
 }
 
 #[test]
@@ -856,7 +922,6 @@ async fn five_thousand_rows_import_in_one_go(_app: Application) {
     let started = Instant::now();
     let outcome = employee_import::run(&tenant, &actor, rows).await.unwrap();
     let took = started.elapsed();
-    println!("5,000 rows imported in {took:?}");
 
     assert_eq!(
         outcome,
@@ -961,8 +1026,9 @@ async fn the_page_tells_what_the_file_must_be(app: Application) {
         .equals("columns", json!(COLUMNS))
         .equals("max_rows", 5_000)
         .equals("max_bytes", 5 * 1024 * 1024)
-        .equals("errors", json!([]))
-        .equals("total_errors", 0);
+        .equals("row_errors", json!([]))
+        .equals("total_errors", 0)
+        .satisfies("errors", |errors: serde_json::Value| errors.is_object());
 }
 
 #[laravel::test(app = create)]
@@ -1025,13 +1091,15 @@ async fn a_rejected_file_shows_its_errors_on_the_page(app: Application) {
         .equals("columns", json!(COLUMNS))
         .equals("max_rows", 5_000)
         .equals("max_bytes", 5 * 1024 * 1024)
-        .has_count("errors", 100)
+        .has_count("row_errors", 100)
         .equals("total_errors", 150)
         .equals(
-            "errors.0",
+            "row_errors.0",
             json!({ "row": 2, "column": "full_name", "message": "Nama lengkap wajib diisi." }),
         )
-        .equals("errors.99.row", 101);
+        .equals("row_errors.99.row", 101)
+        // `errors` is Inertia's validation bag: rows of the file must never be put there.
+        .satisfies("errors", |errors: serde_json::Value| errors.is_object());
     assert_eq!(count_in("maju-jaya").await, 0);
     assert!(events().await.is_empty());
 }
@@ -1077,12 +1145,43 @@ async fn a_missing_wrong_or_broken_file_is_an_error_on_file(app: Application) {
         .assert_unprocessable()
         .assert_inertia()
         .equals(
-            "errors",
+            "row_errors",
             json!([{ "row": 0, "column": "file", "message": "File tidak berisi baris data." }]),
         )
         .equals("total_errors", 1);
     assert_eq!(count_in("maju-jaya").await, 0);
     assert!(events().await.is_empty());
+}
+
+/// A browser that sent a wrong file comes back to the page, which must show why.
+#[laravel::test(app = create)]
+async fn a_refused_file_shows_its_message_on_the_page(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let budi = importer(&app, &platform).await;
+    let mut big = csv(&[HEADER, "E-001,Andi,,,,,,,,,"]);
+    big.resize(5 * 1024 * 1024 + 1, b'\n');
+
+    budi.upload(&app, tenant_id("maju-jaya"), "karyawan.csv", big)
+        .follow_redirects()
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("employee-imports/Create")
+        .equals("errors.file", "Ukuran file paling besar 5 MB.")
+        .equals("row_errors", json!([]));
+
+    app.post("/employee-imports")
+        .with_cookies_from(&budi.cookies)
+        .from("/employee-imports/create")
+        .form([("tenant", tenant_id("maju-jaya"))])
+        .follow_redirects()
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("employee-imports/Create")
+        .equals("errors.file", "Pilih file yang akan diimpor.");
+    assert_eq!(count_in("maju-jaya").await, 0);
 }
 
 #[laravel::test(app = create)]

@@ -59,7 +59,9 @@ pub async fn store(workspace: Workspace, Valid(form): Valid<ImportFile>) -> lara
     }
 }
 
-fn page(workspace: &Workspace, errors: &[RowError]) -> Page {
+/// The import page. The file's problems are `row_errors`: `errors` is Inertia's own, where a
+/// refused upload's message for `file` arrives after the redirect back.
+fn page(workspace: &Workspace, row_errors: &[RowError]) -> Page {
     inertia::render(
         "employee-imports/Create",
         props! {
@@ -67,8 +69,8 @@ fn page(workspace: &Workspace, errors: &[RowError]) -> Page {
             columns => COLUMNS,
             max_rows => MAX_ROWS,
             max_bytes => MAX_BYTES,
-            errors => errors.iter().take(SHOWN_ERRORS).collect::<Vec<_>>(),
-            total_errors => errors.len(),
+            row_errors => row_errors.iter().take(SHOWN_ERRORS).collect::<Vec<_>>(),
+            total_errors => row_errors.len(),
         },
     )
 }

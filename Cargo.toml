@@ -20,6 +20,7 @@ serde_json = "1"
 spatie-laravel-permission = "0.1.4"
 sso-sas = { path = "../SSO-AUTH/packages/sso-sas" }
 tracing = "0.1"
+zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
 sso-sas = { path = "../SSO-AUTH/packages/sso-sas", features = ["testing"] }
