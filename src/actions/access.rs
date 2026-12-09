@@ -155,6 +155,17 @@ pub async fn sync_access(
 ) -> laravel::Result<()> {
     ensure_tenant(tenant).await?;
 
+    replace_access(user, tenant, roles, permissions).await
+}
+
+/// What `sync_access` does once the tenant is set up. It may run inside a transaction, which
+/// `ensure_tenant` may not: call that first.
+pub async fn replace_access(
+    user: &User,
+    tenant: &Tenant,
+    roles: &[String],
+    permissions: &[String],
+) -> laravel::Result<()> {
     let roles = known(roles, &role::ALL);
     let permissions = known(permissions, &permission::ALL);
     let registrar = registrar().await?;

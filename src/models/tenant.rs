@@ -1,3 +1,4 @@
+use laravel::db::Builder;
 use laravel::model::{BelongsTo, model};
 use laravel::time::Timestamp;
 
@@ -30,4 +31,13 @@ pub struct TenantUser {
     pub tenant: BelongsTo<Tenant>,
     #[belongs_to]
     pub user: BelongsTo<User>,
+}
+
+impl TenantUser {
+    /// The ids of the people the platform lets into the tenant, as a subquery.
+    pub fn members(tenant_id: u64) -> Builder {
+        TenantUser::query()
+            .filter(TenantUser::tenant_id.eq(tenant_id) & TenantUser::revoked_at.is_null())
+            .select_column(TenantUser::user_id)
+    }
 }

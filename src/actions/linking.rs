@@ -127,9 +127,7 @@ pub async fn account_of(employee: &Employee) -> laravel::Result<Option<User>> {
 }
 
 fn available_people(tenant_id: u64) -> Builder<User> {
-    let members = TenantUser::query()
-        .filter(TenantUser::tenant_id.eq(tenant_id) & TenantUser::revoked_at.is_null())
-        .select_column(TenantUser::user_id);
+    let members = TenantUser::members(tenant_id);
     let linked = Employee::query()
         .filter(Employee::tenant_id.eq(tenant_id) & !Employee::user_id.is_null())
         .select_column(Employee::user_id);
