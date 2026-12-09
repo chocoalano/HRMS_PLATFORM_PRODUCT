@@ -3,7 +3,7 @@ use laravel::prelude::*;
 use laravel::routing::resource;
 use sso_sas::Verify;
 
-use crate::http::handlers::{dashboards, employee_accounts, employees, sessions, welcomes, workspaces};
+use crate::http::handlers::{dashboards, employee_accounts, employees, profiles, sessions, welcomes, workspaces};
 use crate::http::middleware::resolve_workspace;
 use crate::models::User;
 
@@ -22,6 +22,9 @@ pub fn routes(route: &mut Router) {
             resource!(employees);
             route.put("/employees/{employee}/account", employee_accounts::update);
             route.delete("/employees/{employee}/account", employee_accounts::destroy);
+
+            route.get("/profile", profiles::show);
+            route.put("/profile", profiles::update);
         });
     });
 }
