@@ -17,6 +17,8 @@ type Person = {
     roles: string[];
     /** The employee record linked to the person's account in this organisation. */
     employee: { employee_number: string; full_name: string } | null;
+    /** Whether this is the person looking at the list. */
+    is_self: boolean;
 };
 
 const props = defineProps<{
@@ -28,6 +30,11 @@ const props = defineProps<{
 
 const page = usePage();
 const tenantName = computed(() => page.props.auth.tenant?.name ?? 'organisasi ini');
+
+/** Only a platform administrator may change their own access; the server refuses anyone else. */
+function canEdit(person: Person): boolean {
+    return !person.is_self || page.props.auth.is_admin;
+}
 
 function isRole(name: string): name is Role {
     return Object.hasOwn(roleLabels, name);
@@ -94,11 +101,12 @@ const summary = computed(() => {
                         <span v-else class="text-muted-foreground">Tanpa peran</span>
                     </TableCell>
                     <TableCell class="pr-4 text-right">
-                        <Button as-child variant="outline" size="sm">
+                        <Button v-if="canEdit(person)" as-child variant="outline" size="sm">
                             <Link :href="`/people/${person.id}/edit`" :aria-label="`Atur akses ${person.name}`">
                                 Atur akses
                             </Link>
                         </Button>
+                        <span v-else class="text-sm text-muted-foreground">Akses Anda diatur orang lain</span>
                     </TableCell>
                 </TableRow>
             </TableBody>

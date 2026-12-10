@@ -38,7 +38,8 @@ impl ValidatesRequest for AccessForm {
     }
 }
 
-/// A person on the list, with the employee record linked to their account.
+/// A person on the list, with the employee record linked to their account. `is_self` marks the
+/// one looking at the list.
 #[derive(Serialize)]
 struct PersonView {
     id: u64,
@@ -46,6 +47,7 @@ struct PersonView {
     email: String,
     roles: Vec<String>,
     employee: Option<EmployeeSummary>,
+    is_self: bool,
 }
 
 #[derive(Serialize)]
@@ -84,6 +86,7 @@ pub async fn index(workspace: Workspace, Query(paging): Query<Paging>) -> larave
                 employee_number: employee.employee_number,
                 full_name: employee.full_name,
             }),
+            is_self: user.id == workspace.user.id,
             id: user.id,
             name: user.name,
             email: user.email,
@@ -104,6 +107,7 @@ pub async fn index(workspace: Workspace, Query(paging): Query<Paging>) -> larave
 pub async fn edit(workspace: Workspace, Params(id): Params<u64>) -> laravel::Result<Page> {
     workspace.authorize(permission::PERMISSIONS_MANAGE).await?;
     let person = find(&workspace, id).await?;
+    refuse_own_unless_admin(&workspace, &person)?;
 
     Ok(inertia::render(
         "people/Edit",
@@ -124,6 +128,7 @@ pub async fn update(
     Valid(form): Valid<AccessForm>,
 ) -> laravel::Result<Redirect> {
     let person = find(&workspace, id).await?;
+    refuse_own_unless_admin(&workspace, &person)?;
 
     let roles_after = sorted(form.roles.unwrap_or_default());
     let permissions_after = sorted(form.permissions.unwrap_or_default());
@@ -184,6 +189,13 @@ async fn find(workspace: &Workspace, id: u64) -> laravel::Result<User> {
         .filter(User::id.eq(id))
         .first_or_fail()
         .await
+}
+
+/// Stops with `403` when someone who manages permissions without being a platform administrator
+/// opens their own access: they could widen it. An administrator may, or a tenant whose only
+/// administrator holds no role yet could never be set up.
+fn refuse_own_unless_admin(workspace: &Workspace, person: &User) -> laravel::Result<()> {
+    laravel::abort_unless(workspace.is_admin || person.id != workspace.user.id, 403)
 }
 
 fn sorted(mut names: Vec<String>) -> Vec<String> {

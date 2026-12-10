@@ -545,11 +545,8 @@ async fn only_platform_administrators_change_who_manages_permissions(app: Applic
     assert!(direct_of("sub-citra", "maju-jaya").await.is_empty());
     citra.get(&app, "/people").await.assert_forbidden();
 
-    // ... but may change everything else, also for himself, as long as he keeps what he has.
+    // ... but may change everything else of someone else.
     budi.put(&app, citra_id, body("maju-jaya", &["hr_manager"], &["employees.view"]))
-        .await
-        .assert_status(303);
-    budi.put(&app, budi_id, body("maju-jaya", &["hr_officer"], &[MANAGE]))
         .await
         .assert_status(303);
     assert_eq!(roles_of("sub-citra", "maju-jaya").await, ["hr_manager"]);
@@ -564,13 +561,13 @@ async fn only_platform_administrators_change_who_manages_permissions(app: Applic
     .assert_status(303);
     citra.get(&app, "/people").await.assert_ok();
 
-    // ... and Budi cannot take it from her, or give up his own.
+    // ... and Budi cannot take it from her, nor touch his own access at all.
     budi.put(&app, citra_id, body("maju-jaya", &["hr_manager"], &["employees.view"]))
         .await
         .assert_redirect_back_with_errors(&["permissions"]);
     budi.put(&app, budi_id, body("maju-jaya", &[], &[]))
         .await
-        .assert_redirect_back_with_errors(&["permissions"]);
+        .assert_forbidden();
     citra.get(&app, "/people").await.assert_ok();
     assert_eq!(direct_of("sub-budi", "maju-jaya").await, [MANAGE]);
 
@@ -579,6 +576,48 @@ async fn only_platform_administrators_change_who_manages_permissions(app: Applic
         .await
         .assert_status(303);
     citra.get(&app, "/people").await.assert_forbidden();
+}
+
+#[laravel::test(app = create)]
+async fn a_manager_who_is_not_an_administrator_cannot_change_their_own_access(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let (_sari, budi) = maju_jaya(&app, &platform).await;
+    work_in(&app, &platform, "sub-citra", "maju-jaya").await;
+    let (budi_id, citra_id) = (user("sub-budi").await.id, user("sub-citra").await.id);
+    set_access("sub-budi", "maju-jaya", &["hr_officer"], &[MANAGE]).await;
+
+    budi.get(&app, format!("/people/{budi_id}/edit"))
+        .await
+        .assert_forbidden();
+    // Not more power, not less, not even the same again.
+    for (roles, permissions) in [
+        (vec!["hr_manager"], vec![MANAGE, "employees.delete"]),
+        (vec![], vec![MANAGE]),
+        (vec!["hr_officer"], vec![MANAGE]),
+        (vec!["no_such_role"], vec![]),
+    ] {
+        budi.put(&app, budi_id, body("maju-jaya", &roles, &permissions))
+            .await
+            .assert_forbidden();
+    }
+    assert_eq!(roles_of("sub-budi", "maju-jaya").await, ["hr_officer"]);
+    assert_eq!(direct_of("sub-budi", "maju-jaya").await, [MANAGE]);
+    assert!(events().await.is_empty());
+
+    // Someone else's access he still manages, and the list says which row is his.
+    budi.get(&app, format!("/people/{citra_id}/edit")).await.assert_ok();
+    budi.put(&app, citra_id, body("maju-jaya", &["hr_officer"], &[]))
+        .await
+        .assert_status(303);
+    assert_eq!(roles_of("sub-citra", "maju-jaya").await, ["hr_officer"]);
+    budi.get(&app, "/people")
+        .await
+        .assert_inertia()
+        .equals("people.data.0.id", budi_id)
+        .equals("people.data.0.is_self", true)
+        .equals("people.data.1.is_self", false)
+        .equals("people.data.2.is_self", false);
 }
 
 #[laravel::test(app = create)]
@@ -686,6 +725,17 @@ async fn the_platform_administrator_keeps_the_screen_when_every_grant_is_gone(ap
     let id = user("sub-sari").await.id;
     set_access("sub-sari", "maju-jaya", &["hr_manager"], &[MANAGE]).await;
 
+    // An administrator may change their own access: it is how the first one gets a role at all.
+    sari.get(&app, format!("/people/{id}/edit"))
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("people/Edit");
+    sari.get(&app, "/people")
+        .await
+        .assert_inertia()
+        .equals("people.data.1.id", id)
+        .equals("people.data.1.is_self", true);
     sari.put(&app, id, body("maju-jaya", &[], &[])).await.assert_status(303);
 
     assert!(roles_of("sub-sari", "maju-jaya").await.is_empty());
