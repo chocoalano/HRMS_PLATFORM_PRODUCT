@@ -16,7 +16,7 @@ pub const SESSION_KEY: &str = "hrms.tenant";
 /// The tenant someone is working in, and who they are there. Every query on tenant data takes its
 /// `tenant_id` from `workspace.tenant.id`, never from the request.
 ///
-/// It exists only on routes behind the `ResolveWorkspace` middleware, which has matched the tenant
+/// It exists only on routes behind the `resolve_workspace` middleware, which has matched the tenant
 /// against what the platform allows on this very request.
 #[derive(Debug, Clone)]
 pub struct Workspace {
@@ -61,7 +61,8 @@ impl Workspace {
 
     /// Notes that the person is here now. The first time they reach a tenant they are listed in it
     /// and given the `employee` role, both in one transaction so that neither happens without the
-    /// other. Later visits only touch `last_seen_at`, so roles an administrator took away stay away.
+    /// other. Later visits only touch `last_seen_at` and clear `revoked_at` (the platform let them
+    /// in on this very request), so roles an administrator took away stay away.
     async fn visit(tenant: &Tenant, user: &User) -> laravel::Result<()> {
         let here = TenantUser::tenant_id.eq(tenant.id) & TenantUser::user_id.eq(user.id);
         if TenantUser::query().filter(here.clone()).exists().await? {
@@ -205,7 +206,7 @@ impl<S: Send + Sync> FromRequestParts<S> for Workspace {
         parts.extensions.get::<Self>().cloned().ok_or_else(|| {
             laravel::abort_with(
                 500,
-                "`Workspace` needs the `ResolveWorkspace` middleware on the route, after `Verify`",
+                "`Workspace` needs the `resolve_workspace` middleware on the route, after `Verify`",
             )
         })
     }

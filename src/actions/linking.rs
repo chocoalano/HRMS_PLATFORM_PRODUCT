@@ -120,8 +120,8 @@ pub async fn unlink(employee: &mut Employee) -> laravel::Result<bool> {
     Ok(true)
 }
 
-/// The people of the tenant an account could be linked to by hand: still let in by the platform, not deleted, not linked to an
-/// employee of the tenant yet.
+/// The people of the tenant an account could be linked to by hand: still let in by the platform,
+/// not deleted, not linked to an employee of the tenant yet.
 pub async fn candidates(tenant_id: u64) -> laravel::Result<Vec<User>> {
     available_people(tenant_id)
         .order_by(User::name.asc())

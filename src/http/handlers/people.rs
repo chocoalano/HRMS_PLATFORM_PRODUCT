@@ -23,8 +23,9 @@ pub struct Paging {
     page: Option<u32>,
 }
 
-/// The roles and direct permissions chosen for a person, and (read by `Workspace::allows`) the tenant the
-/// page was opened for. A list left out is an empty one: a form with nothing ticked sends nothing.
+/// The roles and direct permissions chosen for a person, and (read by `Workspace::allows`) the
+/// tenant the page was opened for. A list left out is an empty one: a form with nothing ticked
+/// sends nothing.
 #[laravel::input]
 pub struct AccessForm {
     roles: Option<Vec<String>>,
@@ -151,7 +152,7 @@ pub async fn update(
     // Setting up the tenant may not happen inside the transaction below.
     access::ensure_tenant(&workspace.tenant).await?;
     let changed = db::transaction(async |_| {
-        // Two saves for the same person take turns here, so the second judges what the first wrote...
+        // Two saves for the same person take turns here; the second judges what the first wrote...
         TenantUser::query()
             .filter(TenantUser::tenant_id.eq(workspace.tenant.id) & TenantUser::user_id.eq(person.id))
             .lock_for_update()

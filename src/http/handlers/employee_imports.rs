@@ -14,7 +14,8 @@ const MAX_BYTES: u64 = 5 * 1024 * 1024;
 /// download; any beyond these are only counted.
 const SENT_ERRORS: usize = 10_000;
 
-/// The file to import. The tenant the page was opened for comes with it, and `Workspace::allows` reads it.
+/// The file to import. The tenant the page was opened for comes with it, and `Workspace::allows`
+/// reads it.
 #[laravel::input]
 pub struct ImportFile {
     #[validate(
