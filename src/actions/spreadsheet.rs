@@ -263,14 +263,12 @@ fn delimiter(bytes: &[u8]) -> u8 {
 
 /// The cell trimmed as the framework trims form input, without the `'` that `safe_cell` adds. Only
 /// that `'` goes: one in front of anything else, such as `'abc`, was typed by someone and stays.
+/// A NUL character is dropped wherever it is: nobody typed it, and PostgreSQL cannot store it.
 fn plain(cell: &str) -> String {
-    let cell = trimmed(cell);
+    let cell = cell.replace('\0', "");
+    let cell = cell.trim();
     match cell.strip_prefix('\'') {
-        Some(rest) if rest.starts_with(FORMULA_STARTS) => trimmed(rest).to_owned(),
+        Some(rest) if rest.starts_with(FORMULA_STARTS) => rest.trim().to_owned(),
         _ => cell.to_owned(),
     }
-}
-
-fn trimmed(text: &str) -> &str {
-    text.trim_matches(|character: char| character.is_whitespace() || character == '\0')
 }

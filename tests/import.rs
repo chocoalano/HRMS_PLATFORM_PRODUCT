@@ -404,6 +404,29 @@ fn an_apostrophe_is_dropped_only_where_the_export_put_it() {
     );
 }
 
+/// A NUL character is nothing anyone typed, and PostgreSQL refuses to store one in text.
+#[test]
+fn a_nul_character_is_dropped_wherever_it_is_in_a_cell() {
+    let bytes = "a,b,c,d\nA\0B,\0A\0B\0, \0x\0 ,'\0=1\n";
+
+    assert_eq!(
+        spreadsheet::read_rows(bytes.as_bytes(), "karyawan.csv").unwrap()[1],
+        row(2, &["AB", "AB", "x", "=1"])
+    );
+}
+
+#[laravel::test(app = create)]
+async fn an_imported_cell_with_a_nul_character_is_saved_without_it(_app: Application) {
+    let tenant = local_tenant("maju-jaya").await;
+    let actor = hr_officer().await;
+
+    let rows = sheet(&["E-001,A\0B,,,,,,,,,"]);
+    let outcome = employee_import::run(&tenant, &actor, rows).await.unwrap();
+
+    assert_eq!(outcome, Outcome::Imported { created: 1, updated: 0 });
+    assert_eq!(find("maju-jaya", "E-001").await.unwrap().full_name, "AB");
+}
+
 #[laravel::test(app = create)]
 async fn exported_files_import_back_unchanged(_app: Application) {
     let tenant = local_tenant("maju-jaya").await;
