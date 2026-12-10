@@ -647,6 +647,35 @@ async fn manual_unlink_and_link_are_audited(app: Application) {
 }
 
 #[laravel::test(app = create)]
+async fn unlinking_reads_the_tenant_from_a_json_body_as_inertia_sends_it(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let sari = work_in(&app, &platform, "sub-sari", "maju-jaya").await;
+    work_in(&app, &platform, "sub-budi", "maju-jaya").await;
+    grant(&sari, "maju-jaya", &[UPDATE]).await;
+    let budi = user("sub-budi").await;
+    let mut target = employee("maju-jaya", "E-001", None).await;
+    linking::link(&mut target, &budi).await.unwrap();
+    let inertia_delete = |tenant: &str| {
+        app.delete(format!("/employees/{}/account", target.id))
+            .with_cookies_from(&sari.cookies)
+            .from(&format!("/employees/{}", target.id))
+            .header("x-inertia", "true")
+            .header("content-type", "application/json")
+            .body(json!({ "tenant": tenant }).to_string())
+    };
+
+    inertia_delete(tenant_id("sentosa")).await.assert_status(409);
+    assert_eq!(linked_user(&target).await, Some(budi.id));
+
+    inertia_delete(tenant_id("maju-jaya"))
+        .await
+        .assert_status(303)
+        .assert_redirect_to(format!("/employees/{}", target.id));
+    assert_eq!(linked_user(&target).await, None);
+}
+
+#[laravel::test(app = create)]
 async fn the_account_routes_need_update_permission_before_anything_else(app: Application) {
     let platform = platform();
     let _fake = platform.serve();

@@ -862,6 +862,31 @@ async fn destroy_soft_deletes_and_hides_it(app: Application) {
 }
 
 #[laravel::test(app = create)]
+async fn destroy_reads_the_tenant_from_a_json_body_as_inertia_sends_it(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let budi = work_in(&app, &platform, "sub-budi", "maju-jaya").await;
+    grant(&budi, "maju-jaya", &[DELETE, VIEW]).await;
+    let target = employee("maju-jaya", "E-001", "Andi").await;
+    let inertia_delete = |tenant: &str| {
+        app.delete(format!("/employees/{}", target.id))
+            .with_cookies_from(&budi.cookies)
+            .header("x-inertia", "true")
+            .header("content-type", "application/json")
+            .body(json!({ "tenant": tenant }).to_string())
+    };
+
+    inertia_delete(tenant_id("sentosa")).await.assert_status(409);
+    assert!(Employee::find_or_fail(target.id).await.unwrap().deleted_at.is_none());
+
+    inertia_delete(tenant_id("maju-jaya"))
+        .await
+        .assert_status(303)
+        .assert_redirect_to("/employees");
+    assert!(Employee::find_or_fail(target.id).await.unwrap().deleted_at.is_some());
+}
+
+#[laravel::test(app = create)]
 async fn an_employee_of_another_tenant_is_not_found(app: Application) {
     let platform = platform();
     let _fake = platform.serve();
