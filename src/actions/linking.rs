@@ -90,21 +90,34 @@ pub async fn link_new(employee: &mut Employee) -> laravel::Result<()> {
     Ok(())
 }
 
-/// Gives the employee this account. The employee must not have one; an account is never moved.
-/// Callers record the change and check that the account belongs to the tenant.
-pub async fn link(employee: &mut Employee, user: &User) -> laravel::Result<()> {
+/// Gives the employee this account if the record still has none and is not deleted, and says
+/// whether it did: an account is never moved. Callers record the change and check that the
+/// account belongs to the tenant.
+pub async fn link(employee: &mut Employee, user: &User) -> laravel::Result<bool> {
     if !attach(employee, user).await? {
-        return Err(laravel::abort_with(409, "Karyawan ini sudah tertaut ke akun."));
+        return Ok(false);
     }
     employee.user_id = Some(user.id);
 
-    Ok(())
+    Ok(true)
 }
 
-pub async fn unlink(employee: &mut Employee) -> laravel::Result<()> {
-    update!(employee { user_id: None::<u64> }).await?;
+/// Takes the account off the employee if the record still holds the one it held when it was read,
+/// and says whether it did: a link someone made since stays.
+pub async fn unlink(employee: &mut Employee) -> laravel::Result<bool> {
+    let Some(user_id) = employee.user_id else {
+        return Ok(false);
+    };
+    let changed = update!(Employee::query().filter(Employee::id.eq(employee.id) & Employee::user_id.eq(user_id)) {
+        user_id: None::<u64>
+    })
+    .await?;
+    if changed == 0 {
+        return Ok(false);
+    }
+    employee.user_id = None;
 
-    Ok(())
+    Ok(true)
 }
 
 /// The people of the tenant an account could be linked to by hand: still let in by the platform, not deleted, not linked to an

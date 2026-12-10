@@ -446,7 +446,7 @@ async fn an_already_linked_employee_is_not_moved_by_another_user(app: Applicatio
     // Nor by the other entry points.
     linking::link_new(&mut target).await.unwrap();
     assert_eq!(target.user_id, Some(sari_user.id));
-    assert!(linking::link(&mut target, &budi).await.is_err());
+    assert!(!linking::link(&mut target, &budi).await.unwrap());
     assert_eq!(linked_user(&target).await, Some(sari_user.id));
     assert_eq!(events("employee.account_linked").await.len(), 0);
 }
@@ -716,6 +716,61 @@ async fn manual_unlink_and_link_are_audited(app: Application) {
     assert_eq!(unlinked[0].actor_user_id, Some(sari_user.id));
     assert_eq!(unlinked[0].subject.as_deref(), Some("E-001"));
     assert_eq!(unlinked[0].meta.0, json!({ "user_id": budi.id }));
+}
+
+/// Two people of the tenant with an account each, for the direct tests of `link` and `unlink`.
+async fn two_accounts() -> (User, User) {
+    let account = |sub: &'static str, email: &'static str| async move {
+        create!(User {
+            sub: sub,
+            name: sub,
+            email: email,
+            email_verified: true,
+        })
+        .await
+        .unwrap()
+    };
+
+    (
+        account("sub-budi", "budi@example.test").await,
+        account("sub-sari", "sari@example.test").await,
+    )
+}
+
+#[laravel::test(app = create)]
+async fn linking_a_record_someone_linked_meanwhile_changes_nothing(app: Application) {
+    let _ = app;
+    let (budi, sari) = two_accounts().await;
+    // Read while it had no account, then linked to Sari by someone else.
+    let mut stale = employee("maju-jaya", "E-001", None).await;
+    let mut fresh = reload(&stale).await;
+    assert!(linking::link(&mut fresh, &sari).await.unwrap());
+
+    assert!(!linking::link(&mut stale, &budi).await.unwrap());
+    assert_eq!(stale.user_id, None);
+    assert_eq!(linked_user(&stale).await, Some(sari.id));
+}
+
+#[laravel::test(app = create)]
+async fn unlinking_a_record_whose_link_changed_meanwhile_leaves_the_new_link(app: Application) {
+    let _ = app;
+    let (budi, sari) = two_accounts().await;
+    let mut record = employee("maju-jaya", "E-001", None).await;
+    assert!(linking::link(&mut record, &budi).await.unwrap());
+    // Read while linked to Budi; since then someone took Budi off and linked Sari.
+    let mut stale = reload(&record).await;
+    assert!(linking::unlink(&mut record).await.unwrap());
+    assert!(linking::link(&mut record, &sari).await.unwrap());
+
+    assert!(!linking::unlink(&mut stale).await.unwrap());
+    assert_eq!(linked_user(&record).await, Some(sari.id));
+
+    // Nor is a record whose link is already gone changed again.
+    let mut gone = reload(&record).await;
+    assert!(linking::unlink(&mut record).await.unwrap());
+    assert_eq!(record.user_id, None);
+    assert!(!linking::unlink(&mut gone).await.unwrap());
+    assert_eq!(linked_user(&record).await, None);
 }
 
 #[laravel::test(app = create)]

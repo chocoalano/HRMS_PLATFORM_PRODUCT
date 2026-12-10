@@ -54,7 +54,10 @@ pub async fn update(
     };
 
     let linked = db::transaction(async |_| {
-        linking::link(&mut employee, &account).await?;
+        // Someone linked the employee in the meantime.
+        if !linking::link(&mut employee, &account).await? {
+            invalid!(user_id => ALREADY_LINKED);
+        }
 
         audit::record(
             &workspace.tenant,
@@ -85,8 +88,11 @@ pub async fn destroy(
     let mut employee = find(&workspace, id).await?;
 
     if let Some(user_id) = employee.user_id {
-        db::transaction(async |_| {
-            linking::unlink(&mut employee).await?;
+        let unlinked = db::transaction(async |_| {
+            // Someone changed the link in the meantime; theirs stays and nothing happened here.
+            if !linking::unlink(&mut employee).await? {
+                return Ok(false);
+            }
 
             audit::record(
                 &workspace.tenant,
@@ -95,10 +101,14 @@ pub async fn destroy(
                 &employee.employee_number,
                 json!({ "user_id": user_id }),
             )
-            .await
+            .await?;
+
+            Ok(true)
         })
         .await?;
-        inertia::flash("toast", "Akun dilepas.")?;
+        if unlinked {
+            inertia::flash("toast", "Akun dilepas.")?;
+        }
     }
 
     Ok(Redirect::to(format!("/employees/{}", employee.id)).status(303))
