@@ -142,37 +142,50 @@ pub async fn update(
         invalid!(permissions => UNKNOWN_PERMISSION);
     }
 
-    let roles_before = access::roles(&person, &workspace.tenant).await?;
-    let permissions_before = access::direct_permissions(&person, &workspace.tenant).await?;
-    let manage = permission::PERMISSIONS_MANAGE.to_owned();
-    if !workspace.is_admin && permissions_before.contains(&manage) != permissions_after.contains(&manage) {
-        invalid!(permissions => MANAGE_ONLY_BY_ADMINS);
-    }
+    // Setting up the tenant may not happen inside the transaction below.
+    access::ensure_tenant(&workspace.tenant).await?;
+    let changed = db::transaction(async |_| {
+        // Two saves for the same person take turns here, so the second judges what the first wrote...
+        TenantUser::query()
+            .filter(TenantUser::tenant_id.eq(workspace.tenant.id) & TenantUser::user_id.eq(person.id))
+            .lock_for_update()
+            .first()
+            .await?;
 
-    if roles_before != roles_after || permissions_before != permissions_after {
-        // Setting up the tenant may not happen inside the transaction below.
-        access::ensure_tenant(&workspace.tenant).await?;
-        db::transaction(async |_| {
-            access::replace_access(&person, &workspace.tenant, &roles_after, &permissions_after).await?;
-            audit::record(
-                &workspace.tenant,
-                Some(&workspace.user),
-                "access.updated",
-                &person.id.to_string(),
-                json!({
-                    "roles_before": roles_before,
-                    "roles_after": roles_after,
-                    "permissions_before": permissions_before,
-                    "permissions_after": permissions_after,
-                }),
-            )
-            .await
-        })
+        let roles_before = access::roles(&person, &workspace.tenant).await?;
+        let permissions_before = access::direct_permissions(&person, &workspace.tenant).await?;
+        let manage = permission::PERMISSIONS_MANAGE.to_owned();
+        if !workspace.is_admin && permissions_before.contains(&manage) != permissions_after.contains(&manage) {
+            invalid!(permissions => MANAGE_ONLY_BY_ADMINS);
+        }
+        if roles_before == roles_after && permissions_before == permissions_after {
+            return Ok(false);
+        }
+
+        access::replace_access(&person, &workspace.tenant, &roles_after, &permissions_after).await?;
+        audit::record(
+            &workspace.tenant,
+            Some(&workspace.user),
+            "access.updated",
+            &person.id.to_string(),
+            json!({
+                "roles_before": roles_before,
+                "roles_after": roles_after,
+                "permissions_before": permissions_before,
+                "permissions_after": permissions_after,
+            }),
+        )
         .await?;
-        inertia::flash("toast", "Akses diperbarui.")?;
+
+        Ok(true)
+    })
+    .await?;
+    let toast = if changed {
+        "Akses diperbarui."
     } else {
-        inertia::flash("toast", "Tidak ada perubahan akses.")?;
-    }
+        "Tidak ada perubahan akses."
+    };
+    inertia::flash("toast", toast)?;
 
     Ok(Redirect::to("/people").status(303))
 }
