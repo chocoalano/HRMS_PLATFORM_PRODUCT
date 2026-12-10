@@ -910,7 +910,7 @@ async fn a_failed_audit_rolls_back_every_row(_app: Application) {
     let tenant = local_tenant("maju-jaya").await;
     let actor = hr_officer().await;
     let existing = employee("maju-jaya", "E-001", "Andi").await;
-    laravel::db::query!("DROP TABLE audit_events")
+    laravel::db::query!("ALTER TABLE audit_events RENAME TO audit_events_off")
         .statement()
         .await
         .unwrap();
@@ -1324,7 +1324,7 @@ async fn a_failed_audit_over_http_keeps_nothing(app: Application) {
     let platform = platform();
     let _fake = platform.serve();
     let budi = importer(&app, &platform).await;
-    laravel::db::query!("DROP TABLE audit_events")
+    laravel::db::query!("ALTER TABLE audit_events RENAME TO audit_events_off")
         .statement()
         .await
         .unwrap();

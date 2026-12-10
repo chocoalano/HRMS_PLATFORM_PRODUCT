@@ -446,7 +446,7 @@ async fn a_failed_audit_hands_out_no_file(app: Application) {
     let _fake = platform.serve();
     let budi = exporter(&app, &platform).await;
     employee("maju-jaya", "E-1", "Satu").await;
-    laravel::db::query!("DROP TABLE audit_events")
+    laravel::db::query!("ALTER TABLE audit_events RENAME TO audit_events_off")
         .statement()
         .await
         .unwrap();

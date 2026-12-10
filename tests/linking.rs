@@ -939,7 +939,7 @@ async fn a_link_change_whose_audit_event_fails_is_not_kept(app: Application) {
     let free = employee("maju-jaya", "E-001", None).await;
     let mut held = employee("maju-jaya", "E-002", None).await;
     linking::link(&mut held, &budi).await.unwrap();
-    laravel::db::query!("DROP TABLE audit_events")
+    laravel::db::query!("ALTER TABLE audit_events RENAME TO audit_events_off")
         .statement()
         .await
         .unwrap();

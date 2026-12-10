@@ -672,7 +672,7 @@ async fn a_change_whose_audit_event_fails_is_not_kept(app: Application) {
     let _fake = platform.serve();
     let budi = sign_in_as(&app, &platform, "sub-budi", "maju-jaya").await;
     let mine = employee_of(&budi, "maju-jaya", "E-001", "Budi Santoso").await;
-    laravel::db::query!("DROP TABLE audit_events")
+    laravel::db::query!("ALTER TABLE audit_events RENAME TO audit_events_off")
         .statement()
         .await
         .unwrap();

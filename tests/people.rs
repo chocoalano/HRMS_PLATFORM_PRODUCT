@@ -765,7 +765,7 @@ async fn a_change_whose_audit_event_fails_is_not_kept(app: Application) {
     let (sari, _budi) = maju_jaya(&app, &platform).await;
     let id = user("sub-budi").await.id;
     set_access("sub-budi", "maju-jaya", &["employee"], &["employees.view"]).await;
-    laravel::db::query!("DROP TABLE audit_events")
+    laravel::db::query!("ALTER TABLE audit_events RENAME TO audit_events_off")
         .statement()
         .await
         .unwrap();

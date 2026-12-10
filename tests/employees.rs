@@ -1230,7 +1230,7 @@ async fn a_write_whose_audit_event_fails_is_not_kept(app: Application) {
     let budi = work_in(&app, &platform, "sub-budi", "maju-jaya").await;
     grant(&budi, "maju-jaya", &[CREATE, UPDATE, DELETE]).await;
     let target = employee_in("maju-jaya", "E-001", "Andi", "Keuangan", EmployeeStatus::Active).await;
-    laravel::db::query!("DROP TABLE audit_events")
+    laravel::db::query!("ALTER TABLE audit_events RENAME TO audit_events_off")
         .statement()
         .await
         .unwrap();
@@ -1259,12 +1259,10 @@ async fn a_write_whose_audit_event_fails_is_not_kept(app: Application) {
     assert!(Employee::find_or_fail(target.id).await.unwrap().deleted_at.is_none());
 
     // The number of the failed create is not left taken.
-    laravel::db::query!(
-        "CREATE TABLE audit_events (id integer primary key autoincrement, tenant_id bigint not null, actor_user_id bigint, action text not null, subject text, meta text not null default '{{}}', created_at text not null default CURRENT_TIMESTAMP)"
-    )
-    .statement()
-    .await
-    .unwrap();
+    laravel::db::query!("ALTER TABLE audit_events_off RENAME TO audit_events")
+        .statement()
+        .await
+        .unwrap();
     app.post("/employees")
         .with_cookies_from(&budi.cookies)
         .form(form("maju-jaya", "E-002", "Baru"))
