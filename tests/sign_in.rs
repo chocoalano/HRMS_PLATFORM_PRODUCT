@@ -1,6 +1,6 @@
 mod common;
 
-use app::models::{Employee, Tenant, User};
+use app::models::{AuditEvent, Employee, Tenant, User};
 use common::{create, platform, push_event, sign_in};
 use laravel::model::create;
 use laravel::testing::prelude::*;
@@ -170,6 +170,19 @@ async fn an_account_deleted_event_anonymises_the_user_and_unlinks_the_employee(
         user_id: Some(budi.id),
     })
     .await?;
+    // Sari also has a record in a second tenant.
+    let sentosa = create!(Tenant {
+        sso_tenant_id: "sentosa",
+        name: "Sentosa",
+    })
+    .await?;
+    let elsewhere = create!(Employee {
+        tenant_id: sentosa.id,
+        employee_number: "S-007",
+        full_name: "Sari W.",
+        user_id: Some(sari.id),
+    })
+    .await?;
 
     push_event(&app, &platform.event_token("sub-sari", "account-deleted", json!({})))
         .await
@@ -184,7 +197,24 @@ async fn an_account_deleted_event_anonymises_the_user_and_unlinks_the_employee(
     let kept = Employee::find(employee.id).await?.expect("the employee stays");
     assert_eq!(kept.user_id, None);
     assert_eq!(kept.full_name, "Sari Wijaya");
+    assert_eq!(Employee::find(elsewhere.id).await?.unwrap().user_id, None);
     assert_eq!(Employee::find(other.id).await?.unwrap().user_id, Some(budi.id));
+
+    // Each tenant's trail says its record let go of the account, and why; nobody did it by hand.
+    let unlinked = AuditEvent::query()
+        .filter(AuditEvent::action.eq("employee.account_unlinked"))
+        .order_by(AuditEvent::id.asc())
+        .get()
+        .await?;
+    let traced: Vec<(u64, Option<&str>)> = unlinked
+        .iter()
+        .map(|event| (event.tenant_id, event.subject.as_deref()))
+        .collect();
+    assert_eq!(traced, [(tenant.id, Some("EMP-001")), (sentosa.id, Some("S-007"))]);
+    for event in &unlinked {
+        assert_eq!(event.actor_user_id, None);
+        assert_eq!(event.meta.0, json!({ "user_id": sari.id, "reason": "account_deleted" }));
+    }
 
     let untouched = user_by_sub("sub-budi").await?;
     assert_eq!(untouched.name, "Budi Santoso");

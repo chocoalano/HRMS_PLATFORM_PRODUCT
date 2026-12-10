@@ -2,9 +2,10 @@ use laravel::auth::{Authenticatable, RememberToken};
 use laravel::hash::PasswordHash;
 use laravel::model::{create, model, update};
 use laravel::time::Timestamp;
+use serde_json::json;
 use sso_sas::{Account, Identity};
 
-use crate::actions::linking;
+use crate::actions::{audit, linking};
 use crate::models::{Employee, Tenant, TenantUser};
 
 /// A person known to the SSO platform. HRMS never holds a password for them.
@@ -73,14 +74,30 @@ impl Account for User {
     }
 
     /// The row stays so that audit events keep pointing at someone, but it no longer says who.
-    /// The employees HR linked to it are HR's data and stay, unlinked.
+    /// The employees HR linked to it are HR's data and stay, unlinked, each in its tenant's trail.
     async fn deleted(sub: &str) -> laravel::Result<()> {
         let Some(user) = User::first_where(User::sub.eq(sub)).await? else {
             return Ok(());
         };
 
         laravel::db::transaction(async |_| {
+            let linked = Employee::query()
+                .filter(Employee::user_id.eq(user.id))
+                .lock_for_update()
+                .get()
+                .await?;
             update!(Employee::query().filter(Employee::user_id.eq(user.id)) { user_id: None::<u64> }).await?;
+            for employee in &linked {
+                let tenant = Tenant::find_or_fail(employee.tenant_id).await?;
+                audit::record(
+                    &tenant,
+                    None,
+                    "employee.account_unlinked",
+                    &employee.employee_number,
+                    json!({ "user_id": user.id, "reason": "account_deleted" }),
+                )
+                .await?;
+            }
             update!(User::query().filter(User::id.eq(user.id)) {
                 name: "Akun dihapus",
                 email: format!("deleted-{}@deleted.invalid", user.id),
