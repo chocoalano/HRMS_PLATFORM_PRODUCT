@@ -23,6 +23,13 @@ impl inertia::Middleware for HandleInertiaRequests {
         })
     }
 
+    /// Pages are encrypted in the browser's history, so that once someone signs out the back button
+    /// shows nothing of what they saw. Browsers offer the encryption only over HTTPS and on
+    /// `localhost`; `app.ts` keeps pages unencrypted elsewhere.
+    fn configure(&self, config: inertia::Config) -> inertia::Config {
+        config.encrypt_history(true)
+    }
+
     fn error_page(&self) -> Option<&str> {
         Some("Error")
     }

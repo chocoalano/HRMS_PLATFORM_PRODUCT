@@ -290,6 +290,54 @@ async fn flash_toast_is_exposed_after_a_write(app: Application) {
     page(&app, &sari, "/people").await.missing_flash("toast");
 }
 
+#[laravel::test(app = create)]
+async fn signed_in_pages_are_encrypted_in_history_and_never_stored(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let budi = sign_in(&app, &platform, "sub-budi").await;
+
+    for uri in ["/dashboard", "/workspaces", "/profile"] {
+        let response = app.get(uri).with_cookies_from(&budi).await;
+        response
+            .assert_ok()
+            .assert_header_contains("cache-control", "no-store")
+            .assert_header_contains("cache-control", "private");
+        assert!(response.assert_inertia().page().encrypt_history, "{uri}");
+    }
+}
+
+#[laravel::test(app = create)]
+async fn downloads_still_work_and_are_not_stored(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let budi = sign_in(&app, &platform, "sub-budi").await;
+    page(&app, &budi, "/dashboard").await;
+    grant("sub-budi", "maju-jaya", &["hr_officer"]).await;
+
+    app.get("/employee-exports?format=csv")
+        .with_cookies_from(&budi)
+        .await
+        .assert_ok()
+        .assert_header_contains("content-disposition", "attachment")
+        .assert_header_contains("cache-control", "no-store");
+    app.get("/employee-import-templates")
+        .with_cookies_from(&budi)
+        .await
+        .assert_ok()
+        .assert_header_contains("content-disposition", "attachment")
+        .assert_header_contains("cache-control", "no-store");
+}
+
+#[laravel::test(app = create)]
+async fn the_welcome_page_clears_the_history_of_a_guest(app: Application) {
+    let welcome = app.get("/").await;
+
+    welcome.assert_ok();
+    let page = welcome.assert_inertia();
+    page.component("Welcome");
+    assert!(page.page().clear_history);
+}
+
 fn create_named() -> Application {
     common::configure(&FakePlatform::new())
         .with_env("APP_NAME", "Sistem SDM Contoh")

@@ -6,6 +6,25 @@ import type { DefineComponent } from 'vue';
 
 import AppLayout from '@/layouts/AppLayout.vue';
 
+/**
+ * The server asks for every page to be encrypted in the history, which needs Web Crypto: browsers
+ * offer it only over HTTPS and on localhost. Without it Inertia waits for a key that never comes and
+ * no later page is shown, so on plain http elsewhere the pages stay in the history unencrypted.
+ */
+function keepHistoryUnencrypted() {
+    const initial = document.querySelector('script[data-page="app"][type="application/json"]');
+    if (initial?.textContent) {
+        initial.textContent = JSON.stringify({ ...JSON.parse(initial.textContent), encryptHistory: false });
+    }
+    router.on('beforeUpdate', (event) => {
+        event.detail.page.encryptHistory = false;
+    });
+}
+
+if (typeof window !== 'undefined' && typeof window.crypto?.subtle === 'undefined') {
+    keepHistoryUnencrypted();
+}
+
 void createInertiaApp({
     resolve: (name) =>
         resolvePageComponent(`./pages/${name}.vue`, import.meta.glob<DefineComponent>('./pages/**/*.vue')),

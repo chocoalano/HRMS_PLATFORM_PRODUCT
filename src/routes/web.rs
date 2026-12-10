@@ -1,4 +1,5 @@
 use laravel::auth::Authenticate;
+use laravel::http::middleware::CacheHeaders;
 use laravel::prelude::*;
 use laravel::routing::resource;
 use sso_sas::Verify;
@@ -14,7 +15,13 @@ pub fn routes(route: &mut Router) {
     route.get("/", welcomes::show);
     route.get("/login", sessions::login);
 
-    let signed_in = (Authenticate, Verify::<User>::new(), share_auth);
+    // What a signed-in person sees is theirs alone: no browser keeps a copy once they sign out.
+    let signed_in = (
+        Authenticate,
+        Verify::<User>::new(),
+        share_auth,
+        CacheHeaders::new().private().no_store(),
+    );
     route.middleware(signed_in).group(|route| {
         route.get("/workspaces", workspaces::index);
         route.post("/workspace", workspaces::store);
