@@ -1074,6 +1074,17 @@ async fn every_write_is_audited(app: Application) {
         .await
         .assert_status(303);
 
+    // A new number is traced back to the old one.
+    app.put(format!("/employees/{}", target.id))
+        .with_cookies_from(&budi.cookies)
+        .form(with(
+            with(form("maju-jaya", "E-009", "Andi Prasetyo"), "phone", "0812"),
+            "department",
+            "Keuangan",
+        ))
+        .await
+        .assert_status(303);
+
     app.delete(format!("/employees/{}", target.id))
         .with_cookies_from(&budi.cookies)
         .form([("tenant", tenant_id("maju-jaya"))])
@@ -1082,15 +1093,28 @@ async fn every_write_is_audited(app: Application) {
 
     let all = AuditEvent::query().order_by(AuditEvent::id.asc()).get().await.unwrap();
     let actions: Vec<&str> = all.iter().map(|event| event.action.as_str()).collect();
-    assert_eq!(actions, ["employee.created", "employee.updated", "employee.deleted"]);
+    assert_eq!(
+        actions,
+        [
+            "employee.created",
+            "employee.updated",
+            "employee.updated",
+            "employee.deleted"
+        ]
+    );
+    let subjects: Vec<Option<&str>> = all.iter().map(|event| event.subject.as_deref()).collect();
+    assert_eq!(subjects, [Some("E-001"), Some("E-001"), Some("E-009"), Some("E-009")]);
     for event in &all {
         assert_eq!(event.tenant_id, tenant.id);
         assert_eq!(event.actor_user_id, Some(user.id));
-        assert_eq!(event.subject.as_deref(), Some("E-001"));
     }
     assert_eq!(all[0].meta.0, json!({ "employee_number": "E-001" }));
     assert_eq!(all[1].meta.0, json!({ "fields": ["full_name", "department"] }));
-    assert_eq!(all[2].meta.0, json!({ "employee_number": "E-001" }));
+    assert_eq!(
+        all[2].meta.0,
+        json!({ "fields": ["employee_number"], "employee_number_before": "E-001" })
+    );
+    assert_eq!(all[3].meta.0, json!({ "employee_number": "E-009" }));
 
     // The trail names what changed, never what it was changed to.
     for event in &all {

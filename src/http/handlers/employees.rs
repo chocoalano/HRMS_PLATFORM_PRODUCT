@@ -208,6 +208,11 @@ pub async fn update(
 
     let fields = form.changes(&employee);
     if !fields.is_empty() {
+        // The event is filed under the new number, so it names the old one too...
+        let mut meta = json!({ "fields": fields });
+        if fields.contains(&"employee_number") {
+            meta["employee_number_before"] = json!(employee.employee_number);
+        }
         let saved = db::transaction(async |_| {
             update!(employee { ..&form }).await?;
             if fields.contains(&"email") {
@@ -219,7 +224,7 @@ pub async fn update(
                 Some(&workspace.user),
                 "employee.updated",
                 &employee.employee_number,
-                json!({ "fields": fields }),
+                meta,
             )
             .await
         })
