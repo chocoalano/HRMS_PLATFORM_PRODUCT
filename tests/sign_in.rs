@@ -4,8 +4,13 @@ use app::models::{Employee, Tenant, User};
 use common::{create, platform, push_event, sign_in};
 use laravel::model::create;
 use laravel::testing::prelude::*;
-use serde_json::json;
+use serde_json::{Value, json};
 use sso_sas::{Account, Identity};
+
+const ACCESS_DENIED: &str =
+    "Masuk dibatalkan, atau akun Anda belum diberi akses ke aplikasi ini. Hubungi admin organisasi Anda.";
+const SIGN_IN_FAILED: &str =
+    "Masuk tidak berhasil. Coba lagi, atau hubungi admin organisasi Anda bila masalahnya berlanjut.";
 
 async fn user_by_sub(sub: &str) -> laravel::Result<User> {
     Ok(User::first_where(User::sub.eq(sub)).await?.expect("the user exists"))
@@ -64,6 +69,50 @@ async fn signing_in_creates_the_user_by_sub_and_updates_it_later(app: Applicatio
     assert_eq!(user_by_sub("sub-sari").await?.name, "Sari Kusuma");
 
     Ok(())
+}
+
+#[laravel::test(app = create)]
+async fn a_refused_sign_in_is_explained_on_the_welcome_page(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+
+    let start = app.get("/auth/sso-sas/redirect").await;
+    let refused = app
+        .get("/auth/sso-sas/callback?error=access_denied")
+        .with_cookies_from(&start)
+        .await;
+    refused.assert_redirect();
+
+    let welcome = app.get("/").with_cookies_from(&refused).await;
+    welcome
+        .assert_ok()
+        .assert_inertia()
+        .component("Welcome")
+        .equals("sign_in_error", ACCESS_DENIED);
+    welcome.assert_dont_see("access_denied");
+
+    // It is said once, and a plain visit says nothing.
+    app.get("/")
+        .with_cookies_from(&welcome)
+        .await
+        .assert_inertia()
+        .equals("sign_in_error", Value::Null);
+    app.get("/")
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .equals("sign_in_error", Value::Null);
+}
+
+#[laravel::test(app = create)]
+async fn an_unknown_sign_in_error_gets_a_general_message(app: Application) {
+    app.get("/")
+        .with_session(json!({ "sso_sas.error": "<script>kode_aneh</script>" }))
+        .await
+        .assert_ok()
+        .assert_dont_see("kode_aneh")
+        .assert_inertia()
+        .equals("sign_in_error", SIGN_IN_FAILED);
 }
 
 #[laravel::test(app = create)]
