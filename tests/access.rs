@@ -5,10 +5,11 @@ use app::actions::audit;
 use app::http::workspace::Workspace;
 use app::models::{AuditEvent, Tenant, User};
 use common::{create, platform, sign_in, tenant_id};
-use laravel::model::create;
+use laravel::model::{Model, create};
 use laravel::testing::prelude::*;
 use serde_json::json;
-use spatie_permission::{Registrar, TeamRole};
+use spatie_permission::{PermissionConfig, Registrar, Subject, TeamRole};
+use sso_sas::testing::FakePlatform;
 
 async fn tenant(sso_tenant_id: &str) -> laravel::Result<Tenant> {
     create!(Tenant {
@@ -485,6 +486,39 @@ async fn a_lost_race_is_retried_once_and_only_once(_app: Application) -> laravel
     .await;
     assert!(other.is_err());
     assert_eq!(attempts, 1);
+
+    Ok(())
+}
+
+/// The application as a deployment that sets `PERMISSION_WILDCARD=true` would start it.
+fn create_with_wildcards_asked_for() -> Application {
+    common::configure(&FakePlatform::new())
+        .with_env("PERMISSION_WILDCARD", "true")
+        .create()
+}
+
+#[laravel::test(app = create_with_wildcards_asked_for)]
+async fn wildcard_permissions_stay_off_whatever_the_environment_says(_app: Application) -> laravel::Result<()> {
+    assert!(
+        !laravel::config()
+            .section::<PermissionConfig>()
+            .enable_wildcard_permission
+    );
+
+    // A grant named `employees`, written past HRMS (another application sharing the tables), would
+    // cover every `employees.*` permission if names were read as wildcards. It covers nothing.
+    let maju = tenant(tenant_id("maju-jaya")).await?;
+    access::ensure_tenant(&maju).await?;
+    let person = user("sub-1").await?;
+    let registrar = laravel::resolve::<Registrar<TeamRole>>().await?;
+    registrar.find_or_create_permission("employees", "web").await?;
+    registrar
+        .user(Subject::new(User::META.morph, person.id, "web").for_team(maju.id))?
+        .give_permission_to("employees")
+        .await?;
+
+    assert!(!access::can(&person, &maju, permission::EMPLOYEES_VIEW).await?);
+    assert!(!access::can(&person, &maju, permission::EMPLOYEES_DELETE).await?);
 
     Ok(())
 }

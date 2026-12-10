@@ -14,9 +14,12 @@ pub fn configure() -> ApplicationBuilder {
             providers.add(service_provider::<User, TeamRole>());
             providers.add(sso_sas::service_provider::<User>());
         })
-        // A role is held within one tenant, and `tenants.id` is the team id.
+        // A role is held within one tenant, and `tenants.id` is the team id. Permissions are exact
+        // names: `PERMISSION_WILDCARD` in the environment must not make a grant cover others.
         .with_config(|config, _| {
-            config.section_mut::<PermissionConfig>().teams = true;
+            let permissions = config.section_mut::<PermissionConfig>();
+            permissions.teams = true;
+            permissions.enable_wildcard_permission = false;
         })
         .with_auth(|auth, _| {
             auth.session::<model::Users<User>>();
