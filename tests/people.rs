@@ -226,7 +226,13 @@ async fn lists_only_people_of_the_tenant(app: Application) {
     })
     .await
     .unwrap();
-    set_access("sub-budi", "maju-jaya", &["employee", "hr_officer"], &[]).await;
+    set_access(
+        "sub-budi",
+        "maju-jaya",
+        &["employee", "hr_officer"],
+        &["employees.export", "employees.delete"],
+    )
+    .await;
     let budi = user("sub-budi").await;
     create!(Employee {
         tenant_id: maju.id,
@@ -242,11 +248,17 @@ async fn lists_only_people_of_the_tenant(app: Application) {
         .has_count("people.data", 3)
         .equals("people.data.0.name", "Ayu Lestari")
         .equals("people.data.0.roles", json!([]))
+        .equals("people.data.0.permissions", json!([]))
         .equals("people.data.0.employee", Value::Null)
         .equals("people.data.1.id", budi.id)
         .equals("people.data.1.name", "Budi Santoso")
         .equals("people.data.1.email", "budi@example.test")
         .equals("people.data.1.roles", json!(["employee", "hr_officer"]))
+        // Only what is granted directly, not what the roles hold.
+        .equals(
+            "people.data.1.permissions",
+            json!(["employees.delete", "employees.export"]),
+        )
         .equals(
             "people.data.1.employee",
             json!({ "employee_number": "E-001", "full_name": "Budi S." }),

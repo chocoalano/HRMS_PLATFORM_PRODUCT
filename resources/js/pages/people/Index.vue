@@ -7,7 +7,7 @@ import PageHeader from '@/components/PageHeader.vue';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { roleLabels } from '@/lib/labels';
+import { permissionLabels, roleLabels } from '@/lib/labels';
 import type { Paginator, Permission, Role } from '@/types';
 
 type Person = {
@@ -15,6 +15,8 @@ type Person = {
     name: string;
     email: string;
     roles: string[];
+    /** The permissions granted to the person directly, apart from what their roles hold. */
+    permissions: string[];
     /** The employee record linked to the person's account in this organisation. */
     employee: { employee_number: string; full_name: string } | null;
     /** Whether this is the person looking at the list. */
@@ -45,6 +47,14 @@ function roleLabel(name: string): string {
     return isRole(name) ? roleLabels[name] : name;
 }
 
+function isPermission(name: string): name is Permission {
+    return Object.hasOwn(permissionLabels, name);
+}
+
+function permissionLabel(name: string): string {
+    return isPermission(name) ? permissionLabels[name] : name;
+}
+
 /** The paginator's links are absolute; visit them on whatever address the app was opened at. */
 function relative(url: string): string {
     const parsed = new URL(url, window.location.href);
@@ -70,12 +80,13 @@ const summary = computed(() => {
         <h2 id="daftar-orang" class="sr-only">Daftar orang</h2>
 
         <Table v-if="people.data.length > 0">
-            <TableCaption class="sr-only">Orang di {{ tenantName }} beserta perannya</TableCaption>
+            <TableCaption class="sr-only">Orang di {{ tenantName }} beserta peran dan izinnya</TableCaption>
             <TableHeader>
                 <TableRow class="hover:bg-transparent">
                     <TableHead scope="col" class="pl-4">Nama</TableHead>
                     <TableHead scope="col">Data karyawan</TableHead>
                     <TableHead scope="col">Peran</TableHead>
+                    <TableHead scope="col">Izin langsung</TableHead>
                     <TableHead scope="col" class="pr-4"><span class="sr-only">Tindakan</span></TableHead>
                 </TableRow>
             </TableHeader>
@@ -99,6 +110,18 @@ const summary = computed(() => {
                             </li>
                         </ul>
                         <span v-else class="text-muted-foreground">Tanpa peran</span>
+                    </TableCell>
+                    <TableCell class="whitespace-normal">
+                        <ul
+                            v-if="person.permissions.length > 0"
+                            class="flex flex-wrap gap-1"
+                            aria-label="Izin langsung"
+                        >
+                            <li v-for="name in person.permissions" :key="name">
+                                <Badge variant="outline">{{ permissionLabel(name) }}</Badge>
+                            </li>
+                        </ul>
+                        <span v-else class="text-muted-foreground">Tidak ada</span>
                     </TableCell>
                     <TableCell class="pr-4 text-right">
                         <Button v-if="canEdit(person)" as-child variant="outline" size="sm">

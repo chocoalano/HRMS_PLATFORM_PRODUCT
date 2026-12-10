@@ -38,14 +38,15 @@ impl ValidatesRequest for AccessForm {
     }
 }
 
-/// A person on the list, with the employee record linked to their account. `is_self` marks the
-/// one looking at the list.
+/// A person on the list, with the employee record linked to their account. `permissions` are the
+/// ones granted directly, apart from the roles. `is_self` marks the one looking at the list.
 #[derive(Serialize)]
 struct PersonView {
     id: u64,
     name: String,
     email: String,
     roles: Vec<String>,
+    permissions: Vec<String>,
     employee: Option<EmployeeSummary>,
     is_self: bool,
 }
@@ -74,22 +75,28 @@ pub async fn index(workspace: Workspace, Query(paging): Query<Paging>) -> larave
         .into_iter()
         .filter_map(|employee| Some((employee.user_id?, employee)))
         .collect();
-    let mut roles = HashMap::new();
+    let mut held = HashMap::new();
     for user in people.items() {
-        roles.insert(user.id, access::roles(user, &workspace.tenant).await?);
+        let roles = access::roles(user, &workspace.tenant).await?;
+        let permissions = access::direct_permissions(user, &workspace.tenant).await?;
+        held.insert(user.id, (roles, permissions));
     }
 
     let people = people
-        .map(|user| PersonView {
-            roles: roles.remove(&user.id).unwrap_or_default(),
-            employee: employees.remove(&user.id).map(|employee| EmployeeSummary {
-                employee_number: employee.employee_number,
-                full_name: employee.full_name,
-            }),
-            is_self: user.id == workspace.user.id,
-            id: user.id,
-            name: user.name,
-            email: user.email,
+        .map(|user| {
+            let (roles, permissions) = held.remove(&user.id).unwrap_or_default();
+            PersonView {
+                roles,
+                permissions,
+                employee: employees.remove(&user.id).map(|employee| EmployeeSummary {
+                    employee_number: employee.employee_number,
+                    full_name: employee.full_name,
+                }),
+                is_self: user.id == workspace.user.id,
+                id: user.id,
+                name: user.name,
+                email: user.email,
+            }
         })
         .with_query_string();
 
