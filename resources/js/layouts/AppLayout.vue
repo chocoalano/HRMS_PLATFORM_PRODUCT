@@ -26,7 +26,7 @@ type NavItem = {
 };
 
 const items: NavItem[] = [
-    { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboardIcon, section: '/dashboard' },
+    { href: '/dashboard', label: 'Dasbor', icon: LayoutDashboardIcon, section: '/dashboard' },
     { href: '/employees', label: 'Karyawan', icon: UsersIcon, section: '/employees', permission: 'employees.view' },
     {
         href: '/employee-imports/create',

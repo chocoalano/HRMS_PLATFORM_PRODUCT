@@ -1,1 +1,213 @@
-<template><div /></template>
+<script setup lang="ts">
+import { router, useForm, usePage } from '@inertiajs/vue3';
+import { CircleAlertIcon, DownloadIcon, UploadIcon } from '@lucide/vue';
+import { nextTick, onMounted, ref, watch } from 'vue';
+
+import FormField from '@/components/FormField.vue';
+import PageHeader from '@/components/PageHeader.vue';
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
+import { Button } from '@/components/ui/button';
+import { Card, CardContent, CardDescription, CardHeader } from '@/components/ui/card';
+import { Table, TableBody, TableCaption, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+
+/** A problem in the file. Row 0 is the whole file; column `file` is no single column. */
+type RowError = {
+    row: number;
+    column: string;
+    message: string;
+};
+
+const props = defineProps<{
+    tenant: string;
+    columns: string[];
+    max_rows: number;
+    max_bytes: number;
+    row_errors: RowError[];
+    total_errors: number;
+}>();
+
+const ADDRESS = '/employee-imports/create';
+
+const page = usePage();
+
+// A rejected file is answered at the upload's address, which cannot be opened again: a refresh
+// there would fail. Put the import page's own address back without asking the server.
+function keepAddress() {
+    if (page.url.split(/[?#]/)[0] !== ADDRESS) {
+        router.replace({ url: ADDRESS, preserveState: true, preserveScroll: true });
+    }
+}
+onMounted(keepAddress);
+watch(() => page.url, keepAddress);
+
+const numbers = new Intl.NumberFormat('id-ID', { maximumFractionDigits: 1 });
+const maxSize = `${numbers.format(props.max_bytes / (1024 * 1024))} MB`;
+
+const form = useForm({ tenant: props.tenant, file: null as File | null });
+
+function pick(event: Event) {
+    const input = event.target as HTMLInputElement;
+    form.file = input.files?.[0] ?? null;
+    form.clearErrors('file');
+}
+
+function submit() {
+    // The server refuses it too, but only after the whole file has been sent.
+    if (form.file && form.file.size > props.max_bytes) {
+        form.setError('file', `Ukuran file paling besar ${maxSize}.`);
+
+        return;
+    }
+    form.post('/employee-imports', { forceFormData: true, preserveScroll: true });
+}
+
+const problems = ref<HTMLElement | null>(null);
+
+watch(
+    () => props.row_errors,
+    (errors) => {
+        if (errors.length > 0) {
+            void nextTick(() => problems.value?.focus());
+        }
+    },
+    { immediate: true },
+);
+</script>
+
+<template>
+    <PageHeader
+        title="Impor karyawan"
+        description="Tambah dan perbarui banyak karyawan sekaligus dari file Excel atau CSV."
+        :back="{ href: '/employees', label: 'Karyawan' }"
+    />
+
+    <div class="grid items-start gap-6 lg:grid-cols-2">
+        <Card>
+            <CardHeader>
+                <h2 class="text-base font-medium">Cara mengimpor</h2>
+            </CardHeader>
+            <CardContent>
+                <ol class="flex list-decimal flex-col gap-4 pl-5 text-sm marker:text-muted-foreground">
+                    <li class="pl-1">
+                        <p>Unduh template, lalu buka dengan Excel atau aplikasi lembar kerja lain.</p>
+                        <Button as-child variant="outline" size="sm" class="mt-2">
+                            <a href="/employee-import-templates">
+                                <DownloadIcon aria-hidden="true" />
+                                Unduh template CSV
+                            </a>
+                        </Button>
+                    </li>
+                    <li class="pl-1">
+                        <p>Isi satu baris untuk tiap karyawan. Baris pertama memuat nama kolom:</p>
+                        <ul class="mt-2 flex flex-wrap gap-1.5" aria-label="Kolom file">
+                            <li v-for="column in columns" :key="column">
+                                <code class="rounded bg-muted px-1.5 py-0.5 font-mono text-xs">{{ column }}</code>
+                            </li>
+                        </ul>
+                        <p class="mt-2 text-muted-foreground">
+                            Tanggal ditulis YYYY-MM-DD. <code class="font-mono text-xs">gender</code> diisi male atau
+                            female. <code class="font-mono text-xs">status</code> diisi active, inactive, atau
+                            terminated; bila kosong, dianggap active.
+                        </p>
+                    </li>
+                    <li class="pl-1">
+                        <p>
+                            Simpan sebagai .xlsx atau .csv (UTF-8), paling besar {{ maxSize }} dan
+                            {{ numbers.format(max_rows) }} baris data.
+                        </p>
+                    </li>
+                    <li class="pl-1">
+                        <p>Unggah filenya di sini.</p>
+                        <p class="mt-2 text-muted-foreground">
+                            Nomor karyawan yang sudah ada memperbarui karyawan itu, dan sel yang kosong ikut
+                            mengosongkan datanya. Bila satu baris saja salah, tidak ada yang disimpan.
+                        </p>
+                    </li>
+                </ol>
+            </CardContent>
+        </Card>
+
+        <Card>
+            <CardHeader>
+                <h2 class="text-base font-medium">Unggah file</h2>
+                <CardDescription>Semua baris diperiksa dulu sebelum ada yang disimpan.</CardDescription>
+            </CardHeader>
+            <CardContent>
+                <form novalidate class="flex flex-col gap-4" @submit.prevent="submit">
+                    <FormField id="file" v-slot="field" label="File karyawan" :error="form.errors.file">
+                        <input
+                            id="file"
+                            name="file"
+                            type="file"
+                            accept=".xlsx,.csv"
+                            class="h-9 w-full min-w-0 rounded-md border border-input bg-transparent px-2.5 py-1 text-sm shadow-xs outline-none file:mr-3 file:inline-flex file:h-7 file:border-0 file:bg-transparent file:text-sm file:font-medium file:text-foreground focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:bg-input/30"
+                            :aria-invalid="field.invalid"
+                            :aria-describedby="field.describedby"
+                            @change="pick"
+                        />
+                    </FormField>
+                    <progress
+                        v-if="form.progress"
+                        :value="form.progress.percentage"
+                        max="100"
+                        aria-label="Mengunggah file"
+                        class="h-1.5 w-full overflow-hidden rounded-full accent-primary"
+                    />
+                    <Button type="submit" class="w-fit" :disabled="form.processing" :aria-busy="form.processing">
+                        <UploadIcon aria-hidden="true" />
+                        {{ form.processing ? 'Mengimpor…' : 'Impor karyawan' }}
+                    </Button>
+                </form>
+            </CardContent>
+        </Card>
+    </div>
+
+    <section
+        v-if="total_errors > 0"
+        ref="problems"
+        tabindex="-1"
+        aria-labelledby="masalah-file"
+        class="mt-6 flex flex-col gap-4 outline-none"
+    >
+        <Alert variant="destructive">
+            <CircleAlertIcon aria-hidden="true" />
+            <AlertTitle>
+                <h2 id="masalah-file">File tidak diimpor</h2>
+            </AlertTitle>
+            <AlertDescription>
+                Ada {{ numbers.format(total_errors) }} masalah di file ini, jadi tidak ada data yang disimpan. Perbaiki
+                semuanya di file, lalu unggah lagi.
+            </AlertDescription>
+        </Alert>
+
+        <div class="overflow-hidden rounded-xl border bg-background">
+            <Table>
+                <TableCaption class="sr-only">Masalah di file, per baris</TableCaption>
+                <TableHeader>
+                    <TableRow class="hover:bg-transparent">
+                        <TableHead scope="col" class="w-24 pl-4">Baris</TableHead>
+                        <TableHead scope="col" class="w-48">Kolom</TableHead>
+                        <TableHead scope="col" class="pr-4">Masalah</TableHead>
+                    </TableRow>
+                </TableHeader>
+                <TableBody>
+                    <TableRow v-for="(problem, index) in row_errors" :key="index">
+                        <TableCell class="pl-4 tabular-nums">
+                            <template v-if="problem.row > 0">{{ problem.row }}</template>
+                            <span v-else class="text-muted-foreground">Seluruh file</span>
+                        </TableCell>
+                        <TableCell>
+                            <code v-if="problem.column !== 'file'" class="font-mono text-xs">{{ problem.column }}</code>
+                            <span v-else class="text-muted-foreground">Seluruh file</span>
+                        </TableCell>
+                        <TableCell class="pr-4 whitespace-normal">{{ problem.message }}</TableCell>
+                    </TableRow>
+                </TableBody>
+            </Table>
+            <p v-if="total_errors > row_errors.length" class="border-t px-4 py-3 text-sm text-muted-foreground">
+                Menampilkan {{ numbers.format(row_errors.length) }} masalah pertama dari
+                {{ numbers.format(total_errors) }}.
+            </p>
+        </div>
+    </section>
+</template>

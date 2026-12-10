@@ -52,7 +52,7 @@ const title = computed(() =>
             <p class="text-muted-foreground">{{ explanation[1] }}</p>
         </div>
         <Button as-child variant="outline">
-            <Link :href="home">{{ home === '/' ? 'Ke halaman depan' : 'Kembali ke Dashboard' }}</Link>
+            <Link :href="home">{{ home === '/' ? 'Ke halaman depan' : 'Kembali ke Dasbor' }}</Link>
         </Button>
     </component>
 </template>
