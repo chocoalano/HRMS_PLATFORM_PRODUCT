@@ -843,6 +843,27 @@ async fn imported_employees_link_to_existing_accounts(_app: Application) {
 }
 
 #[laravel::test(app = create)]
+async fn an_imported_terminated_employee_is_not_linked(_app: Application) {
+    let tenant = local_tenant("maju-jaya").await;
+    let actor = hr_officer().await;
+    member("maju-jaya", "sub-eka", "eka@example.test").await;
+
+    let rows = sheet(&["E-001,Eka,eka@example.test,,,,,,,terminated,"]);
+    let outcome = employee_import::run(&tenant, &actor, rows).await.unwrap();
+
+    assert_eq!(outcome, Outcome::Imported { created: 1, updated: 0 });
+    let leaver = find("maju-jaya", "E-001").await.unwrap();
+    assert_eq!(leaver.status, EmployeeStatus::Terminated);
+    assert_eq!(leaver.user_id, None);
+    assert!(
+        events()
+            .await
+            .iter()
+            .all(|event| event.action != "employee.account_linked")
+    );
+}
+
+#[laravel::test(app = create)]
 async fn more_than_5000_rows_is_rejected(_app: Application) {
     let tenant = local_tenant("maju-jaya").await;
     let actor = hr_officer().await;

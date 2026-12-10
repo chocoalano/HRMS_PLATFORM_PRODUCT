@@ -2,7 +2,7 @@ mod common;
 
 use app::actions::access::{self, permission};
 use app::actions::linking;
-use app::models::{AuditEvent, Employee, Tenant, TenantUser, User};
+use app::models::{AuditEvent, Employee, EmployeeStatus, Tenant, TenantUser, User};
 use common::{create, platform, sign_in, sso_tenant, tenant_id};
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
@@ -91,6 +91,16 @@ async fn employee(slug: &str, number: &str, email: Option<&str>) -> Employee {
     })
     .await
     .unwrap()
+}
+
+async fn terminated(mut employee: Employee) -> Employee {
+    update!(employee {
+        status: EmployeeStatus::Terminated
+    })
+    .await
+    .unwrap();
+
+    employee
 }
 
 async fn reload(employee: &Employee) -> Employee {
@@ -183,6 +193,68 @@ async fn signing_in_links_a_matching_employee(app: Application) {
     assert_eq!(linked[0].actor_user_id, None);
     assert_eq!(linked[0].subject.as_deref(), Some("E-001"));
     assert_eq!(linked[0].meta.0, json!({ "user_id": budi.id }));
+}
+
+#[laravel::test(app = create)]
+async fn signing_in_skips_a_terminated_record_with_the_same_email(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    // The company address of someone who left was given to a new hire; the leaver's record is older.
+    let leaver = terminated(employee("maju-jaya", "E-001", Some("budi@example.test")).await).await;
+    let hire = employee("maju-jaya", "E-002", Some("budi@example.test")).await;
+    assert!(leaver.id < hire.id);
+
+    sign_in(&app, &platform, "sub-budi").await;
+
+    let budi = user("sub-budi").await;
+    assert_eq!(linked_user(&leaver).await, None);
+    assert_eq!(linked_user(&hire).await, Some(budi.id));
+    let linked = events("employee.account_linked").await;
+    assert_eq!(linked.len(), 1);
+    assert_eq!(linked[0].subject.as_deref(), Some("E-002"));
+}
+
+#[laravel::test(app = create)]
+async fn signing_in_never_links_a_terminated_record(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let tenant = local_tenant("maju-jaya").await;
+    let leaver = terminated(employee("maju-jaya", "E-001", Some("budi@example.test")).await).await;
+
+    sign_in(&app, &platform, "sub-budi").await;
+
+    let budi = user("sub-budi").await;
+    assert_eq!(linked_user(&leaver).await, None);
+    assert_eq!(linking::link_by_email(&budi, &[tenant.id]).await.unwrap(), 0);
+    assert_eq!(linked_user(&leaver).await, None);
+    assert!(events("employee.account_linked").await.is_empty());
+}
+
+#[laravel::test(app = create)]
+async fn a_new_terminated_employee_is_not_linked_to_a_member(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let sari = work_in(&app, &platform, "sub-sari", "maju-jaya").await;
+    work_in(&app, &platform, "sub-budi", "maju-jaya").await;
+    grant(&sari, "maju-jaya", &[CREATE]).await;
+
+    app.post("/employees")
+        .with_cookies_from(&sari.cookies)
+        .form(with(
+            with(form("maju-jaya", "E-001"), "email", "budi@example.test"),
+            "status",
+            "terminated",
+        ))
+        .await
+        .assert_redirect();
+
+    let created = Employee::first_where(Employee::employee_number.eq("E-001"))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(created.status, EmployeeStatus::Terminated);
+    assert_eq!(created.user_id, None);
+    assert!(events("employee.account_linked").await.is_empty());
 }
 
 #[laravel::test(app = create)]

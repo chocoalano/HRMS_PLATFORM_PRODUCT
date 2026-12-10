@@ -3,7 +3,7 @@ use laravel::model::update;
 use serde_json::json;
 
 use crate::actions::audit;
-use crate::models::{Employee, Tenant, TenantUser, User};
+use crate::models::{Employee, EmployeeStatus, Tenant, TenantUser, User};
 
 /// The most people the screen that links an account offers.
 pub const CANDIDATE_LIMIT: u64 = 200;
@@ -11,8 +11,9 @@ pub const CANDIDATE_LIMIT: u64 = 200;
 /// Links the account to the employee of each tenant whose email it shares, and returns how many
 /// were linked. `tenant_ids` are the tenants the platform lets the account into; others are never
 /// looked at. Only a verified, live account links, only an employee nobody holds yet, and only in a
-/// tenant where the account has no employee yet. Of several employees with the same email the one
-/// with the lowest id is taken.
+/// tenant where the account has no employee yet. A terminated record is never linked: a company
+/// address handed on to a new hire must not give them a leaver's record. Of several employees with
+/// the same email the one with the lowest id among records that are not terminated is taken.
 pub async fn link_by_email(user: &User, tenant_ids: &[u64]) -> laravel::Result<u64> {
     if !user.email_verified || user.deleted_at.is_some() || user.email.trim().is_empty() {
         return Ok(0);
@@ -29,7 +30,12 @@ pub async fn link_by_email(user: &User, tenant_ids: &[u64]) -> laravel::Result<u
             continue;
         }
         let candidate = Employee::query()
-            .filter(Employee::in_tenant(tenant_id) & Employee::user_id.is_null() & Employee::email.eq(email.as_str()))
+            .filter(
+                Employee::in_tenant(tenant_id)
+                    & Employee::user_id.is_null()
+                    & Employee::email.eq(email.as_str())
+                    & Employee::status.ne(EmployeeStatus::Terminated),
+            )
             .order_by(Employee::id.asc())
             .first()
             .await?;
@@ -45,12 +51,16 @@ pub async fn link_by_email(user: &User, tenant_ids: &[u64]) -> laravel::Result<u
 
 /// Links a freshly saved employee to the account that has its email: verified, not deleted, a person
 /// of the employee's own tenant, and without an employee there yet. When no account or several
-/// qualify, the employee is left alone.
+/// qualify, or the employee is terminated, the employee is left alone.
 pub async fn link_new(employee: &mut Employee) -> laravel::Result<()> {
     let Some(email) = employee.email.as_deref().map(|email| email.trim().to_lowercase()) else {
         return Ok(());
     };
-    if employee.user_id.is_some() || email.is_empty() || employee.deleted_at.is_some() {
+    if employee.user_id.is_some()
+        || email.is_empty()
+        || employee.deleted_at.is_some()
+        || employee.status == EmployeeStatus::Terminated
+    {
         return Ok(());
     }
 
