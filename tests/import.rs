@@ -1091,8 +1091,10 @@ async fn an_upload_creates_updates_and_says_so(app: Application) {
     assert_eq!(find("maju-jaya", "E-001").await.unwrap().full_name, "Andi Lagi");
 }
 
+/// The page lists the first 100 problems and offers every one of them as a file to download, so
+/// all of them are sent.
 #[laravel::test(app = create)]
-async fn a_rejected_file_shows_its_errors_on_the_page(app: Application) {
+async fn a_rejected_file_sends_all_its_errors_to_the_page(app: Application) {
     let platform = platform();
     let _fake = platform.serve();
     let budi = importer(&app, &platform).await;
@@ -1112,17 +1114,42 @@ async fn a_rejected_file_shows_its_errors_on_the_page(app: Application) {
         .equals("columns", json!(COLUMNS))
         .equals("max_rows", 5_000)
         .equals("max_bytes", 5 * 1024 * 1024)
-        .has_count("row_errors", 100)
+        .has_count("row_errors", 150)
         .equals("total_errors", 150)
         .equals(
             "row_errors.0",
             json!({ "row": 2, "column": "full_name", "message": "Nama lengkap wajib diisi." }),
         )
         .equals("row_errors.99.row", 101)
+        .equals(
+            "row_errors.149",
+            json!({ "row": 151, "column": "full_name", "message": "Nama lengkap wajib diisi." }),
+        )
         // `errors` is Inertia's validation bag: rows of the file must never be put there.
         .satisfies("errors", |errors: serde_json::Value| errors.is_object());
     assert_eq!(count_in("maju-jaya").await, 0);
     assert!(events().await.is_empty());
+}
+
+#[laravel::test(app = create)]
+async fn the_errors_sent_to_the_page_are_capped_at_ten_thousand(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let budi = importer(&app, &platform).await;
+    // Three problems on each row: no name, a birth date that is none, an unknown status.
+    let lines: Vec<String> = (1..=MAX_ROWS).map(|i| format!("E-{i},,,,x,,,,,x,")).collect();
+    let mut all = vec![HEADER];
+    all.extend(lines.iter().map(String::as_str));
+
+    budi.upload(&app, tenant_id("maju-jaya"), "karyawan.csv", csv(&all))
+        .await
+        .assert_unprocessable()
+        .assert_inertia()
+        .has_count("row_errors", 10_000)
+        .equals("total_errors", 3 * MAX_ROWS)
+        .equals("row_errors.9999.row", 3_335)
+        .equals("row_errors.9999.column", "full_name");
+    assert_eq!(count_in("maju-jaya").await, 0);
 }
 
 #[laravel::test(app = create)]

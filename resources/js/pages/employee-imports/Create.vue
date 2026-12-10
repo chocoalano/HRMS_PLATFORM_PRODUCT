@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { router, useForm, usePage } from '@inertiajs/vue3';
 import { CircleAlertIcon, DownloadIcon, UploadIcon } from '@lucide/vue';
-import { nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 
 import FormField from '@/components/FormField.vue';
 import PageHeader from '@/components/PageHeader.vue';
@@ -59,6 +59,39 @@ function submit() {
         return;
     }
     form.post('/employee-imports', { forceFormData: true, preserveScroll: true });
+}
+
+// The server sends up to 10,000 problems; the table lists the first of them and the file holds all.
+const SHOWN = 100;
+const shown = computed(() => props.row_errors.slice(0, SHOWN));
+
+/** A quoted CSV cell. One a spreadsheet would run as a formula is turned into text first. */
+function csvCell(value: string | number): string {
+    const text = String(value);
+    const safe = /^[=+\-@\t\r]/.test(text) ? `'${text}` : text;
+
+    return `"${safe.replaceAll('"', '""')}"`;
+}
+
+function downloadProblems() {
+    const rows = props.row_errors.map((problem) => [
+        problem.row > 0 ? problem.row : 'Seluruh file',
+        problem.column === 'file' ? 'Seluruh file' : problem.column,
+        problem.message,
+    ]);
+    const lines = [['baris', 'kolom', 'masalah'], ...rows].map((cells) => cells.map(csvCell).join(','));
+    // The byte order mark makes Excel read the file as UTF-8.
+    const bom = String.fromCharCode(0xfeff);
+    const file = new Blob([bom, `${lines.join('\r\n')}\r\n`], { type: 'text/csv;charset=utf-8' });
+
+    const url = URL.createObjectURL(file);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'masalah-impor-karyawan.csv';
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 const problems = ref<HTMLElement | null>(null);
@@ -180,6 +213,16 @@ watch(
             </AlertDescription>
         </Alert>
 
+        <div class="flex flex-wrap items-center gap-x-4 gap-y-2">
+            <Button type="button" variant="outline" size="sm" @click="downloadProblems">
+                <DownloadIcon aria-hidden="true" />
+                Unduh daftar masalah (CSV)
+            </Button>
+            <p v-if="total_errors > row_errors.length" class="text-sm text-muted-foreground">
+                Daftar yang diunduh memuat {{ numbers.format(row_errors.length) }} masalah pertama.
+            </p>
+        </div>
+
         <div class="overflow-hidden rounded-xl border bg-background">
             <Table>
                 <TableCaption class="sr-only">Masalah di file, per baris</TableCaption>
@@ -191,7 +234,7 @@ watch(
                     </TableRow>
                 </TableHeader>
                 <TableBody>
-                    <TableRow v-for="(problem, index) in row_errors" :key="index">
+                    <TableRow v-for="(problem, index) in shown" :key="index">
                         <TableCell class="pl-4 tabular-nums">
                             <template v-if="problem.row > 0">{{ problem.row }}</template>
                             <span v-else class="text-muted-foreground">Seluruh file</span>
@@ -204,9 +247,9 @@ watch(
                     </TableRow>
                 </TableBody>
             </Table>
-            <p v-if="total_errors > row_errors.length" class="border-t px-4 py-3 text-sm text-muted-foreground">
-                Menampilkan {{ numbers.format(row_errors.length) }} masalah pertama dari
-                {{ numbers.format(total_errors) }}.
+            <p v-if="total_errors > shown.length" class="border-t px-4 py-3 text-sm text-muted-foreground">
+                Menampilkan {{ numbers.format(shown.length) }} masalah pertama dari {{ numbers.format(total_errors) }}.
+                Unduh daftar masalah untuk melihat lebih banyak.
             </p>
         </div>
     </section>

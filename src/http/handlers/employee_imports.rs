@@ -11,8 +11,9 @@ use crate::http::workspace::Workspace;
 
 /// The largest file the import takes, the `max_kilobytes` of `ImportFile::file` in bytes.
 const MAX_BYTES: u64 = 5 * 1024 * 1024;
-/// How many problems the page lists. The others are only counted.
-const SHOWN_ERRORS: usize = 100;
+/// How many problems the page gets. It lists the first 100 and offers all it gets as a file to
+/// download; any beyond these are only counted.
+const SENT_ERRORS: usize = 10_000;
 
 /// The file to import. The tenant the page was opened for comes with it, and `allowed` reads it.
 #[laravel::input]
@@ -69,7 +70,7 @@ fn page(workspace: &Workspace, row_errors: &[RowError]) -> Page {
             columns => COLUMNS,
             max_rows => MAX_ROWS,
             max_bytes => MAX_BYTES,
-            row_errors => row_errors.iter().take(SHOWN_ERRORS).collect::<Vec<_>>(),
+            row_errors => row_errors.iter().take(SENT_ERRORS).collect::<Vec<_>>(),
             total_errors => row_errors.len(),
         },
     )
