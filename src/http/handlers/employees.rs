@@ -24,38 +24,19 @@ impl ValidatesRequest for EmployeeForm {
             _ => permission::EMPLOYEES_UPDATE,
         };
 
-        allowed(request, needed).await
+        Workspace::allows(request, needed).await
     }
 }
 
 /// The request that deletes an employee. It carries nothing but the tenant the page was opened for,
-/// which `allowed` reads.
+/// which `Workspace::allows` reads.
 #[laravel::input]
 pub struct Removal {}
 
 impl ValidatesRequest for Removal {
     async fn authorize(request: &Request) -> laravel::Result<bool> {
-        allowed(request, permission::EMPLOYEES_DELETE).await
+        Workspace::allows(request, permission::EMPLOYEES_DELETE).await
     }
-}
-
-/// The platform tenant a form was opened for, sent back in the field `tenant`.
-#[laravel::input]
-struct OpenedFor {
-    tenant: Option<String>,
-}
-
-/// Judges a write before its fields are validated: someone who may not write is refused with `403`
-/// whatever they send, and a form opened for another tenant with `409` even when its fields are
-/// wrong, so that a correction sent from a stale tab can never reach the tenant chosen since.
-pub(super) async fn allowed(request: &Request, needed: &str) -> laravel::Result<bool> {
-    let workspace = request.extension::<Workspace>().or_abort(500)?;
-    workspace.authorize(needed).await?;
-
-    let opened_for = request.parse::<OpenedFor>().ok().and_then(|form| form.tenant);
-    workspace.confirm(opened_for.as_deref().unwrap_or_default())?;
-
-    Ok(true)
 }
 
 /// An employee as the pages show it. The tenant and the deletion mark stay on the server.

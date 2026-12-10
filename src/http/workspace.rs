@@ -2,7 +2,7 @@ use laravel::axum::extract::FromRequestParts;
 use laravel::axum::http::request::Parts;
 use laravel::db;
 use laravel::model::{create, update};
-use laravel::prelude::Session;
+use laravel::prelude::{OrAbort, Request, Session};
 use laravel::time::Timestamp;
 use serde::Serialize;
 use sso_sas::Sso;
@@ -148,6 +148,26 @@ impl Workspace {
     pub async fn authorize(&self, permission: &str) -> laravel::Result<()> {
         laravel::abort_unless(self.can(permission).await?, 403)
     }
+
+    /// Judges a write before its fields are validated, for the `authorize` hook of its input:
+    /// someone who may not write is refused with `403` whatever they send, and a form opened for
+    /// another tenant with `409` even when its fields are wrong, so that a correction sent from a
+    /// stale tab can never reach the tenant chosen since.
+    pub async fn allows(request: &Request, permission: &str) -> laravel::Result<bool> {
+        let workspace = request.extension::<Self>().or_abort(500)?;
+        workspace.authorize(permission).await?;
+
+        let opened_for = request.parse::<OpenedFor>().ok().and_then(|form| form.tenant);
+        workspace.confirm(opened_for.as_deref().unwrap_or_default())?;
+
+        Ok(true)
+    }
+}
+
+/// The platform tenant a form was opened for, sent back in the field `tenant`.
+#[laravel::input]
+struct OpenedFor {
+    tenant: Option<String>,
 }
 
 /// A tenant the platform lets the person into, as pages list it. `id` is the platform's id, which

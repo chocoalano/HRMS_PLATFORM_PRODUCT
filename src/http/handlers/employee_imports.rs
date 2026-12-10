@@ -6,7 +6,6 @@ use laravel::validation::{ValidatesRequest, invalid};
 use crate::actions::access::permission;
 use crate::actions::employee_import::{self, MAX_ROWS, Outcome, RowError};
 use crate::actions::spreadsheet::{self, COLUMNS};
-use crate::http::handlers::employees::allowed;
 use crate::http::workspace::Workspace;
 
 /// The largest file the import takes, the `max_kilobytes` of `ImportFile::file` in bytes.
@@ -15,7 +14,7 @@ const MAX_BYTES: u64 = 5 * 1024 * 1024;
 /// download; any beyond these are only counted.
 const SENT_ERRORS: usize = 10_000;
 
-/// The file to import. The tenant the page was opened for comes with it, and `allowed` reads it.
+/// The file to import. The tenant the page was opened for comes with it, and `Workspace::allows` reads it.
 #[laravel::input]
 pub struct ImportFile {
     #[validate(
@@ -30,7 +29,7 @@ pub struct ImportFile {
 
 impl ValidatesRequest for ImportFile {
     async fn authorize(request: &Request) -> laravel::Result<bool> {
-        allowed(request, permission::EMPLOYEES_IMPORT).await
+        Workspace::allows(request, permission::EMPLOYEES_IMPORT).await
     }
 }
 

@@ -6,7 +6,7 @@ use serde_json::json;
 
 use crate::actions::access::permission;
 use crate::actions::{audit, linking};
-use crate::http::handlers::employees::{allowed, find};
+use crate::http::handlers::employees::find;
 use crate::http::workspace::Workspace;
 
 const UNAVAILABLE: &str = "Akun yang dipilih tidak tersedia untuk ditautkan.";
@@ -25,7 +25,7 @@ pub struct Linking {
 
 impl ValidatesRequest for Linking {
     async fn authorize(request: &Request) -> laravel::Result<bool> {
-        allowed(request, permission::EMPLOYEES_UPDATE).await
+        Workspace::allows(request, permission::EMPLOYEES_UPDATE).await
     }
 }
 
@@ -35,7 +35,7 @@ pub struct Unlinking {}
 
 impl ValidatesRequest for Unlinking {
     async fn authorize(request: &Request) -> laravel::Result<bool> {
-        allowed(request, permission::EMPLOYEES_UPDATE).await
+        Workspace::allows(request, permission::EMPLOYEES_UPDATE).await
     }
 }
 

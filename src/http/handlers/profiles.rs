@@ -9,7 +9,6 @@ use serde_json::json;
 
 use crate::actions::access::permission;
 use crate::actions::audit;
-use crate::http::handlers::employees::allowed;
 use crate::http::workspace::Workspace;
 use crate::models::{Employee, EmployeeStatus};
 
@@ -31,7 +30,7 @@ pub struct ProfileForm {
 
 impl ValidatesRequest for ProfileForm {
     async fn authorize(request: &Request) -> laravel::Result<bool> {
-        allowed(request, permission::SELF_UPDATE).await
+        Workspace::allows(request, permission::SELF_UPDATE).await
     }
 }
 

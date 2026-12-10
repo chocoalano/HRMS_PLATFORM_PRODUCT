@@ -9,7 +9,6 @@ use serde_json::json;
 
 use crate::actions::access::{self, permission, role};
 use crate::actions::audit;
-use crate::http::handlers::employees::allowed;
 use crate::http::workspace::Workspace;
 use crate::models::{Employee, TenantUser, User};
 
@@ -24,7 +23,7 @@ pub struct Paging {
     page: Option<u32>,
 }
 
-/// The roles and direct permissions chosen for a person, and (read by `allowed`) the tenant the
+/// The roles and direct permissions chosen for a person, and (read by `Workspace::allows`) the tenant the
 /// page was opened for. A list left out is an empty one: a form with nothing ticked sends nothing.
 #[laravel::input]
 pub struct AccessForm {
@@ -34,7 +33,7 @@ pub struct AccessForm {
 
 impl ValidatesRequest for AccessForm {
     async fn authorize(request: &Request) -> laravel::Result<bool> {
-        allowed(request, permission::PERMISSIONS_MANAGE).await
+        Workspace::allows(request, permission::PERMISSIONS_MANAGE).await
     }
 }
 
