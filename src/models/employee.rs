@@ -1,4 +1,4 @@
-use laravel::db::{Builder, Condition};
+use laravel::db::{self, Builder, Condition};
 use laravel::model::{BelongsTo, model};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
@@ -63,7 +63,12 @@ impl Employee {
             .filter(Employee::in_tenant(tenant_id))
             .filter(matching)
             .filter(filters.status.map(|status| Employee::status.eq(status)))
-            .filter(filters.department.as_deref().map(|name| Employee::department.eq(name)))
+            .filter(
+                filters
+                    .department
+                    .as_deref()
+                    .map(|name| db::raw!("lower(department) = lower({name})")),
+            )
             .order_by(Employee::employee_number.asc())
             .order_by(Employee::id.asc())
     }
@@ -153,7 +158,7 @@ impl EmployeeForm {
 }
 
 /// What the employee list is narrowed by. `q` looks in the number, name and email, and `department`
-/// is the exact text. A bookmark that makes no sense falls back to showing everything.
+/// is the whole name, in any case. A bookmark that makes no sense falls back to showing everything.
 #[laravel::query]
 #[derive(Serialize)]
 pub struct EmployeeFilters {

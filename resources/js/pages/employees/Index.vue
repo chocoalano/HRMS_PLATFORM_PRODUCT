@@ -194,6 +194,7 @@ function pageLabel(link: PaginatorLink, index: number): string {
                         class="pl-8"
                         placeholder="Nomor, nama, atau email"
                         autocomplete="off"
+                        maxlength="100"
                         :model-value="q"
                         @update:model-value="search"
                     />
@@ -219,6 +220,7 @@ function pageLabel(link: PaginatorLink, index: number): string {
                     id="departemen"
                     placeholder="Nama lengkap departemen"
                     autocomplete="off"
+                    maxlength="120"
                     :model-value="department"
                     @update:model-value="filterDepartment"
                 />

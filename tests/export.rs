@@ -299,6 +299,10 @@ async fn export_follows_the_list_filters(app: Application) {
         ["E-1", "E-2", "E-4"]
     );
     assert_eq!(
+        numbers("/employee-exports?format=csv&department=keuangan").await,
+        ["E-1", "E-2", "E-4"]
+    );
+    assert_eq!(
         numbers("/employee-exports?format=csv&department=Keuangan&status=active").await,
         ["E-1"]
     );

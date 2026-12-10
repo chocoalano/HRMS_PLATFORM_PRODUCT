@@ -426,7 +426,10 @@ async fn status_and_department_filters_combine_and_deleted_rows_are_hidden(app: 
     assert_eq!(total("/employees?status=active").await, 2);
     assert_eq!(total("/employees?status=inactive").await, 1);
     assert_eq!(total("/employees?department=Keuangan").await, 3);
-    assert_eq!(total("/employees?department=keuangan").await, 0);
+    // The whole name, in any case; part of it is not enough.
+    assert_eq!(total("/employees?department=keuangan").await, 3);
+    assert_eq!(total("/employees?department=KEUANGAN").await, 3);
+    assert_eq!(total("/employees?department=keu").await, 0);
     assert_eq!(total("/employees?department=Keuangan&status=active").await, 1);
     assert_eq!(total("/employees?department=Keuangan&status=active&q=satu").await, 1);
     assert_eq!(total("/employees?department=Keuangan&status=active&q=tiga").await, 0);
