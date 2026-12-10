@@ -3,6 +3,7 @@ use laravel::http::{Next, Request, Response, middleware};
 use laravel::prelude::*;
 use sso_sas::Sso;
 
+use crate::http::middleware::share_workspace;
 use crate::http::workspace::Workspace;
 use crate::models::User;
 
@@ -21,6 +22,7 @@ pub async fn resolve_workspace(
     let Some(workspace) = Workspace::open(user, &sso, &session).await? else {
         return Ok(Redirect::to("/workspaces").status(303).into_response());
     };
+    share_workspace(&sso, &workspace)?;
     request.extensions_mut().insert(workspace);
 
     Ok(next.run(request).await)

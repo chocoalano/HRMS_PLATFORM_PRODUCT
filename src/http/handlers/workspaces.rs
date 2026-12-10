@@ -1,9 +1,8 @@
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
-use serde::Serialize;
 use sso_sas::Sso;
 
-use crate::http::workspace::SESSION_KEY;
+use crate::http::workspace::{SESSION_KEY, TenantChoice};
 
 #[laravel::input]
 #[validate(authenticated)]
@@ -12,29 +11,10 @@ pub struct ChooseWorkspace {
     tenant: String,
 }
 
-#[derive(Serialize)]
-struct Choice {
-    id: String,
-    name: String,
-    slug: Option<String>,
-}
-
 /// The tenants the platform lets this person into, to choose from. It is empty for someone who has
 /// none, and the page then explains that.
 pub async fn index(sso: Sso) -> Page {
-    let tenants: Vec<Choice> = sso
-        .tenants()
-        .iter()
-        .map(|tenant| Choice {
-            id: tenant.id.clone(),
-            name: tenant
-                .name
-                .clone()
-                .or_else(|| tenant.slug.clone())
-                .unwrap_or_else(|| tenant.id.clone()),
-            slug: tenant.slug.clone(),
-        })
-        .collect();
+    let tenants: Vec<TenantChoice> = sso.tenants().iter().map(TenantChoice::from).collect();
 
     inertia::render("Workspaces", props! { tenants => tenants })
 }

@@ -4,6 +4,7 @@ use laravel::db;
 use laravel::model::{create, update};
 use laravel::prelude::Session;
 use laravel::time::Timestamp;
+use serde::Serialize;
 use sso_sas::Sso;
 
 use crate::actions::access;
@@ -102,11 +103,7 @@ impl Workspace {
     /// platform's slug and name.
     async fn tenant_for(platform: &sso_sas::Tenant) -> laravel::Result<Tenant> {
         let slug = platform.slug.clone();
-        let name = platform
-            .name
-            .clone()
-            .or_else(|| platform.slug.clone())
-            .unwrap_or_else(|| platform.id.clone());
+        let name = name_of(platform);
 
         let tenant = Tenant::first_or_create(
             Tenant::sso_tenant_id.eq(platform.id.as_str()),
@@ -151,6 +148,34 @@ impl Workspace {
     pub async fn authorize(&self, permission: &str) -> laravel::Result<()> {
         laravel::abort_unless(self.can(permission).await?, 403)
     }
+}
+
+/// A tenant the platform lets the person into, as pages list it. `id` is the platform's id, which
+/// choosing the tenant sends back.
+#[derive(Debug, Clone, Serialize)]
+pub struct TenantChoice {
+    pub id: String,
+    pub name: String,
+    pub slug: Option<String>,
+}
+
+impl From<&sso_sas::Tenant> for TenantChoice {
+    fn from(tenant: &sso_sas::Tenant) -> Self {
+        Self {
+            id: tenant.id.clone(),
+            name: name_of(tenant),
+            slug: tenant.slug.clone(),
+        }
+    }
+}
+
+/// What a platform tenant is called: its name, else its slug, else its id.
+fn name_of(tenant: &sso_sas::Tenant) -> String {
+    tenant
+        .name
+        .clone()
+        .or_else(|| tenant.slug.clone())
+        .unwrap_or_else(|| tenant.id.clone())
 }
 
 impl<S: Send + Sync> FromRequestParts<S> for Workspace {

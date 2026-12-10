@@ -7,14 +7,15 @@ use crate::http::handlers::{
     dashboards, employee_accounts, employee_exports, employee_import_templates, employee_imports, employees, people,
     profiles, sessions, welcomes, workspaces,
 };
-use crate::http::middleware::resolve_workspace;
+use crate::http::middleware::{resolve_workspace, share_auth};
 use crate::models::User;
 
 pub fn routes(route: &mut Router) {
     route.get("/", welcomes::show);
     route.get("/login", sessions::login);
 
-    route.middleware((Authenticate, Verify::<User>::new())).group(|route| {
+    let signed_in = (Authenticate, Verify::<User>::new(), share_auth);
+    route.middleware(signed_in).group(|route| {
         route.get("/workspaces", workspaces::index);
         route.post("/workspace", workspaces::store);
 
@@ -39,4 +40,6 @@ pub fn routes(route: &mut Router) {
             route.put("/profile", profiles::update);
         });
     });
+
+    route.fallback(async || laravel::abort(404));
 }

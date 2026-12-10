@@ -197,7 +197,10 @@ async fn index_lists_only_the_active_tenant(app: Application) {
     page.assert_inertia()
         .has_count("employees.data", 1)
         .equals("employees.total", 1);
-    page.assert_dont_see("Sentosa");
+    // The tenant switcher names Sentosa; none of its employees show.
+    page.assert_dont_see("Orang Sentosa")
+        .assert_dont_see("Rahasia Sentosa")
+        .assert_dont_see("S-777");
 
     // A tenant's number is free in another: both tenants hold E-001.
     app.post("/workspace")
@@ -875,7 +878,10 @@ async fn an_employee_of_another_tenant_is_not_found(app: Application) {
     show.assert_not_found().assert_dont_see("Orang Sentosa");
     let absent = sari.get(&app, format!("/employees/{nobody}")).await;
     absent.assert_not_found();
-    assert_eq!(show.text(), absent.text());
+    // Only the address asked for differs.
+    let (show, absent) = (show.assert_inertia(), absent.assert_inertia());
+    assert_eq!(show.page().component, absent.page().component);
+    assert_eq!(show.page().props, absent.page().props);
     sari.get(&app, format!("/employees/{}/edit", theirs.id))
         .await
         .assert_not_found();
