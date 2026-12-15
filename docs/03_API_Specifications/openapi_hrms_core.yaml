@@ -1,0 +1,2309 @@
+openapi: 3.0.3
+info:
+    title: Enterprise Cloud HRMS API
+    version: 1.0.0
+    description: >-
+        Canonical HRMS service contract. Identity, tenant membership, application
+        activation, app access, provisioning, and database lifecycle belong to
+        SSO-AUTH. The runtime serves GET /context, the /employees paths, and everything
+        under /profile, /profile-changes, /attendance, /time-off, /overtime, /approvals, /announcements and /notifications: an employee's own
+        records and a manager's decisions (HR's setup stays in the web application).
+        Every write there takes an Idempotency-Key and answers {data, correlation_id};
+        ids are integers. The rest is a target contract. Where the employee paths differ from this
+        document's first draft: ids are integers, not UUIDs; company_id,
+        branch_id, department_id, job_position_id, manager_id and user_sub are not
+        accepted (department and position are names, and linking an account is
+        done in HRMS); imports and exports are done during the call and answer
+        200, not 202; identity and pay numbers are never served in full, only masked to their owner; an export call
+        sent again makes the file again. SSO access tokens are opaque; HRMS would validate them with the
+        platform's userinfo endpoint (audience, subject, tenant claims), then check
+        local operational permission.
+        Tenant and company scope are derived server-side; request fields cannot
+        broaden scope. This contract is traced to Q1-Q100 in the PRD.
+    contact:
+        name: HRMS Platform Team
+servers:
+    - url: https://api.hrms-enterprise.id/v1/hrms
+      description: Production target
+    - url: http://localhost:8001/api/v1/hrms
+      description: Local development
+tags:
+    - name: Context
+    - name: Employees
+    - name: Organization
+    - name: Approvals
+    - name: Profile
+    - name: Notifications
+    - name: Announcements
+    - name: Employee Access
+    - name: Imports and Exports
+    - name: Attendance
+    - name: Leave
+    - name: Overtime
+    - name: Payroll Bridge
+    - name: Reports
+    - name: Integrations
+
+security:
+    - SsoBearer: []
+
+paths:
+    /context:
+        get:
+            tags: [Context]
+            summary: Resolve the authenticated HRMS context
+            description: >-
+                Returns the SSO subject, allowed tenant context, company/branch scope,
+                app role hint, and effective HRMS permissions. The client cannot select
+                an arbitrary tenant by changing this response or sending a tenant field.
+            operationId: getContext
+            responses:
+                '200':
+                    description: Authenticated context
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/ContextResponse'
+                '401':
+                    $ref: '#/components/responses/Unauthorized'
+                '403':
+                    $ref: '#/components/responses/Forbidden'
+                '409':
+                    description: The token belongs to more than one tenant (`multiple_tenants`)
+                    content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } }
+                '429':
+                    $ref: '#/components/responses/RateLimited'
+                '503':
+                    description: The platform could not be asked, or the tenant's database is not ready
+                    content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } }
+
+    /employees:
+        get:
+            tags: [Employees]
+            summary: List employees in the server-derived scope
+            operationId: listEmployees
+            parameters:
+                - $ref: '#/components/parameters/Page'
+                - $ref: '#/components/parameters/PerPage'
+                - name: search
+                  in: query
+                  schema: { type: string }
+                - name: status
+                  in: query
+                  schema: { type: string, enum: [ACTIVE, INACTIVE, RESIGNED, TERMINATED] }
+                - name: branch_id
+                  in: query
+                  description: Must be within the caller's branch scope.
+                  schema: { type: string, format: uuid }
+            responses:
+                '200':
+                    description: Employee page
+                    content:
+                        application/json:
+                            schema:
+                                $ref: '#/components/schemas/EmployeePage'
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+        post:
+            tags: [Employees]
+            summary: Create an employee master record
+            operationId: createEmployee
+            security:
+                - SsoBearer: []
+            parameters:
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: { $ref: '#/components/schemas/EmployeeCreate' }
+            responses:
+                '201':
+                    description: Employee created
+                    content:
+                        application/json:
+                            schema: { $ref: '#/components/schemas/EmployeeResponse' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '409': { $ref: '#/components/responses/Conflict' }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+
+    /employees/{employee_id}:
+        parameters:
+            - $ref: '#/components/parameters/EmployeeId'
+        get:
+            tags: [Employees]
+            summary: Get an employee profile
+            operationId: getEmployee
+            responses:
+                '200':
+                    description: Employee profile
+                    content:
+                        application/json:
+                            schema: { $ref: '#/components/schemas/EmployeeResponse' }
+                '404': { $ref: '#/components/responses/NotFound' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+        patch:
+            tags: [Employees]
+            summary: Update an employee through an effective-dated change
+            description: >
+                Once the tenant keeps departments or positions, a filled department or position and
+                leaving (RESIGNED, TERMINATED) are refused with 422 on that field: they move only by a
+                work change approved by a second person in the application. A change to an existing
+                employment agreement is recorded as waiting for that approval.
+            operationId: updateEmployee
+            parameters:
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: { $ref: '#/components/schemas/EmployeeUpdate' }
+            responses:
+                '200':
+                    description: Updated employee
+                    content:
+                        application/json:
+                            schema: { $ref: '#/components/schemas/EmployeeResponse' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '404': { $ref: '#/components/responses/NotFound' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+        delete:
+            tags: [Employees]
+            summary: Terminate or soft-delete an employee record
+            description: >-
+                Never hard-deletes legal or payroll history. A termination/deletion
+                creates an audit event and queues SSO HRMS app-access revocation.
+            operationId: deleteEmployee
+            parameters:
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [reason]
+                            properties:
+                                reason: { type: string, maxLength: 500 }
+            responses:
+                '202':
+                    description: Offboarding and access reconciliation queued
+                    content:
+                        application/json:
+                            schema: { $ref: '#/components/schemas/AsyncJobResponse' }
+                '404': { $ref: '#/components/responses/NotFound' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+
+    /employees/imports:
+        post:
+            tags: [Imports and Exports]
+            summary: Validate and import employees atomically
+            description: >-
+                Maximum 5,000 rows and 5 MB per file. Validation is completed before
+                persistence; one invalid row rejects the entire import. Import is
+                tenant-scoped and emits an audit event.
+            operationId: importEmployees
+            parameters:
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            requestBody:
+                required: true
+                content:
+                    multipart/form-data:
+                        schema:
+                            type: object
+                            required: [file]
+                            properties:
+                                file: { type: string, format: binary }
+                                dry_run: { type: boolean, default: false }
+            responses:
+                '200':
+                    description: Imported, or checked when dry_run. data holds created, updated and dry_run
+                    content: { application/json: { schema: { type: object } } }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+
+    /employees/exports:
+        post:
+            tags: [Imports and Exports]
+            summary: Create a scoped employee export
+            description: >-
+                Sensitive fields such as NIK, NPWP, salary, bank account, and payslip
+                require explicit export permission/grant and purpose. The export is
+                watermarked, expires, and is recorded in data access audit events.
+            operationId: exportEmployees
+            parameters:
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: { $ref: '#/components/schemas/ExportRequest' }
+            responses:
+                '200':
+                    description: The file itself
+                    content:
+                        text/csv: {}
+                        application/pdf: {}
+                        application/vnd.openxmlformats-officedocument.spreadsheetml.sheet: {}
+                '403': { $ref: '#/components/responses/Forbidden' }
+
+    /employees/{employee_id}/app-access:
+        parameters:
+            - $ref: '#/components/parameters/EmployeeId'
+        post:
+            tags: [Employee Access]
+            summary: Grant or invite HRMS application access
+            description: >-
+                Backend-only orchestration of SSO-AUTH
+                POST /api/tenants/{tenant_public_id}/app-access. HRMS never exposes
+                client secret or actor token to the browser. SSO-AUTH enforces the
+                same-client actor token, active console role, tenant status, app status,
+                the tenant's manage-access switch, and batch/rate/daily limits. The email
+                and name come from the employee record, not from the request body.
+            operationId: grantEmployeeAppAccess
+            parameters:
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            responses:
+                '202':
+                    description: Access request queued/reconciled
+                    content:
+                        application/json:
+                            schema: { $ref: '#/components/schemas/AppAccessResult' }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /employees/{employee_id}/app-access/revoke:
+        parameters:
+            - $ref: '#/components/parameters/EmployeeId'
+        post:
+            tags: [Employee Access]
+            summary: Revoke HRMS application access
+            description: >-
+                Queues SSO-AUTH POST /api/tenants/{tenant_public_id}/app-access/revocations.
+                Only HRMS app access is revoked; central identity and employee history
+                remain. SSO-AUTH refuses (422 protected) to revoke an Owner, Admin or
+                application admin; that is done in its console.
+            operationId: revokeEmployeeAppAccess
+            parameters:
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            responses:
+                '202':
+                    description: Revocation queued
+                    content:
+                        application/json:
+                            schema: { $ref: '#/components/schemas/AsyncJobResponse' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /employees/{employee_id}/employment-changes:
+        parameters:
+            - $ref: '#/components/parameters/EmployeeId'
+        post:
+            tags: [Employees]
+            summary: Ask for a change to someone's employment
+            description: >-
+                The change waits for a second person with `employees.update`, who decides it in
+                the browser; nothing on the record moves before that. Needs the
+                `employees.update` permission.
+            operationId: requestEmploymentChange
+            parameters:
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: { $ref: '#/components/schemas/EmploymentChangeRequest' }
+            responses:
+                '201':
+                    description: Recorded, waiting to be decided
+                    content:
+                        application/json:
+                            schema:
+                                {
+                                    type: object,
+                                    properties: { data: { type: object }, correlation_id: { type: string } },
+                                }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '409': { $ref: '#/components/responses/Conflict' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+                '404': { $ref: '#/components/responses/NotFound' }
+
+    /organization/reporting-lines:
+        post:
+            tags: [Organization]
+            summary: Propose who someone reports to
+            description: >-
+                The line waits for a second person with `employees.update`, who decides it in
+                the browser. Needs the `employees.update` permission.
+            operationId: proposeReportingLine
+            parameters:
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: { $ref: '#/components/schemas/ReportingLineRequest' }
+            responses:
+                '201':
+                    description: Proposed, waiting to be decided
+                    content:
+                        application/json:
+                            schema:
+                                {
+                                    type: object,
+                                    properties: { data: { type: object }, correlation_id: { type: string } },
+                                }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '409': { $ref: '#/components/responses/Conflict' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /attendance/clock-in:
+        post:
+            tags: [Attendance]
+            summary: Clock in for the token's owner
+            description: >-
+                The server's clock says when. The place is checked against the
+                sites the person is assigned to: outside the radius a reason is
+                required and the punch waits for review. A repeat with the same
+                key and fields answers what the first call answered. Needs the
+                `self.view` permission.
+            operationId: clockIn
+            parameters:
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            requestBody:
+                required: true
+                content:
+                    multipart/form-data:
+                        schema: { $ref: '#/components/schemas/AttendancePunch' }
+            responses:
+                '201':
+                    description: Clock-in recorded
+                    content:
+                        application/json:
+                            schema: { $ref: '#/components/schemas/AttendanceResponse' }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /attendance/clock-out:
+        post:
+            tags: [Attendance]
+            summary: Clock out for the token's owner
+            description: >-
+                The server's clock says when. The place is checked against the
+                sites the person is assigned to: outside the radius a reason is
+                required and the punch waits for review. A repeat with the same
+                key and fields answers what the first call answered. Needs the
+                `self.view` permission.
+            operationId: clockOut
+            parameters:
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            requestBody:
+                required: true
+                content:
+                    multipart/form-data:
+                        schema: { $ref: '#/components/schemas/AttendancePunch' }
+            responses:
+                '201':
+                    description: Clock-out recorded
+                    content:
+                        application/json:
+                            schema: { $ref: '#/components/schemas/AttendanceResponse' }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /attendance/machines/{machine}/punches:
+        post:
+            tags: [Attendance]
+            summary: Upload the punches an attendance machine recorded
+            description: >-
+                No access token: `X-HRMS-Signature` is the hex HMAC-SHA256, keyed by
+                the machine's secret, of `<X-HRMS-Timestamp>.<body>`. The timestamp is
+                in seconds and at most 300 away from the server's clock.
+            operationId: uploadMachinePunches
+            security: []
+            parameters:
+                - { name: machine, in: path, required: true, schema: { type: integer } }
+                - { name: X-HRMS-Timestamp, in: header, required: true, schema: { type: integer } }
+                - { name: X-HRMS-Signature, in: header, required: true, schema: { type: string } }
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [tenant, punches]
+                            properties:
+                                tenant: { type: string, description: The platform's id of the tenant. }
+                                punches:
+                                    type: array
+                                    maxItems: 500
+                                    items:
+                                        type: object
+                                        required: [pin, at, direction]
+                                        properties:
+                                            pin: { type: string }
+                                            at: { type: string }
+                                            direction: { type: string }
+            responses:
+                '200':
+                    description: What was taken and what was not
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '409': { $ref: '#/components/responses/Conflict' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /attendance/corrections:
+        post:
+            tags: [Attendance]
+            summary: Ask for a day's times to be corrected
+            description: >-
+                For the token's owner, from today to 31 days back. Times are
+                `HH:MM` as the clocks at the person's site show them. Evidence
+                files are attached in the web application. Needs `self.view`.
+            operationId: requestAttendanceCorrection
+            parameters:
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: { $ref: '#/components/schemas/AttendanceCorrection' }
+            responses:
+                '201':
+                    description: Waiting for the person's manager or HR
+                    content:
+                        application/json:
+                            schema: { $ref: '#/components/schemas/AttendanceCorrectionResponse' }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /attendance:
+        get:
+            tags: [Attendance]
+            summary: The token owner's places, today, history, schedule and corrections
+            operationId: showMyAttendance
+            responses:
+                '200':
+                    description: Own attendance
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data: { $ref: '#/components/schemas/MyAttendance' }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /attendance/corrections/{id}:
+        delete:
+            tags: [Attendance]
+            summary: Withdraw an own correction that still waits
+            operationId: withdrawAttendanceCorrection
+            parameters:
+                - $ref: '#/components/parameters/Id'
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            responses:
+                '200':
+                    description: Withdrawn
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data: { type: object, properties: { id: { type: integer } } }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '404': { $ref: '#/components/responses/NotFound' }
+                '409': { $ref: '#/components/responses/Conflict' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /attendance/corrections/{id}/decision:
+        put:
+            tags: [Attendance]
+            summary: Approve or reject a correction
+            operationId: decideAttendanceCorrection
+            parameters:
+                - $ref: '#/components/parameters/Id'
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: { $ref: '#/components/schemas/ReviewDecision' }
+            responses:
+                '200':
+                    description: Decided
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        {
+                                            type: object,
+                                            properties: { id: { type: integer }, approved: { type: boolean } },
+                                        }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '404': { $ref: '#/components/responses/NotFound' }
+                '409': { $ref: '#/components/responses/Conflict' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /attendance/corrections/{id}/evidence:
+        get:
+            tags: [Attendance]
+            summary: The file attached to a correction
+            operationId: showCorrectionEvidence
+            parameters:
+                - $ref: '#/components/parameters/Id'
+            responses:
+                '200':
+                    description: The file
+                    content:
+                        application/pdf: { schema: { type: string, format: binary } }
+                        image/jpeg: { schema: { type: string, format: binary } }
+                        image/png: { schema: { type: string, format: binary } }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '404': { $ref: '#/components/responses/NotFound' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /profile:
+        get:
+            tags: [Profile]
+            summary: The token owner's own record, masked numbers and requested changes
+            operationId: getProfile
+            responses:
+                '200':
+                    description: The record, or linked false when the account has none
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        type: object
+                                        required: [linked, can_update, changes]
+                                        properties:
+                                            linked: { type: boolean }
+                                            can_update: { type: boolean }
+                                            employee: { type: object, nullable: true }
+                                            identity: { type: object, nullable: true, description: Numbers masked }
+                                            changes:
+                                                { type: array, items: { $ref: '#/components/schemas/ProfileChange' } }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+        put:
+            tags: [Profile]
+            summary: Keep one's own phone and address
+            operationId: updateProfileContact
+            parameters:
+                - { $ref: '#/components/parameters/IdempotencyKey' }
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            properties:
+                                phone: { type: string, maxLength: 32 }
+                                address: { type: string, maxLength: 500 }
+            responses:
+                '200': { description: Saved }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+    /profile-changes:
+        post:
+            tags: [Profile]
+            summary: Ask for a change of the record; HR decides
+            operationId: createProfileChange
+            parameters:
+                - { $ref: '#/components/parameters/IdempotencyKey' }
+            requestBody:
+                required: true
+                content:
+                    multipart/form-data:
+                        schema:
+                            type: object
+                            properties:
+                                full_name: { type: string }
+                                birth_date: { type: string, format: date }
+                                gender: { type: string, enum: [male, female] }
+                                nik: { type: string }
+                                npwp: { type: string }
+                                bpjs_health: { type: string }
+                                bpjs_employment: { type: string }
+                                ptkp_status: { type: string }
+                                bank_name: { type: string }
+                                bank_account: { type: string }
+                                bank_holder: { type: string }
+                                proof: { type: string, format: binary }
+            responses:
+                '201':
+                    description: The request, waiting
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                properties:
+                                    data: { $ref: '#/components/schemas/ProfileChange' }
+                                    correlation_id: { type: string, format: uuid }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+    /profile-changes/{id}:
+        delete:
+            tags: [Profile]
+            summary: Take back a waiting change
+            operationId: cancelProfileChange
+            parameters:
+                - { name: id, in: path, required: true, schema: { type: integer } }
+                - { $ref: '#/components/parameters/IdempotencyKey' }
+            responses:
+                '200': { description: Taken back }
+                '404': { $ref: '#/components/responses/NotFound' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+    /announcements:
+        get:
+            tags: [Announcements]
+            summary: Announcements meant for the token's owner, the latest first
+            operationId: listAnnouncements
+            responses:
+                '200':
+                    description: What is shown to them
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        type: object
+                                        required: [linked, announcements]
+                                        properties:
+                                            linked: { type: boolean }
+                                            announcements:
+                                                type: array
+                                                items:
+                                                    type: object
+                                                    properties:
+                                                        id: { type: integer }
+                                                        title: { type: string }
+                                                        body: { type: string }
+                                                        version: { type: integer }
+                                                        published_at: { type: string, format: date-time }
+                                                        read: { type: boolean }
+                                                        attachment:
+                                                            type: string
+                                                            nullable: true
+                                                            description: The attached file's name
+                                                        poll:
+                                                            type: object
+                                                            nullable: true
+                                                            properties:
+                                                                question: { type: string }
+                                                                options: { type: array, items: { type: string } }
+                                                                choice: { type: integer, nullable: true }
+                                                                results:
+                                                                    type: array
+                                                                    nullable: true
+                                                                    description: Votes per option, once the reader has voted
+                                                                    items: { type: integer }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /announcements/{id}/read:
+        put:
+            tags: [Announcements]
+            summary: Keep that the token's owner opened the version in force
+            operationId: readAnnouncement
+            parameters:
+                - $ref: '#/components/parameters/Id'
+                - $ref: '#/components/parameters/IdempotencyKey'
+            responses:
+                '200': { description: Kept }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '404': { $ref: '#/components/responses/NotFound' }
+                '409': { $ref: '#/components/responses/Conflict' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /announcements/{id}/vote:
+        put:
+            tags: [Announcements]
+            summary: Answer the announcement's poll, in place of any earlier answer
+            operationId: voteAnnouncement
+            parameters:
+                - $ref: '#/components/parameters/Id'
+                - $ref: '#/components/parameters/IdempotencyKey'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [option]
+                            properties:
+                                option: { type: integer, minimum: 0 }
+            responses:
+                '200': { description: Counted }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '404': { $ref: '#/components/responses/NotFound' }
+                '409': { $ref: '#/components/responses/Conflict' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /announcements/{id}/attachment:
+        get:
+            tags: [Announcements]
+            summary: The file attached to an announcement shown to the token's owner
+            operationId: downloadAnnouncementAttachment
+            parameters:
+                - $ref: '#/components/parameters/Id'
+            responses:
+                '200':
+                    description: The file
+                    content:
+                        application/octet-stream:
+                            schema: { type: string, format: binary }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '404': { $ref: '#/components/responses/NotFound' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /notification-preferences:
+        get:
+            tags: [Notifications]
+            summary: Whether the token's owner wants email
+            operationId: showNotificationPreferences
+            responses:
+                '200':
+                    description: Their choice
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        type: object
+                                        required: [email]
+                                        properties:
+                                            email: { type: boolean }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+        put:
+            tags: [Notifications]
+            summary: Turn email on or off for the token's owner
+            operationId: updateNotificationPreferences
+            parameters:
+                - $ref: '#/components/parameters/IdempotencyKey'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [email]
+                            properties:
+                                email: { type: boolean }
+            responses:
+                '200': { description: Kept }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '409': { $ref: '#/components/responses/Conflict' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /notifications:
+        get:
+            tags: [Notifications]
+            summary: What the token's owner was told, the latest first, 20 a page
+            operationId: listNotifications
+            parameters:
+                - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+            responses:
+                '200':
+                    description: The bell
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        type: object
+                                        required: [unread, next_page, notifications]
+                                        properties:
+                                            unread: { type: integer }
+                                            next_page: { type: integer, nullable: true }
+                                            notifications:
+                                                type: array
+                                                items:
+                                                    type: object
+                                                    properties:
+                                                        id: { type: integer }
+                                                        title: { type: string }
+                                                        read: { type: boolean }
+                                                        opens:
+                                                            {
+                                                                type: string,
+                                                                nullable: true,
+                                                                enum: [approvals, attendance, announcements, profile],
+                                                            }
+                                                        important:
+                                                            type: boolean
+                                                            description: Of a kind the company marks as important.
+                                                        created_at: { type: string, format: date-time }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /notifications/{id}/read:
+        put:
+            tags: [Notifications]
+            summary: Mark one notification as read
+            operationId: readNotification
+            parameters:
+                - $ref: '#/components/parameters/Id'
+                - $ref: '#/components/parameters/IdempotencyKey'
+            responses:
+                '200': { description: Marked }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '404': { $ref: '#/components/responses/NotFound' }
+                '409': { $ref: '#/components/responses/Conflict' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /notification-reads:
+        put:
+            tags: [Notifications]
+            summary: Mark every notification as read
+            operationId: readAllNotifications
+            parameters:
+                - $ref: '#/components/parameters/IdempotencyKey'
+            responses:
+                '200': { description: Marked }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '409': { $ref: '#/components/responses/Conflict' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /attendance/approvals:
+        get:
+            tags: [Attendance]
+            summary: Corrections, shift changes and flagged punches waiting for the token's owner
+            operationId: listAttendanceApprovals
+            responses:
+                '200':
+                    description: Waiting requests
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data: { $ref: '#/components/schemas/AttendanceWaiting' }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /attendance/punches/{id}/review:
+        put:
+            tags: [Attendance]
+            summary: Accept or reject a flagged punch
+            operationId: reviewPunch
+            parameters:
+                - $ref: '#/components/parameters/Id'
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: { $ref: '#/components/schemas/ReviewDecision' }
+            responses:
+                '200':
+                    description: Reviewed
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        {
+                                            type: object,
+                                            properties: { id: { type: integer }, approved: { type: boolean } },
+                                        }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '404': { $ref: '#/components/responses/NotFound' }
+                '409': { $ref: '#/components/responses/Conflict' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /attendance/punches/{id}/selfie:
+        get:
+            tags: [Attendance]
+            summary: The selfie of a punch
+            operationId: showPunchSelfie
+            parameters:
+                - $ref: '#/components/parameters/Id'
+            responses:
+                '200':
+                    description: The picture
+                    content:
+                        image/jpeg: { schema: { type: string, format: binary } }
+                        image/png: { schema: { type: string, format: binary } }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '404': { $ref: '#/components/responses/NotFound' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /attendance/shift-swaps:
+        get:
+            tags: [Attendance]
+            summary: Shifts that may change hands and the changes one has a part in
+            operationId: listShiftSwaps
+            responses:
+                '200':
+                    description: Shift board
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data: { $ref: '#/components/schemas/SwapBoard' }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+        post:
+            tags: [Attendance]
+            summary: Ask a colleague to change shifts
+            operationId: askShiftSwap
+            parameters:
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: { $ref: '#/components/schemas/SwapAsk' }
+            responses:
+                '201':
+                    description: Sent to the colleague
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        {
+                                            type: object,
+                                            properties:
+                                                { entry_id: { type: integer }, colleague_entry_id: { type: integer } },
+                                        }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '409': { $ref: '#/components/responses/Conflict' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /attendance/shift-swaps/{id}:
+        delete:
+            tags: [Attendance]
+            summary: Cancel an own shift change that still waits
+            operationId: cancelShiftSwap
+            parameters:
+                - $ref: '#/components/parameters/Id'
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            responses:
+                '200':
+                    description: Cancelled
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data: { type: object, properties: { id: { type: integer } } }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '404': { $ref: '#/components/responses/NotFound' }
+                '409': { $ref: '#/components/responses/Conflict' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /attendance/shift-swaps/{id}/answer:
+        put:
+            tags: [Attendance]
+            summary: The colleague agrees or declines
+            operationId: answerShiftSwap
+            parameters:
+                - $ref: '#/components/parameters/Id'
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: { $ref: '#/components/schemas/SwapAnswer' }
+            responses:
+                '200':
+                    description: Answered
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        {
+                                            type: object,
+                                            properties: { id: { type: integer }, agree: { type: boolean } },
+                                        }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '404': { $ref: '#/components/responses/NotFound' }
+                '409': { $ref: '#/components/responses/Conflict' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /attendance/shift-swaps/{id}/decision:
+        put:
+            tags: [Attendance]
+            summary: The manager or HR decides an agreed change
+            operationId: decideShiftSwap
+            parameters:
+                - $ref: '#/components/parameters/Id'
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: { $ref: '#/components/schemas/ReviewDecision' }
+            responses:
+                '200':
+                    description: Decided; an approval changes the roster
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        {
+                                            type: object,
+                                            properties: { id: { type: integer }, approved: { type: boolean } },
+                                        }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '404': { $ref: '#/components/responses/NotFound' }
+                '409': { $ref: '#/components/responses/Conflict' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /time-off/types:
+        get:
+            tags: [Leave]
+            summary: Leave types the token's owner may ask for
+            operationId: listLeaveTypes
+            responses:
+                '200':
+                    description: Types
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data: { type: array, items: { $ref: '#/components/schemas/LeaveType' } }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /time-off/balances:
+        get:
+            tags: [Leave]
+            summary: The token owner's balances
+            operationId: listLeaveBalances
+            responses:
+                '200':
+                    description: Balances
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data: { type: array, items: { $ref: '#/components/schemas/LeaveBalance' } }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /time-off/collective-days:
+        get:
+            tags: [Leave]
+            summary: Collective leave days still ahead
+            operationId: listCollectiveDays
+            responses:
+                '200':
+                    description: Days
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data: { type: array, items: { $ref: '#/components/schemas/CollectiveDay' } }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /time-off/calendar:
+        get:
+            tags: [Leave]
+            summary: Who of one's team is away in a month
+            operationId: showLeaveCalendar
+            parameters:
+                - { name: month, in: query, schema: { type: string, example: '2026-12' } }
+            responses:
+                '200':
+                    description: The month
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data: { $ref: '#/components/schemas/LeaveCalendar' }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /time-off/requests:
+        get:
+            tags: [Leave]
+            summary: The token owner's leave requests
+            operationId: listTimeOffRequests
+            responses:
+                '200':
+                    description: Requests
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data: { type: array, items: { $ref: '#/components/schemas/LeaveRequest' } }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+        post:
+            tags: [Leave]
+            summary: Ask for whole or half days of leave
+            operationId: createTimeOffRequest
+            parameters:
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: { $ref: '#/components/schemas/TimeOffRequest' }
+                    multipart/form-data:
+                        schema: { $ref: '#/components/schemas/TimeOffRequestUpload' }
+            responses:
+                '201':
+                    description: Waiting for approval
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data: { $ref: '#/components/schemas/LeaveRequest' }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '409': { $ref: '#/components/responses/Conflict' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /time-off/requests/{id}:
+        delete:
+            tags: [Leave]
+            summary: Take back an own waiting request
+            operationId: cancelTimeOffRequest
+            parameters:
+                - $ref: '#/components/parameters/Id'
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            responses:
+                '200':
+                    description: Cancelled
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data: { type: object, properties: { id: { type: integer } } }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '404': { $ref: '#/components/responses/NotFound' }
+                '409': { $ref: '#/components/responses/Conflict' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /time-off/requests/{id}/decision:
+        put:
+            tags: [Leave]
+            summary: Answer the turn that waits for the token owner
+            operationId: decideTimeOffRequest
+            parameters:
+                - $ref: '#/components/parameters/Id'
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: { $ref: '#/components/schemas/ApprovalAnswer' }
+            responses:
+                '200':
+                    description: Answered
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        {
+                                            type: object,
+                                            properties: { id: { type: integer }, approved: { type: boolean } },
+                                        }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '404': { $ref: '#/components/responses/NotFound' }
+                '409': { $ref: '#/components/responses/Conflict' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /time-off/requests/{id}/attachment:
+        get:
+            tags: [Leave]
+            summary: The file attached to a request
+            operationId: showTimeOffAttachment
+            parameters:
+                - $ref: '#/components/parameters/Id'
+            responses:
+                '200':
+                    description: The file
+                    content:
+                        application/pdf: { schema: { type: string, format: binary } }
+                        image/jpeg: { schema: { type: string, format: binary } }
+                        image/png: { schema: { type: string, format: binary } }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '404': { $ref: '#/components/responses/NotFound' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /overtime/requests:
+        get:
+            tags: [Overtime]
+            summary: The token owner's requests of the last 90 days and ahead
+            operationId: listOvertimeRequests
+            responses:
+                '200':
+                    description: Requests
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data: { $ref: '#/components/schemas/MyOvertime' }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+        post:
+            tags: [Overtime]
+            summary: Ask for overtime
+            operationId: createOvertimeRequest
+            parameters:
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: { $ref: '#/components/schemas/OvertimeRequest' }
+            responses:
+                '201':
+                    description: Waiting for approval
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data: { $ref: '#/components/schemas/OvertimeLine' }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '409': { $ref: '#/components/responses/Conflict' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /overtime/requests/{id}:
+        delete:
+            tags: [Overtime]
+            summary: Take back an own waiting request
+            operationId: cancelOvertimeRequest
+            parameters:
+                - $ref: '#/components/parameters/Id'
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            responses:
+                '200':
+                    description: Cancelled
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data: { type: object, properties: { id: { type: integer } } }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '404': { $ref: '#/components/responses/NotFound' }
+                '409': { $ref: '#/components/responses/Conflict' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /overtime/requests/{id}/decision:
+        put:
+            tags: [Overtime]
+            summary: Answer the turn that waits for the token owner
+            operationId: decideOvertimeRequest
+            parameters:
+                - $ref: '#/components/parameters/Id'
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: { $ref: '#/components/schemas/ApprovalAnswer' }
+            responses:
+                '200':
+                    description: Answered
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        {
+                                            type: object,
+                                            properties: { id: { type: integer }, approved: { type: boolean } },
+                                        }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '404': { $ref: '#/components/responses/NotFound' }
+                '409': { $ref: '#/components/responses/Conflict' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /approvals:
+        get:
+            tags: [Approvals]
+            summary: Leave and overtime turns waiting for the token's owner
+            operationId: listApprovals
+            responses:
+                '200':
+                    description: Waiting turns
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data: { type: array, items: { $ref: '#/components/schemas/WaitingApproval' } }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /payroll-sync/{cutoff_period}/lock:
+        post:
+            tags: [Payroll Bridge]
+            summary: Lock approved HRMS payroll variables
+            description: >-
+                Locks a versioned snapshot of attendance, overtime, unpaid leave,
+                reimbursement, cash-advance deduction, and prorated changes. Reopen
+                requires explicit permission and a compensating audit event.
+            operationId: lockPayrollCutoff
+            parameters:
+                - name: cutoff_period
+                  in: path
+                  required: true
+                  schema: { type: string, pattern: '^\\d{4}-\\d{2}$', example: '2026-12' }
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            responses:
+                '202':
+                    description: Cutoff lock/export queued
+                    content:
+                        application/json:
+                            schema: { $ref: '#/components/schemas/AsyncJobResponse' }
+                '409': { $ref: '#/components/responses/Conflict' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+
+    /reports/{report_id}/runs:
+        post:
+            tags: [Reports]
+            summary: Run a certified or approved custom report
+            operationId: runReport
+            parameters:
+                - name: report_id
+                  in: path
+                  required: true
+                  schema: { type: string, format: uuid }
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema: { $ref: '#/components/schemas/ReportRunRequest' }
+            responses:
+                '202':
+                    description: Report queued
+                    content:
+                        application/json:
+                            schema: { $ref: '#/components/schemas/AsyncJobResponse' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+
+    /integrations/webhooks/{provider}:
+        post:
+            tags: [Integrations]
+            summary: Receive a signed signature-provider report
+            description: >-
+                The only provider today is `simulasi`, which is not a certified
+                e-signature. X-Provider-Signature is the hex HMAC-SHA256 of
+                "{X-Provider-Timestamp}.{X-Event-ID}.{raw body}" keyed with
+                HRMS_ESIGN_WEBHOOK_SECRET. The timestamp may differ by 300 seconds
+                at most. Each event ID is applied once, in the request itself.
+            operationId: receiveProviderWebhook
+            security: []
+            parameters:
+                - name: provider
+                  in: path
+                  required: true
+                  schema: { type: string, enum: [simulasi] }
+                - name: X-Provider-Signature
+                  in: header
+                  required: true
+                  schema: { type: string }
+                - name: X-Provider-Timestamp
+                  in: header
+                  required: true
+                  description: Unix seconds
+                  schema: { type: integer }
+                - name: X-Event-ID
+                  in: header
+                  required: true
+                  schema: { type: string }
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [tenant, reference, event]
+                            properties:
+                                tenant: { type: string, description: SSO tenant id }
+                                reference: { type: string, description: The provider's reference of the letter }
+                                event: { type: string, enum: [viewed, signed, declined] }
+                                reason: { type: string, maxLength: 500 }
+            responses:
+                '200':
+                    description: Applied, already applied, or changes nothing
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                properties:
+                                    status: { type: string, enum: [applied, duplicate, ignored] }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '404': { $ref: '#/components/responses/NotFound' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+
+components:
+    securitySchemes:
+        SsoBearer:
+            type: http
+            scheme: bearer
+            bearerFormat: opaque
+            description: >-
+                SSO-AUTH access token (opaque, 15 minutes). Validate with GET
+                /api/oauth/userinfo: aud must be the HRMS client, and tenants come from
+                the tenants claim. Do not accept an arbitrary tenant header.
+
+    parameters:
+        Id:
+            name: id
+            in: path
+            required: true
+            schema: { type: integer }
+        EmployeeId:
+            name: employee_id
+            in: path
+            required: true
+            schema: { type: integer }
+        Page:
+            name: page
+            in: query
+            schema: { type: integer, minimum: 1, default: 1 }
+        PerPage:
+            name: per_page
+            in: query
+            schema: { type: integer, minimum: 1, maximum: 100, default: 25 }
+        IdempotencyKey:
+            name: Idempotency-Key
+            in: header
+            required: true
+            description: Stable key for safe retry of a mutating HRMS command. SSO-AUTH does not read it.
+            schema: { type: string, minLength: 16, maxLength: 255 }
+        CorrelationId:
+            name: X-Correlation-ID
+            in: header
+            required: false
+            schema: { type: string, format: uuid }
+
+    responses:
+        Unauthorized:
+            description: Missing, expired, invalid, or wrong-audience SSO token
+            content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } }
+        Forbidden:
+            description: Tenant membership, app access, data scope, or permission denied
+            content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } }
+        NotFound:
+            description: Resource is not visible in the server-derived scope
+            content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } }
+        Conflict:
+            description: Idempotency conflict, duplicate record, locked cutoff, or state conflict
+            content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } }
+        ValidationError:
+            description: Validation or policy error
+            content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } }
+        RateLimited:
+            description: Upstream or HRMS rate limit exceeded
+            headers:
+                Retry-After: { schema: { type: integer } }
+            content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } }
+
+    schemas:
+        ProfileChange:
+            type: object
+            properties:
+                id: { type: integer }
+                fields: { type: array, items: { type: string } }
+                values:
+                    type: array
+                    items:
+                        type: object
+                        properties:
+                            field: { type: string }
+                            value: { type: string, description: Numbers masked }
+                status: { type: string, enum: [pending, approved, rejected, cancelled] }
+                note: { type: string, nullable: true }
+                created_at: { type: string, format: date-time }
+                decided_at: { type: string, format: date-time, nullable: true }
+        AttendancePlace:
+            type: object
+            properties:
+                name: { type: string }
+                latitude: { type: number }
+                longitude: { type: number }
+                radius_m: { type: integer }
+                flexible: { type: boolean }
+
+        AttendanceSession:
+            type: object
+            properties:
+                date: { type: string, format: date }
+                shift: { type: string, nullable: true }
+                day_off: { type: boolean }
+                clock_in: { type: string, nullable: true }
+                clock_out: { type: string, nullable: true }
+                status:
+                    {
+                        type: string,
+                        enum: [off, upcoming, working, present, missing_out, absent, in_review, on_leave, holiday],
+                    }
+                late_minutes: { type: integer }
+                early_minutes: { type: integer }
+                half_leave: { type: string, enum: [day, first_half, second_half], nullable: true }
+
+        ShiftChoice:
+            type: object
+            properties:
+                id: { type: integer }
+                date: { type: string, format: date }
+                label: { type: string }
+
+        Correction:
+            type: object
+            properties:
+                id: { type: integer }
+                employee: { type: string }
+                date: { type: string, format: date }
+                shift: { type: string, nullable: true }
+                clock_in: { type: string, nullable: true }
+                clock_out: { type: string, nullable: true }
+                reason: { type: string }
+                evidence: { type: string, nullable: true }
+                status: { type: string, enum: [pending, approved, rejected, withdrawn] }
+                note: { type: string, nullable: true }
+
+        MyAttendance:
+            type: object
+            properties:
+                linked: { type: boolean }
+                date: { type: string, format: date }
+                next: { type: string, enum: [in, out] }
+                places: { type: array, items: { $ref: '#/components/schemas/AttendancePlace' } }
+                today: { type: array, items: { $ref: '#/components/schemas/AttendanceSession' } }
+                history: { type: array, items: { $ref: '#/components/schemas/AttendanceSession' } }
+                upcoming: { type: array, items: { $ref: '#/components/schemas/AttendanceSession' } }
+                shifts: { type: array, items: { $ref: '#/components/schemas/ShiftChoice' } }
+                corrections: { type: array, items: { $ref: '#/components/schemas/Correction' } }
+
+        FlaggedPunch:
+            type: object
+            properties:
+                id: { type: integer }
+                employee: { type: string }
+                direction: { type: string, enum: [in, out] }
+                at: { type: string }
+                site: { type: string }
+                distance_m: { type: integer }
+                outside: { type: boolean }
+                unscheduled: { type: boolean }
+                low_accuracy: { type: boolean }
+                mocked: { type: boolean }
+                reason: { type: string, nullable: true }
+                selfie: { type: boolean }
+                offline_sent: { type: string, nullable: true }
+
+        ShiftOffer:
+            type: object
+            properties:
+                id: { type: integer }
+                name: { type: string }
+                date: { type: string, format: date }
+                label: { type: string }
+
+        ShiftSwap:
+            type: object
+            properties:
+                id: { type: integer }
+                status: { type: string, enum: [asked, agreed, approved, declined, rejected, cancelled] }
+                requester: { type: string }
+                colleague: { type: string }
+                requester_date: { type: string, format: date }
+                requester_shift: { type: string, nullable: true }
+                colleague_date: { type: string, format: date }
+                colleague_shift: { type: string, nullable: true }
+                reason: { type: string }
+                note: { type: string, nullable: true }
+                lapsed: { type: boolean }
+                can_answer: { type: boolean }
+                can_cancel: { type: boolean }
+
+        SwapBoard:
+            type: object
+            properties:
+                can_ask: { type: boolean }
+                mine: { type: array, items: { $ref: '#/components/schemas/ShiftOffer' } }
+                theirs: { type: array, items: { $ref: '#/components/schemas/ShiftOffer' } }
+                swaps: { type: array, items: { $ref: '#/components/schemas/ShiftSwap' } }
+
+        AttendanceWaiting:
+            type: object
+            properties:
+                corrections: { type: array, items: { $ref: '#/components/schemas/Correction' } }
+                shift_swaps: { type: array, items: { $ref: '#/components/schemas/ShiftSwap' } }
+                punches: { type: array, items: { $ref: '#/components/schemas/FlaggedPunch' } }
+
+        SwapAsk:
+            type: object
+            required: [entry_id, colleague_entry_id, reason]
+            properties:
+                entry_id: { type: integer }
+                colleague_entry_id: { type: integer }
+                reason: { type: string, maxLength: 300 }
+
+        SwapAnswer:
+            type: object
+            required: [agree]
+            properties:
+                agree: { type: boolean }
+
+        ReviewDecision:
+            type: object
+            required: [approved]
+            properties:
+                approved: { type: boolean }
+                note: { type: string, maxLength: 300, description: Required when rejecting. }
+
+        ApprovalAnswer:
+            type: object
+            required: [approved, level]
+            properties:
+                approved: { type: boolean }
+                level: { type: integer, description: The turn as the inbox showed it. }
+                note: { type: string, maxLength: 300, description: Required when rejecting. }
+
+        Progress:
+            type: object
+            properties:
+                state: { type: string, enum: [pending, approved, rejected, cancelled] }
+                level: { type: integer, nullable: true }
+                levels: { type: integer }
+                with_hr: { type: boolean, description: The turn being waited on is HR's. }
+                with_finance: { type: boolean, description: The turn being waited on is Finance's. }
+                note: { type: string, nullable: true }
+                due_at: { type: string, format: date-time, nullable: true }
+
+        LeaveType:
+            type: object
+            properties:
+                id: { type: integer }
+                name: { type: string }
+                paid: { type: boolean }
+                has_balance: { type: boolean }
+                half_day: { type: boolean }
+                max_days: { type: integer, nullable: true }
+                default_days: { type: integer }
+                accrual: { type: string, enum: [manual, yearly, monthly] }
+                carry_max: { type: integer, nullable: true }
+                carry_expiry_month: { type: integer, nullable: true }
+                min_service_months: { type: integer }
+                needs_attachment: { type: boolean }
+                employment_types: { type: array, items: { type: string } }
+
+        LeaveBalance:
+            type: object
+            required: [leave_type_id, available]
+            properties:
+                leave_type_id: { type: integer }
+                name: { type: string }
+                balance: { type: number }
+                pending: { type: number }
+                available: { type: number }
+                expiring:
+                    {
+                        type: object,
+                        nullable: true,
+                        properties: { days: { type: number }, on: { type: string, format: date } },
+                    }
+
+        LeaveRequest:
+            type: object
+            properties:
+                id: { type: integer }
+                leave_type_id: { type: integer }
+                type_name: { type: string }
+                starts_on: { type: string, format: date }
+                ends_on: { type: string, format: date }
+                days: { type: number }
+                portion: { type: string, enum: [first_half, second_half], nullable: true }
+                reason: { type: string }
+                status: { type: string, enum: [pending, approved, rejected, cancelled] }
+                attachment: { type: string, nullable: true }
+                progress: { allOf: [{ $ref: '#/components/schemas/Progress' }], nullable: true }
+
+        TimeOffRequest:
+            type: object
+            required: [leave_type_id, starts_on, ends_on, reason]
+            properties:
+                leave_type_id: { type: integer }
+                starts_on: { type: string, format: date }
+                ends_on: { type: string, format: date }
+                portion: { type: string, enum: [first_half, second_half], description: Left out for whole days. }
+                reason: { type: string, maxLength: 500 }
+
+        CollectiveDay:
+            type: object
+            properties:
+                day: { type: string, format: date }
+                name: { type: string }
+                working: { type: boolean }
+
+        LeaveCalendar:
+            type: object
+            properties:
+                month: { type: string }
+                sees_all: { type: boolean }
+                days: { type: array, items: { type: object } }
+                members: { type: array, items: { type: object } }
+
+        OvertimeRequest:
+            type: object
+            required: [work_date, starts, ends, reason]
+            properties:
+                work_date: { type: string, format: date }
+                starts: { type: string, example: '17:00' }
+                ends: { type: string, example: '19:00' }
+                reason: { type: string, maxLength: 500 }
+
+        OvertimeLine:
+            type: object
+            properties:
+                id: { type: integer }
+                who: { type: string }
+                work_date: { type: string, format: date }
+                starts: { type: string }
+                ends: { type: string }
+                minutes: { type: integer }
+                reason: { type: string }
+                status: { type: string, enum: [pending, approved, rejected, cancelled] }
+                progress: { allOf: [{ $ref: '#/components/schemas/Progress' }], nullable: true }
+                day: { type: string, enum: [workday, rest_five, rest_six, short_holiday], nullable: true }
+                paid_minutes: { type: integer, nullable: true }
+                multiplied_hours: { type: number, nullable: true }
+                flag: { type: string, enum: [no_clock_out, no_attendance], nullable: true }
+
+        MyOvertime:
+            type: object
+            properties:
+                linked: { type: boolean }
+                exempt: { type: boolean }
+                requests: { type: array, items: { $ref: '#/components/schemas/OvertimeLine' } }
+
+        WaitingApproval:
+            type: object
+            properties:
+                subject: { type: string, enum: [leave, overtime] }
+                request_id: { type: integer }
+                who: { type: string }
+                title: { type: string }
+                detail: { type: string }
+                level: { type: integer }
+                levels: { type: integer }
+                asked_at: { type: string, format: date-time }
+                due_at:
+                    type: string
+                    format: date-time
+                    nullable: true
+                    description: When this turn is late; null without a limit.
+                overdue: { type: boolean }
+                attachment_url: { type: string, nullable: true }
+                checks:
+                    type: array
+                    description: How the request stood against the rules when it was made.
+                    items:
+                        type: object
+                        properties:
+                            label: { type: string }
+                            value: { type: string }
+                            ok: { type: boolean, description: False where it deserves a second look. }
+                rule_version: { type: integer, description: 0 while no rule was saved. }
+                history:
+                    type: array
+                    items:
+                        type: object
+                        properties:
+                            level: { type: integer }
+                            who: { type: string, description: Who answered, or who is to. }
+                            approved: { type: boolean, nullable: true }
+                            at: { type: string, format: date-time, nullable: true }
+                            note: { type: string, nullable: true }
+
+        TimeOffRequestUpload:
+            allOf:
+                - $ref: '#/components/schemas/TimeOffRequest'
+                - type: object
+                  properties:
+                      attachment: { type: string, format: binary, description: PDF, JPG or PNG, at most 5 MB. }
+
+        EmploymentChangeRequest:
+            type: object
+            required: [movement, employment_type, effective_date, reason]
+            properties:
+                movement:
+                    type: string
+                    enum:
+                        [
+                            placement,
+                            renewal,
+                            permanent,
+                            promotion,
+                            mutation,
+                            demotion,
+                            termination,
+                            resignation,
+                            correction,
+                        ]
+                employment_type: { type: string, enum: [permanent, contract, probation, intern, freelance] }
+                effective_date: { type: string, format: date }
+                reason: { type: string, maxLength: 500 }
+                contract_end: { type: string, format: date, nullable: true }
+                position: { type: string, maxLength: 100, nullable: true }
+                department: { type: string, maxLength: 100, nullable: true }
+                branch_id: { type: integer, nullable: true }
+                manager_id: { type: integer, nullable: true }
+                affects_salary: { type: boolean }
+                document_id: { type: integer, nullable: true }
+        ReportingLineRequest:
+            type: object
+            required: [employee_id, kind, effective_from, reason]
+            properties:
+                employee_id: { type: integer }
+                manager_id:
+                    type: integer
+                    nullable: true
+                    description: Null only for a primary line, meaning no manager from that day.
+                kind: { type: string, enum: [primary, matrix] }
+                effective_from: { type: string, format: date }
+                reason: { type: string, maxLength: 500 }
+
+        ContextResponse:
+            type: object
+            required: [sub, tenant, permissions]
+            properties:
+                sub: { type: string }
+                tenant:
+                    type: object
+                    required: [public_id, name]
+                    properties:
+                        public_id: { type: string, format: uuid }
+                        name: { type: string }
+                company_ids:
+                    {
+                        type: array,
+                        items: { type: string, format: uuid },
+                        description: SSO-AUTH does not expose these yet.,
+                    }
+                branch_ids:
+                    {
+                        type: array,
+                        items: { type: string, format: uuid },
+                        description: SSO-AUTH does not expose these yet.,
+                    }
+                app_role: { type: string, enum: [user, admin] }
+                permissions: { type: array, items: { type: string } }
+
+        EmployeeFields:
+            description: What another system may write. A field left out keeps its value; an empty one is cleared.
+            type: object
+            properties:
+                employee_code: { type: string, maxLength: 32 }
+                full_name: { type: string, maxLength: 160 }
+                email: { type: string, format: email, maxLength: 160 }
+                phone: { type: string, maxLength: 32 }
+                birth_date: { type: string, format: date }
+                gender: { type: string, enum: [male, female] }
+                department: { type: string, maxLength: 120, description: A name, not an id }
+                position: { type: string, maxLength: 120, description: A name, not an id }
+                address: { type: string, maxLength: 500 }
+                join_date: { type: string, format: date }
+                status: { type: string, enum: [ACTIVE, INACTIVE, RESIGNED, TERMINATED] }
+                employment_status: { type: string, enum: [PROBATION, PKWT, PKWTT, INTERN, FREELANCE] }
+                contract_end_date:
+                    type: string
+                    format: date
+                    description: Needed by agreements that end; refused for PKWTT
+                reason: { type: string, maxLength: 500 }
+                effective_date: { type: string, format: date }
+
+        EmployeeCreate:
+            description: status is ACTIVE when left out.
+            allOf:
+                - $ref: '#/components/schemas/EmployeeFields'
+                - type: object
+                  required: [employee_code, full_name, email, join_date, employment_status]
+
+        EmployeeUpdate:
+            description: Only the fields sent are changed. reason is required, effective_date may not be in the future.
+            allOf:
+                - $ref: '#/components/schemas/EmployeeFields'
+                - type: object
+                  required: [reason]
+
+        Employee:
+            type: object
+            required: [id, employee_code, full_name, status, created_at, updated_at]
+            properties:
+                id: { type: integer }
+                employee_code: { type: string }
+                full_name: { type: string }
+                email: { type: string, format: email, nullable: true }
+                phone: { type: string, nullable: true }
+                birth_date: { type: string, format: date, nullable: true }
+                gender: { type: string, enum: [male, female], nullable: true }
+                department: { type: string, nullable: true }
+                position: { type: string, nullable: true }
+                address: { type: string, nullable: true }
+                join_date: { type: string, format: date, nullable: true }
+                status: { type: string, enum: [ACTIVE, INACTIVE, RESIGNED, TERMINATED] }
+                employment_status:
+                    type: string
+                    enum: [PROBATION, PKWT, PKWTT, INTERN, FREELANCE]
+                    nullable: true
+                contract_end_date: { type: string, format: date, nullable: true }
+                user_sub: { type: string, nullable: true }
+                created_at: { type: string, format: date-time }
+                updated_at: { type: string, format: date-time }
+
+        EmployeeResponse:
+            type: object
+            required: [data, correlation_id]
+            properties:
+                data: { $ref: '#/components/schemas/Employee' }
+                correlation_id: { type: string, format: uuid }
+
+        EmployeePage:
+            type: object
+            required: [data, meta]
+            properties:
+                data: { type: array, items: { $ref: '#/components/schemas/Employee' } }
+                meta: { $ref: '#/components/schemas/PageMeta' }
+
+        ExportRequest:
+            type: object
+            required: [format, purpose]
+            properties:
+                format: { type: string, enum: [CSV, XLSX, PDF] }
+                purpose: { type: string, minLength: 10, maxLength: 200 }
+                fields: { type: array, items: { type: string } }
+                filters: { type: object, additionalProperties: true }
+
+        AppAccessResult:
+            type: object
+            required: [employee_id, state, correlation_id]
+            properties:
+                employee_id: { type: string, format: uuid }
+                state: { type: string, enum: [INVITED, ACTIVE, FAILED, REVOKE_QUEUED, REVOKE_FAILED, REVOKED] }
+                correlation_id: { type: string, format: uuid }
+                upstream_reference: { type: string, nullable: true }
+
+        AttendancePunch:
+            type: object
+            required: [latitude, longitude, selfie]
+            properties:
+                latitude: { type: number, format: double, minimum: -90, maximum: 90 }
+                longitude: { type: number, format: double, minimum: -180, maximum: 180 }
+                accuracy: { type: number, description: Metres the device claims. Above 100 is marked low. }
+                selfie: { type: string, format: binary, description: JPG or PNG, at most 3 MB. }
+                reason: { type: string, maxLength: 300, description: Required outside the radius. }
+                mocked: { type: boolean, description: The device reports that its location was made up. }
+                device_at: { type: string, format: date-time, description: When the device took it. }
+                offline:
+                    type: boolean
+                    description: >-
+                        Kept on the device while there was no connection. device_at is then
+                        the time of the punch, at most 72 hours old, and it waits for review.
+
+        AttendanceResponse:
+            type: object
+            properties:
+                data:
+                    type: object
+                    properties:
+                        id: { type: integer }
+                        direction: { type: string, enum: [in, out] }
+                        received_at: { type: string, format: date-time }
+                        work_date: { type: string, format: date }
+                        distance_m: { type: integer }
+                        outside: { type: boolean }
+                        unscheduled: { type: boolean }
+                        low_accuracy: { type: boolean }
+                        review: { type: string, enum: [none, pending, approved, rejected] }
+                correlation_id: { type: string, format: uuid }
+
+        AttendanceCorrection:
+            type: object
+            required: [work_date, reason]
+            properties:
+                work_date: { type: string, format: date }
+                entry_id: { type: integer, description: Required when the day has more than one shift. }
+                clock_in: { type: string, example: '08:00' }
+                clock_out: { type: string, example: '17:00' }
+                reason: { type: string, maxLength: 500 }
+
+        AttendanceCorrectionResponse:
+            type: object
+            properties:
+                data:
+                    type: object
+                    properties:
+                        id: { type: integer }
+                        work_date: { type: string, format: date }
+                        status: { type: string, enum: [pending] }
+                correlation_id: { type: string, format: uuid }
+
+        ReportRunRequest:
+            type: object
+            required: [purpose]
+            properties:
+                purpose: { type: string }
+                filters: { type: object, additionalProperties: true }
+                format: { type: string, enum: [CSV, XLSX, PDF] }
+
+        AsyncJobResponse:
+            type: object
+            required: [job_id, status, correlation_id]
+            properties:
+                job_id: { type: string, format: uuid }
+                status: { type: string, enum: [QUEUED, RUNNING, SUCCEEDED, FAILED, DEAD_LETTERED] }
+                correlation_id: { type: string, format: uuid }
+
+        PageMeta:
+            type: object
+            properties:
+                page: { type: integer }
+                per_page: { type: integer }
+                total: { type: integer }
+
+        ErrorResponse:
+            type: object
+            required: [error, correlation_id]
+            properties:
+                error:
+                    type: object
+                    required: [code, message]
+                    properties:
+                        code: { type: string }
+                        message: { type: string }
+                        fields: { type: object, additionalProperties: true }
+                correlation_id: { type: string }
+
+x-hrms-integration-contract:
+    source_of_truth: SSO-AUTH
+    tenant_context: server_derived_from_sso_membership
+    sso_endpoints:
+        authorize: /oauth/authorize
+        token: /api/oauth/token
+        userinfo: /api/oauth/userinfo
+        revoke: /api/oauth/revoke
+        backchannel_logout: /api/sso-sas/backchannel-logout
+        account_events: /api/sso-sas/events
+    upstream_app_access:
+        grant: POST /api/tenants/{tenant_public_id}/app-access
+        revoke: POST /api/tenants/{tenant_public_id}/app-access/revocations
+        max_people_per_request: 100
+        grant_rate_limit_per_minute: 60
+        revoke_rate_limit_per_minute: 300
+        daily_new_access_per_tenant: 500
+        daily_invitation_mail_per_tenant: 500
+        reinvite_wait_minutes: 10
+        manage_access_default: false
+        actor_token_must_be_issued_to_same_client: true
+        actor_token_lifetime_seconds: 900
+        client_secret_exposure: forbidden_to_browser
+        protected_targets: [tenant_owner, tenant_admin, application_admin]
+    event_envelope:
+        required:
+            [
+                event_id,
+                type,
+                version,
+                tenant_id,
+                company_id,
+                producer,
+                entity_id,
+                occurred_at,
+                correlation_id,
+                causation_id,
+                schema_version,
+                payload,
+            ]
+    # What SSO-AUTH really sends: signed security event tokens (RFC 8935) to
+    # /api/sso-sas/events, and OpenID back-channel logout. Handled by sso-sas.
+    sso_events:
+        - 'urn:<platform>:event:account-updated'
+        - 'urn:<platform>:event:account-suspended'
+        - 'urn:<platform>:event:account-restored'
+        - 'urn:<platform>:event:account-deleted'
+        - 'urn:<platform>:event:access-changed'
+        - 'urn:<platform>:event:ping'
+    # HRMS's own events: a target, no publisher yet.
+    events:
+        - hrms.employee.created.v1
+        - hrms.employee.updated.v1
+        - hrms.employee.terminated.v1
+        - hrms.attendance.clocked_in.v1
+        - hrms.timeoff.approved.v1
+        - hrms.payroll.cutoff_locked.v1
+    delivery:
+        outbox: required
+        inbox: required
+        retry: required
+        dead_letter_queue: required
+        idempotency: required

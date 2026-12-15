@@ -2,8 +2,11 @@
 import { Head, Link, usePage } from '@inertiajs/vue3';
 import { computed } from 'vue';
 
-import { Button } from '@/components/ui/button';
-import type { PageProps } from '@/types';
+import SignOutButton from '@/shared/components/layout/SignOutButton.vue';
+import ThemeToggle from '@/shared/components/layout/ThemeToggle.vue';
+import { Button } from '@/shared/components/ui/button';
+import { wayOut } from '@/shared/lib/error-page';
+import type { PageProps } from '@/shared/types';
 
 const props = defineProps<{
     error: {
@@ -31,7 +34,7 @@ const explanation = computed(
     () => explanations[props.error.status] ?? ['Terjadi kesalahan', 'Coba lagi sebentar lagi.'],
 );
 const standalone = computed(() => !shared.value.auth?.tenant);
-const home = computed(() => (shared.value.auth?.user ? '/dashboard' : '/'));
+const exit = computed(() => wayOut(shared.value.auth));
 const title = computed(() =>
     shared.value.appName ? `${explanation.value[0]} · ${shared.value.appName}` : explanation.value[0],
 );
@@ -44,15 +47,19 @@ const title = computed(() =>
     <component
         :is="standalone ? 'main' : 'section'"
         class="flex flex-col items-center justify-center gap-4 px-6 py-16 text-center"
-        :class="{ 'min-h-svh bg-muted/40': standalone }"
+        :class="{ 'relative min-h-svh': standalone }"
     >
+        <ThemeToggle v-if="standalone" class="absolute top-3 right-3" />
         <p class="text-5xl font-semibold tracking-tight text-muted-foreground">{{ error.status }}</p>
         <div class="flex max-w-md flex-col gap-1">
             <h1 class="text-xl font-semibold">{{ explanation[0] }}</h1>
             <p class="text-muted-foreground">{{ explanation[1] }}</p>
         </div>
-        <Button as-child variant="outline">
-            <Link :href="home">{{ home === '/' ? 'Ke halaman depan' : 'Kembali ke Dasbor' }}</Link>
-        </Button>
+        <div class="flex flex-wrap items-center justify-center gap-2">
+            <Button as-child variant="outline">
+                <Link :href="exit.href">{{ exit.label }}</Link>
+            </Button>
+            <SignOutButton v-if="exit.signOut" variant="ghost" />
+        </div>
     </component>
 </template>

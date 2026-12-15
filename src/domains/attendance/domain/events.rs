@@ -1,0 +1,97 @@
+//! What is kept about a change, and what the rest of the platform is told.
+
+use serde_json::Value;
+
+pub const CLOCKED_IN: &str = "hrms.attendance.clocked_in.v1";
+pub const CLOCKED_OUT: &str = "hrms.attendance.clocked_out.v1";
+pub const CORRECTION_APPROVED: &str = "hrms.attendance.correction_approved.v1";
+/// Something waits for someone to look at it.
+pub const EXCEPTION: &str = "hrms.attendance.exception.v1";
+
+#[derive(Clone, Copy, Debug)]
+pub enum AuditAction {
+    SiteSaved,
+    SiteArchived,
+    SiteAssigned,
+    SiteUnassigned,
+    ShiftSaved,
+    ShiftArchived,
+    RosterSet,
+    RosterRemoved,
+    ClockedIn,
+    ClockedOut,
+    CorrectionRequested,
+    CorrectionApproved,
+    CorrectionRejected,
+    CorrectionWithdrawn,
+    PunchApproved,
+    PunchRejected,
+    SelfieViewed,
+    EvidenceViewed,
+    RecapExported,
+    SelfiesPurged,
+    EvidencePurged,
+    PunchesPurged,
+    RetentionChanged,
+    HolidayAdded,
+    HolidayRemoved,
+    WorkWeekSaved,
+    SwapAsked,
+    SwapAgreed,
+    SwapDeclined,
+    SwapCancelled,
+    SwapApproved,
+    SwapRejected,
+    MachineAdded,
+    MachineArchived,
+    PinSet,
+}
+
+impl AuditAction {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SiteSaved => "attendance.site_saved",
+            Self::SiteArchived => "attendance.site_archived",
+            Self::SiteAssigned => "attendance.site_assigned",
+            Self::SiteUnassigned => "attendance.site_unassigned",
+            Self::ShiftSaved => "attendance.shift_saved",
+            Self::ShiftArchived => "attendance.shift_archived",
+            Self::RosterSet => "attendance.roster_set",
+            Self::RosterRemoved => "attendance.roster_removed",
+            Self::ClockedIn => "attendance.clocked_in",
+            Self::ClockedOut => "attendance.clocked_out",
+            Self::CorrectionRequested => "attendance.correction_requested",
+            Self::CorrectionApproved => "attendance.correction_approved",
+            Self::CorrectionRejected => "attendance.correction_rejected",
+            Self::CorrectionWithdrawn => "attendance.correction_withdrawn",
+            Self::PunchApproved => "attendance.punch_approved",
+            Self::PunchRejected => "attendance.punch_rejected",
+            Self::SelfieViewed => "attendance.selfie_viewed",
+            Self::EvidenceViewed => "attendance.evidence_viewed",
+            Self::RecapExported => "attendance.recap_exported",
+            Self::SelfiesPurged => "attendance.selfies_purged",
+            Self::EvidencePurged => "attendance.evidence_purged",
+            Self::PunchesPurged => "attendance.punches_purged",
+            Self::RetentionChanged => "attendance.retention_changed",
+            Self::HolidayAdded => "attendance.holiday_added",
+            Self::HolidayRemoved => "attendance.holiday_removed",
+            Self::WorkWeekSaved => "attendance.work_week_saved",
+            Self::SwapAsked => "attendance.swap_asked",
+            Self::SwapAgreed => "attendance.swap_agreed",
+            Self::SwapDeclined => "attendance.swap_declined",
+            Self::SwapCancelled => "attendance.swap_cancelled",
+            Self::SwapApproved => "attendance.swap_approved",
+            Self::SwapRejected => "attendance.swap_rejected",
+            Self::MachineAdded => "attendance.machine_added",
+            Self::MachineArchived => "attendance.machine_archived",
+            Self::PinSet => "attendance.pin_set",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct AuditEntry {
+    pub action: AuditAction,
+    pub subject: String,
+    pub meta: Value,
+}

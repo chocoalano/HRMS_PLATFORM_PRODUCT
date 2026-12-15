@@ -1,8 +1,8 @@
-pub mod actions;
 mod app;
-pub mod http;
-pub mod models;
+pub mod domains;
 pub mod routes;
-pub mod testing;
+pub mod shared;
+#[cfg(test)]
+mod testing;
 
 pub use app::{configure, create};

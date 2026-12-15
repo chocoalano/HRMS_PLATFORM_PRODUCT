@@ -1,9 +1,11 @@
 <script setup lang="ts">
 import { usePage } from '@inertiajs/vue3';
-import { CircleAlertIcon, LogInIcon } from '@lucide/vue';
+import { LogInIcon } from '@lucide/vue';
 
-import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
-import { Button } from '@/components/ui/button';
+import { sharedRoutes } from '@/shared/api/routes';
+import Notice from '@/shared/components/feedback/Notice.vue';
+import { Button } from '@/shared/components/ui/button';
+import StandaloneLayout from '@/shared/components/layout/StandaloneLayout.vue';
 
 /** Why the last sign-in did not go through, already in words for the person. */
 defineProps<{ sign_in_error: string | null }>();
@@ -12,26 +14,16 @@ const page = usePage();
 </script>
 
 <template>
-    <main class="flex min-h-svh items-center justify-center bg-muted/40 px-6">
-        <div class="flex w-full max-w-md flex-col items-center gap-6 text-center">
-            <div class="flex flex-col gap-2">
-                <h1 class="text-3xl font-semibold tracking-tight">{{ page.props.appName }}</h1>
-                <p class="text-muted-foreground">
-                    Kelola data karyawan, impor dan ekspor, serta hak akses setiap orang di organisasi Anda.
-                </p>
-            </div>
-            <Alert v-if="sign_in_error" variant="destructive" role="alert">
-                <CircleAlertIcon aria-hidden="true" />
-                <AlertTitle>Belum bisa masuk</AlertTitle>
-                <AlertDescription>{{ sign_in_error }}</AlertDescription>
-            </Alert>
+    <StandaloneLayout title="Masuk" :subtitle="`Gunakan akun perusahaan Anda untuk membuka ${page.props.appName}.`">
+        <div class="flex flex-col gap-5">
+            <Notice v-if="sign_in_error" tone="danger" title="Belum bisa masuk">{{ sign_in_error }}</Notice>
             <!-- Signing in leaves for the SSO platform, so this is a full page load and not an Inertia visit. -->
-            <Button as-child size="lg">
-                <a href="/login">
+            <Button as-child size="lg" class="w-full">
+                <a :href="sharedRoutes.login">
                     <LogInIcon aria-hidden="true" />
                     Masuk dengan SSO
                 </a>
             </Button>
         </div>
-    </main>
+    </StandaloneLayout>
 </template>

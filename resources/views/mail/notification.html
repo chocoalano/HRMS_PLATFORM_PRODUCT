@@ -1,0 +1,17 @@
+{% extends "laravel::mail.message" %}
+{% import "laravel::mail.components" as mail %}
+
+{% block content %}
+<h1>Halo {{ name }},</h1>
+{% if intro %}
+<p>{{ intro }}</p>
+{% endif %}
+<p>{{ title }}</p>
+{% if url %}
+<p><a href="{{ url }}">Buka di HRMS</a></p>
+{% endif %}
+{% if closing %}
+<p>{{ closing }}</p>
+{% endif %}
+<p>Email ini dikirim karena ada pemberitahuan untuk Anda di {{ tenant }}. Anda bisa mematikan email di halaman Notifikasi.</p>
+{% endblock %}

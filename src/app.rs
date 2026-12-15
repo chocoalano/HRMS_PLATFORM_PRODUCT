@@ -1,18 +1,48 @@
+use std::sync::Arc;
+
 use laravel::Application;
+use laravel::config::Section;
+use laravel::config::cache::StoreConfig;
+use laravel::config::queue::{ConnectionConfig, FailedJobs};
 use laravel::foundation::ApplicationBuilder;
 use laravel::inertia;
 use laravel::model;
 use spatie_permission::{PermissionConfig, TeamRole, service_provider};
 
-use crate::http::middleware::HandleInertiaRequests;
-use crate::models::User;
+use crate::domains::attendance::TimeOff;
+use crate::domains::employees::{ESignWebhook, OrgPeople};
+use crate::domains::leave::LeaveTimeOff;
+use crate::domains::organization::{BranchAudience, PayCalendar, People};
+use crate::domains::payroll::PayrollCalendar;
 use crate::routes;
+use crate::shared::auth::User;
+use crate::shared::auth::inertia::HandleInertiaRequests;
+use crate::shared::database::start_on_central;
+use crate::shared::events::{Webhook, correlate};
+use crate::shared::tenancy::branch_access::Audience;
+use crate::shared::tenancy::{CENTRAL, Tenancy};
+
+/// The load balancers in front of the application, as addresses or networks separated by commas.
+/// Without them every visitor looks like the load balancer, and the addresses it makes are `http`.
+#[derive(Clone, Section)]
+pub struct Proxies {
+    #[env("TRUSTED_PROXIES")]
+    pub trusted: Option<String>,
+}
 
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
         .with_providers(|providers| {
             providers.add(service_provider::<User, TeamRole>());
             providers.add(sso_sas::service_provider::<User>());
+        })
+        // The organization asks who the people are without knowing who keeps their records, and
+        // attendance asks who is away without knowing who keeps leave.
+        .with_services(|app| {
+            app.instance_as::<dyn People>(Arc::new(OrgPeople));
+            app.instance_as::<dyn Audience>(Arc::new(BranchAudience));
+            app.instance_as::<dyn TimeOff>(Arc::new(LeaveTimeOff));
+            app.instance_as::<dyn PayCalendar>(Arc::new(PayrollCalendar));
         })
         // A role is held within one tenant, and `tenants.id` is the team id. Permissions are exact
         // names: `PERMISSION_WILDCARD` in the environment must not make a grant cover others.
@@ -21,15 +51,51 @@ pub fn configure() -> ApplicationBuilder {
             permissions.teams = true;
             permissions.enable_wildcard_permission = false;
         })
+        // Sessions, the cache (with the SSO grants in it) and the queue are central. Without a
+        // named connection they would follow a request into a tenant's database.
+        .with_config(|config, _| {
+            config.session.connection = Some(CENTRAL.to_owned());
+            for store in config.cache.stores.values_mut() {
+                if let StoreConfig::Database(store) = store {
+                    store.connection = Some(CENTRAL.to_owned());
+                    store.lock_connection = Some(CENTRAL.to_owned());
+                }
+            }
+            for connection in config.queue.connections.values_mut() {
+                if let ConnectionConfig::Database(queue) = connection {
+                    queue.connection = Some(CENTRAL.to_owned());
+                }
+            }
+            if let FailedJobs::Database(failed) = &mut config.queue.failed {
+                failed.connection = Some(CENTRAL.to_owned());
+            }
+            config.queue.batches.connection = Some(CENTRAL.to_owned());
+        })
+        // Old input goes to the session, in the central database and in the clear.
+        .with_errors(|errors, _| {
+            errors.dont_flash(crate::domains::employees::IDENTITY_FIELDS);
+        })
+        .booted(|_| async {
+            let config = laravel::config();
+            config.section::<Tenancy>().check_for(&config.app.env)?;
+            config.section::<Webhook>().check_for(&config.app.env)?;
+            config.section::<ESignWebhook>().check()?;
+            laravel::Result::Ok(())
+        })
         .with_auth(|auth, _| {
             auth.session::<model::Users<User>>();
         })
         .with_migrations(laravel::db::migrations!("database/migrations"))
         .with_schema(laravel::db::schema!("database/schema"))
         .with_routing(|routing, _| {
-            routing.web(routes::web::routes).health("/up");
+            routing.web(routes::web::routes).api(routes::api::routes).health("/up");
         })
-        .with_middleware(|middleware, _| {
+        .with_middleware(|middleware, config| {
+            if let Some(proxies) = &config.section::<Proxies>().trusted {
+                middleware.trust_proxies(proxies.split(',').map(str::trim).filter(|proxy| !proxy.is_empty()));
+            }
+            middleware.prepend(start_on_central);
+            middleware.prepend(correlate);
             middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests));
             });
@@ -38,4 +104,100 @@ pub fn configure() -> ApplicationBuilder {
 
 pub fn create() -> Application {
     configure().create()
+}
+
+/// What the platform's account events do here. It is composition: the account is shared, the
+/// employees linked to it are their domain's.
+mod account {
+    use laravel::model::{create, update};
+    use sso_sas::{Account, Identity};
+
+    use crate::domains::employees::{link_account, ports};
+    use crate::shared::auth::User;
+    use crate::shared::tenancy::{self, Tenant, has_database, keep_memberships_in_step};
+
+    impl Account for User {
+        /// A deleted account stays anonymised: a late sync must not write the person's data back.
+        async fn sync(identity: &Identity) -> laravel::Result<Self> {
+            if let Some(user) = User::first_where(User::sub.eq(identity.sub.as_str())).await?
+                && user.deleted_at.is_some()
+            {
+                return Ok(user);
+            }
+
+            let name = identity.name.clone().unwrap_or_default();
+            let email = identity.email.clone().unwrap_or_default();
+            let email_verified = identity.email_verified;
+
+            let user = User::update_or_create(
+                User::sub.eq(identity.sub.as_str()),
+                create!(User {
+                    name,
+                    email,
+                    email_verified,
+                    ..
+                }),
+            )
+            .await?;
+
+            // Only the tenants the platform lets this person into, and only those already known here.
+            let platform_ids: Vec<&str> = identity.tenants.iter().map(|tenant| tenant.id.as_str()).collect();
+            let tenant_ids: Vec<u64> = Tenant::query()
+                .filter(Tenant::sso_tenant_id.is_in(platform_ids))
+                .get()
+                .await?
+                .into_iter()
+                .map(|tenant| tenant.id)
+                .collect();
+            keep_memberships_in_step(&user, &tenant_ids).await?;
+            link_account::link_by_email(&ports(), &user, &tenant_ids).await?;
+
+            Ok(user)
+        }
+
+        async fn suspended(sub: &str, suspended: bool) -> laravel::Result<()> {
+            update!(User::query().filter(User::sub.eq(sub)) { suspended }).await?;
+            Ok(())
+        }
+
+        /// The row stays so that audit events keep pointing at someone, but it no longer says who.
+        /// The employees HR linked to it are HR's data and stay, unlinked, each in its tenant's trail.
+        ///
+        /// Each tenant is its own database, so this is not one transaction. A tenant that can't be
+        /// reached does not keep the name: the others and the account are dealt with, and the failure
+        /// is returned so that the platform tries again, which is safe to repeat.
+        async fn deleted(sub: &str) -> laravel::Result<()> {
+            let Some(user) = User::first_where(User::sub.eq(sub)).await? else {
+                return Ok(());
+            };
+
+            let mut failed = None;
+            for tenant in Tenant::query().order_by(Tenant::id.asc()).get().await? {
+                let released = async {
+                    if has_database(&tenant).await? {
+                        tenancy::run(&tenant, async || {
+                            link_account::release(&ports(), &tenant, user.id).await
+                        })
+                        .await?;
+                    }
+
+                    laravel::Result::Ok(())
+                };
+                if let Err(error) = released.await {
+                    tracing::warn!(tenant_id = %tenant.sso_tenant_id, "deleted account not unlinked: {error}");
+                    failed = Some(error);
+                }
+            }
+
+            update!(User::query().filter(User::id.eq(user.id)) {
+                name: "Akun dihapus",
+                email: format!("deleted-{}@deleted.invalid", user.id),
+                email_verified: false,
+                deleted_at: Some(laravel::now().timestamp()),
+            })
+            .await?;
+
+            failed.map_or(Ok(()), Err)
+        }
+    }
 }

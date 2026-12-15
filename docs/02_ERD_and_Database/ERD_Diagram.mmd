@@ -1,0 +1,153 @@
+%% HRMS canonical logical ERD
+%%
+%% SSO-AUTH is the source of truth for PLATFORM_TENANTS, identity, membership,
+%% application access, provisioning and database lifecycle. PLATFORM_* entities
+%% are external references; they are not recreated as HRMS tenant registries.
+%%
+%% This is a logical diagram. Cross-database/domain relationships are opaque ID
+%% references and API/event boundaries, not PostgreSQL foreign keys.
+%%
+%% As SSO-AUTH stands: companies and branches exist there for its console only (no public id,
+%% no API), and there is no site. PLATFORM_COMPANIES/BRANCHES/SITES are a target.
+
+erDiagram
+    %% =========================================================
+    %% 0. PLATFORM, IDENTITY, TENANCY AND ACCESS BOUNDARY
+    %% =========================================================
+    PLATFORM_TENANTS ||--o{ TENANT_MIRRORS : "mirrored_by_sso_tenant_id"
+    PLATFORM_TENANTS ||--o{ TENANT_DATABASES : "provisioned_as"
+    PLATFORM_TENANTS ||--o{ TENANT_PROVISIONING_RUNS : "has_runs"
+    TENANT_DATABASES ||--|| TENANT_IDENTITY : "guards"
+
+    PLATFORM_TENANTS ||--o{ PLATFORM_COMPANIES : "contains"
+    PLATFORM_COMPANIES ||--o{ PLATFORM_BRANCHES : "contains"
+    PLATFORM_BRANCHES ||--o{ PLATFORM_SITES : "contains"
+
+    HRMS_USERS ||--o{ TENANT_USER_MIRRORS : "appears_in"
+    TENANT_MIRRORS ||--o{ TENANT_USER_MIRRORS : "memberships_mirrored"
+    HRMS_USERS ||--o{ AUDIT_EVENTS : "acts_as_sub"
+    PLATFORM_TENANTS ||--o{ APP_ACCESS_RECONCILIATIONS : "reconciled_by_hrms"
+
+    %% =========================================================
+    %% 1. CORE HR, ORGANIZATION AND LIFECYCLE
+    %% =========================================================
+    PLATFORM_COMPANIES ||--o{ DEPARTMENTS : "organizes"
+    DEPARTMENTS ||--o{ DEPARTMENTS : "parent_of"
+    PLATFORM_COMPANIES ||--o{ JOB_POSITIONS : "defines"
+    PLATFORM_COMPANIES ||--o{ EMPLOYEES : "employs_logically"
+    PLATFORM_BRANCHES ||--o{ EMPLOYEES : "assigns"
+    PLATFORM_SITES ||--o{ EMPLOYEES : "hosts"
+    DEPARTMENTS ||--o{ EMPLOYEES : "contains"
+    JOB_POSITIONS ||--o{ EMPLOYEES : "holds"
+    EMPLOYEES ||--o{ EMPLOYEES : "manages_solid_line"
+    EMPLOYEES ||--o{ EMPLOYEE_MANAGER_EDGES : "has_matrix_manager"
+
+    EMPLOYEES ||--o{ EMPLOYMENTS : "has_periods"
+    EMPLOYEES ||--o{ EMPLOYEE_CAREER_HISTORIES : "tracks_movement"
+    EMPLOYEES ||--o{ EMPLOYEE_IDENTIFIERS : "has_sensitive_ids"
+    EMPLOYEES ||--o{ EMPLOYEE_DOCUMENTS : "stores_files"
+    DOCUMENT_TEMPLATES ||--o{ EMPLOYEE_DOCUMENTS : "generates"
+    EMPLOYEE_DOCUMENTS ||--o{ DOCUMENT_SIGNATURE_EVENTS : "tracks_esign"
+    EMPLOYEES ||--o{ COMPANY_ASSETS : "assigned_to"
+    EMPLOYEES ||--o{ DATA_CHANGE_REQUESTS : "submits_update"
+    EMPLOYEES ||--o{ EMPLOYEE_APP_ACCESS_RECONCILIATIONS : "has_access_state"
+
+    %% =========================================================
+    %% 2. ATTENDANCE, SHIFT, ROSTER AND TIME OFF
+    %% =========================================================
+    PLATFORM_COMPANIES ||--o{ SHIFTS : "configures"
+    EMPLOYEES ||--o{ EMPLOYEE_SCHEDULES : "assigned_schedule"
+    SHIFTS ||--o{ EMPLOYEE_SCHEDULES : "defines_hours"
+    EMPLOYEES ||--o{ SHIFT_SWAP_REQUESTS : "requests_swap"
+    EMPLOYEE_SCHEDULES ||--o{ ATTENDANCE_LOGS : "evaluated_against"
+    EMPLOYEES ||--o{ RAW_PUNCHES : "produces"
+    RAW_PUNCHES ||--o{ ATTENDANCE_LOGS : "normalized_to"
+    EMPLOYEES ||--o{ ATTENDANCE_LOGS : "records_punches"
+    EMPLOYEES ||--o{ ATTENDANCE_REQUESTS : "requests_correction"
+    ATTENDANCE_LOGS ||--o{ ATTENDANCE_EVIDENCE : "has_gps_selfie_device"
+
+    PLATFORM_COMPANIES ||--o{ HOLIDAY_CALENDARS : "sets"
+    PLATFORM_COMPANIES ||--o{ TIME_OFF_POLICIES : "defines_leave"
+    EMPLOYEES ||--o{ TIME_OFF_BALANCES : "holds_quota"
+    TIME_OFF_POLICIES ||--o{ TIME_OFF_BALANCES : "governs"
+    EMPLOYEES ||--o{ TIME_OFF_REQUESTS : "applies_leave"
+    TIME_OFF_POLICIES ||--o{ TIME_OFF_REQUESTS : "categorizes"
+    EMPLOYEES ||--o{ OVERTIME_REQUESTS : "submits_overtime"
+    OVERTIME_REQUESTS ||--o{ OVERTIME_CALCULATIONS : "calculates_multiplier"
+
+    %% =========================================================
+    %% 3. ESS, FINANCE AND PAYROLL BRIDGE
+    %% =========================================================
+    PLATFORM_COMPANIES ||--o{ REIMBURSEMENT_POLICIES : "sets_limits"
+    EMPLOYEES ||--o{ REIMBURSEMENTS : "claims"
+    REIMBURSEMENT_POLICIES ||--o{ REIMBURSEMENTS : "validates"
+    EMPLOYEES ||--o{ CASH_ADVANCES : "requests_loan"
+    CASH_ADVANCES ||--o{ CASH_ADVANCE_INSTALLMENTS : "scheduled_as"
+    EMPLOYEES ||--o{ EWA_TRANSACTIONS : "withdraws_early"
+    EMPLOYEES ||--o{ PAYSLIPS : "receives"
+    EMPLOYEES ||--o{ TAX_DOCUMENTS : "receives_tax_doc"
+    EMPLOYEES ||--o{ PAYROLL_SYNC_VARIABLES : "aggregated_into"
+    PAYROLL_CUTOFF_PERIODS ||--o{ PAYROLL_SYNC_VARIABLES : "locks_data"
+    PAYROLL_CUTOFF_PERIODS ||--o{ PAYROLL_EXPORTS : "produces"
+    ANNOUNCEMENTS ||--o{ ANNOUNCEMENT_READS : "tracks_receipt"
+    EMPLOYEES ||--o{ ANNOUNCEMENT_READS : "reads"
+    ANNOUNCEMENTS ||--o{ ANNOUNCEMENT_POLLS : "contains"
+    EMPLOYEES ||--o{ ANNOUNCEMENT_POLL_RESPONSES : "responds"
+
+    %% =========================================================
+    %% 4. APPROVALS, NOTIFICATIONS AND GOVERNANCE
+    %% =========================================================
+    APPROVAL_WORKFLOWS ||--o{ APPROVAL_STEPS : "defines"
+    APPROVAL_WORKFLOWS ||--o{ APPROVAL_INSTANCES : "runs"
+    APPROVAL_INSTANCES ||--o{ APPROVAL_ACTIONS : "records"
+    EMPLOYEES ||--o{ APPROVAL_ACTIONS : "acts_as_approver"
+    EMPLOYEES ||--o{ APPROVAL_DELEGATIONS : "delegates_or_receives"
+    EMPLOYEES ||--o{ NOTIFICATIONS : "receives"
+    NOTIFICATIONS ||--o{ NOTIFICATION_DELIVERIES : "delivered_by"
+    EMPLOYEES ||--o{ EXPORT_GRANTS : "receives_export_authority"
+    EMPLOYEES ||--o{ DATA_ACCESS_EVENTS : "accesses_data"
+
+    %% =========================================================
+    %% 5. RECRUITMENT AND ONBOARDING
+    %% =========================================================
+    PLATFORM_COMPANIES ||--o{ JOB_REQUISITIONS : "opens"
+    DEPARTMENTS ||--o{ JOB_REQUISITIONS : "requests"
+    JOB_POSITIONS ||--o{ JOB_REQUISITIONS : "specifies"
+    JOB_REQUISITIONS ||--o{ CANDIDATES : "attracts"
+    CANDIDATES ||--o{ INTERVIEWS : "attends"
+    CANDIDATES ||--o{ CANDIDATE_OFFERS : "receives"
+    CANDIDATES ||--o| EMPLOYEES : "converts_to"
+    EMPLOYEES ||--o{ ONBOARDING_TASKS : "executes"
+
+    %% =========================================================
+    %% 6. PERFORMANCE AND LMS
+    %% =========================================================
+    PLATFORM_COMPANIES ||--o{ PERFORMANCE_CYCLES : "runs"
+    PERFORMANCE_CYCLES ||--o{ EMPLOYEE_GOALS : "contains_kpi_okr"
+    EMPLOYEES ||--o{ EMPLOYEE_GOALS : "owns_target"
+    PERFORMANCE_CYCLES ||--o{ APPRAISAL_360_REVIEWS : "executes_360"
+    EMPLOYEES ||--o{ APPRAISAL_360_REVIEWS : "evaluated_in"
+    PERFORMANCE_CYCLES ||--o{ TALENT_CALIBRATIONS : "maps_9box"
+    EMPLOYEES ||--o{ TALENT_CALIBRATIONS : "calibrated_in"
+    EMPLOYEES ||--o{ ONE_ON_ONE_MEETINGS : "holds_1on1"
+    PLATFORM_COMPANIES ||--o{ LMS_COURSES : "publishes"
+    LMS_COURSES ||--o{ LMS_MODULES : "structured_into"
+    LMS_MODULES ||--o{ LMS_ASSESSMENTS : "assesses"
+    LMS_COURSES ||--o{ LMS_ENROLLMENTS : "tracks_learners"
+    EMPLOYEES ||--o{ LMS_ENROLLMENTS : "enrolled_in"
+    LMS_ENROLLMENTS ||--o{ LMS_CERTIFICATES : "earns"
+
+    %% =========================================================
+    %% 7. REPORTING, INTEGRATION, AUDIT AND OPERATIONS
+    %% =========================================================
+    REPORT_DEFINITIONS ||--o{ REPORT_RUNS : "runs"
+    EMPLOYEES ||--o{ REPORT_RUNS : "requests"
+    INTEGRATION_CONNECTIONS ||--o{ WEBHOOK_SUBSCRIPTIONS : "owns"
+    WEBHOOK_SUBSCRIPTIONS ||--o{ WEBHOOK_DELIVERIES : "delivers"
+    OUTBOX_EVENTS ||--o{ WEBHOOK_DELIVERIES : "publishes"
+    OUTBOX_EVENTS ||--o{ INBOX_EVENTS : "consumed_as"
+    AUDIT_EVENTS ||--o{ DATA_ACCESS_EVENTS : "specializes"
+    TENANT_MIRRORS ||--o{ AUDIT_EVENTS : "scopes"
+    TENANT_MIRRORS ||--o{ REPORT_DEFINITIONS : "scopes"
+    TENANT_MIRRORS ||--o{ SUPPORT_INCIDENTS : "has_support"
+    SUPPORT_INCIDENTS ||--o{ SUPPORT_INCIDENT_EVENTS : "tracks"

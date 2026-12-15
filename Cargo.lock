@@ -1191,15 +1191,21 @@ dependencies = [
 name = "hrms"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "calamine",
  "csv",
+ "futures-util",
+ "hmac",
  "laravel-rust",
+ "laravel-rust-database",
  "mimalloc",
  "rust_xlsxwriter",
  "serde",
  "serde_json",
+ "sha2",
  "spatie-laravel-permission",
  "sso-sas",
+ "thiserror",
  "tokio",
  "tracing",
  "url",

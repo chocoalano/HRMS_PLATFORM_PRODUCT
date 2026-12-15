@@ -1,0 +1,12 @@
+{% extends "laravel::mail.message" %}
+{% import "laravel::mail.components" as mail %}
+
+{% block content %}
+<h1>Halo {{ name }},</h1>
+<p>Berikut yang perlu diperhatikan di {{ tenant }}:</p>
+<ul>
+    {% for line in lines %}
+    <li>{{ line.sentence }}</li>
+    {% endfor %}
+</ul>
+{% endblock %}

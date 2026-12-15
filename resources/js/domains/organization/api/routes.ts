@@ -1,0 +1,22 @@
+/** Where the organization pages and their requests go. Keep in step with `src/routes/web.rs`. */
+export const organizationRoutes = {
+    structure: '/organization',
+    departments: '/organization/departments',
+    department: (id: number) => `/organization/departments/${id}`,
+    positions: '/organization/positions',
+    position: (id: number) => `/organization/positions/${id}`,
+    chart: '/organization/chart',
+    reports: '/organization/reports',
+    reportingLines: '/organization/reporting-lines',
+    reportingLine: (id: number) => `/organization/reporting-lines/${id}`,
+    lineDecision: (id: number) => `/organization/reporting-line-decisions/${id}`,
+    delegations: '/organization/delegations',
+    delegation: (id: number) => `/organization/delegations/${id}`,
+    team: '/team',
+    announcements: '/announcements',
+    announcement: (id: number) => `/announcements/${id}`,
+    publication: (id: number) => `/announcements/${id}/publish`,
+    announcementRead: (id: number) => `/announcements/${id}/read`,
+    announcementVote: (id: number) => `/announcements/${id}/vote`,
+    announcementAttachment: (id: number) => `/announcements/${id}/attachment`,
+};
