@@ -304,3 +304,27 @@ async fn someone_who_lost_the_tenant_is_not_on_offer_and_cannot_be_linked_by_han
     })
     .await;
 }
+
+#[laravel::test(app = create)]
+async fn a_sync_remembers_whom_the_person_administers(app: Application) {
+    common::in_tenant("maju-jaya", async || {
+        let platform = platform();
+        let _fake = platform.serve();
+        let dewi = sign_in(&app, &platform, "sub-dewi").await;
+        choose(&app, &dewi, "maju-jaya").await;
+        choose(&app, &dewi, "sentosa").await;
+        assert!(!membership("sub-dewi", "maju-jaya").await.is_admin);
+
+        let mut promoted = identity("sub-dewi", &["sentosa"]);
+        promoted.tenants.push(sso_tenant("maju-jaya", "admin"));
+        User::sync(&promoted).await.unwrap();
+        assert!(membership("sub-dewi", "maju-jaya").await.is_admin);
+        assert!(!membership("sub-dewi", "sentosa").await.is_admin);
+
+        User::sync(&identity("sub-dewi", &["maju-jaya", "sentosa"]))
+            .await
+            .unwrap();
+        assert!(!membership("sub-dewi", "maju-jaya").await.is_admin);
+    })
+    .await;
+}

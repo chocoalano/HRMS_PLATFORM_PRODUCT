@@ -1,7 +1,26 @@
-/** Where the payroll page and its requests go. Keep in step with `src/routes/web.rs`. */
+/** Where the payroll pages and their requests go. Keep in step with `src/routes/web.rs`. */
 export const payrollRoutes = {
     page: '/payroll',
     export: (month: string) => `/payroll/export?month=${encodeURIComponent(month)}`,
     salaries: '/payroll/salaries',
     settings: '/payroll/settings',
+    cutoffs: '/payroll/cutoffs',
+    cutoff: (period: string) => `/payroll/cutoffs/${period}`,
+    lock: (period: string) => `/payroll/cutoffs/${period}/lock`,
+    handover: (period: string) => `/payroll/cutoffs/${period}/export`,
+    file: (period: string, format: 'csv' | 'json') => `/payroll/cutoffs/${period}/export?format=${format}`,
+    acknowledgement: (period: string) => `/payroll/cutoffs/${period}/acknowledgement`,
+    reopening: (period: string) => `/payroll/cutoffs/${period}/reopening`,
+    exception: (id: number) => `/payroll/exceptions/${id}`,
+    reports: '/payroll/reports',
+    reportFile: '/payroll/reports/export',
+    reconciliation: '/payroll/reconciliation',
+    reconciliationFile: '/payroll/reconciliation/export',
+    unsentDeliveries: '/payroll/reconciliation/deliveries',
+    withholdingPage: '/payroll/withholding',
+    withholding: (year: number) => `/payroll/withholding?year=${year}`,
+    withholdingFile: (year: number) => `/payroll/withholding/file?year=${year}`,
+    withholdingBpa1: (year: number) => `/payroll/withholding/bpa1?year=${year}`,
+    payslips: '/payslips',
+    payslip: (period: string) => `/payslips/${period}`,
 };

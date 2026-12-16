@@ -8,10 +8,12 @@ mod runtime;
 mod scope;
 mod tenant;
 pub mod workspace;
+pub mod zone;
 
 pub use runtime::*;
 pub use scope::TenantScope;
 pub use tenant::{Tenant, TenantUser, has_database, keep_memberships_in_step};
+pub use zone::{date_of, stamp, today};
 
 #[cfg(test)]
 mod tests {
@@ -19,4 +21,5 @@ mod tests {
     mod isolation_tests;
     mod membership_tests;
     mod workspace_tests;
+    mod zone_tests;
 }

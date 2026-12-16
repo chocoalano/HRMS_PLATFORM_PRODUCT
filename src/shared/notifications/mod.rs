@@ -15,7 +15,8 @@ use laravel::db::Condition;
 use laravel::model::{create, update};
 use laravel::pagination::Paginator;
 
-use crate::shared::auth::access;
+use crate::shared::auth::User;
+use crate::shared::auth::access::{self, permission};
 use crate::shared::tenancy::Tenant;
 
 pub struct Notice<'a> {
@@ -71,14 +72,80 @@ pub async fn deliver_to_holders(
     Ok(())
 }
 
+/// Who has a stake in a thing, and so is not asked to decide it.
+pub struct Aside<'a> {
+    pub sub: &'a str,
+    pub account: Option<u64>,
+}
+
+impl Aside<'_> {
+    pub fn holds(&self, user: &User) -> bool {
+        user.sub == self.sub || Some(user.id) == self.account
+    }
+}
+
+/// What is said instead, to whoever manages access, when nobody may act on a thing.
+const STUCK: &str = "Belum ada yang bisa memutuskan, beri izin kepada orang lain. ";
+
+/// Leaves the notice for those who hold the permission over the employee, but for those `aside`
+/// picks out. With nobody left, whoever manages access is told that it is stuck, but never an
+/// account in `unseen_by`.
+pub async fn deliver_to_deciders(
+    tenant: &Tenant,
+    permission: &str,
+    employee_id: u64,
+    aside: impl Fn(&User) -> bool + Send + Sync,
+    unseen_by: &[u64],
+    notice: &Notice<'_>,
+) -> laravel::Result<()> {
+    let mut told = false;
+    for holder in access::holders_over(tenant, permission, employee_id).await? {
+        if !aside(&holder) {
+            deliver(tenant, &holder.sub, notice).await?;
+            told = true;
+        }
+    }
+    if told {
+        return Ok(());
+    }
+
+    deliver_stuck(tenant, unseen_by, notice).await
+}
+
+/// Tells whoever manages access, on the page where permissions are given, that nobody may act on
+/// this. Accounts in `unseen_by` are not to learn of the thing at all.
+pub async fn deliver_stuck(tenant: &Tenant, unseen_by: &[u64], notice: &Notice<'_>) -> laravel::Result<()> {
+    let title = format!("{STUCK}{}", notice.title);
+    let key = stuck_key(notice.key);
+    let stuck = Notice {
+        key: &key,
+        title: &title,
+        link: Some("/people"),
+    };
+
+    deliver_to_holders(tenant, permission::PERMISSIONS_MANAGE, unseen_by, &stuck).await
+}
+
 /// Marks what was told under this key, and what was said again about it, as read for everyone: there
 /// is nothing left to do about it.
 pub async fn settle(tenant: &Tenant, key: &str) -> laravel::Result<()> {
     for key in [key.to_owned(), format!("{key}:reminder"), format!("{key}:overdue")] {
-        settle_one(tenant, &key).await?;
+        settle_said(tenant, &key).await?;
     }
 
     Ok(())
+}
+
+/// Where it is said that nobody could decide a thing: apart from the asking itself, so that whoever
+/// that reached is still asked once it is theirs to decide.
+fn stuck_key(key: &str) -> String {
+    format!("{key}:stuck")
+}
+
+/// Settles what was said under `key`, the asking and that it was stuck.
+async fn settle_said(tenant: &Tenant, key: &str) -> laravel::Result<()> {
+    settle_one(tenant, key).await?;
+    settle_one(tenant, &stuck_key(key)).await
 }
 
 async fn settle_one(tenant: &Tenant, key: &str) -> laravel::Result<()> {
@@ -163,6 +230,9 @@ pub fn opens(key: &str, link: Option<&str>) -> Option<&'static str> {
         "/attendance/swaps" if key.ends_with(":agreed") => Some("approvals"),
         "/attendance/swaps" => Some("attendance"),
         "/announcements" => Some("announcements"),
+        // A withdrawal of wages already earned: the person's own screen of the phone application. The
+        // queue of finance (`/earned-wage/exceptions`) is for the web.
+        link if link.starts_with("/earned-wage/withdrawals/") => Some("earned_wage"),
         _ => None,
     }
 }

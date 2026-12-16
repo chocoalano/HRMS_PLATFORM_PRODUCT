@@ -19,6 +19,7 @@ use crate::domains::employees::domain::{
 use crate::shared::auth::User;
 use crate::shared::auth::access::permission;
 use crate::shared::files::spreadsheet::SheetRow;
+use crate::shared::tenancy;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
 /// The column every compared list has.
@@ -179,7 +180,7 @@ pub async fn upload(
     let scope = TenantScope::of(tenant);
     let employees = ports.employees().matching(scope, &EmployeeCriteria::default()).await?;
     let differences = compare(&rows, &employees);
-    let today: Date = laravel::now().date();
+    let today: Date = tenancy::today();
     let due = today
         .checked_add(DAYS_TO_SETTLE.days())
         .expect("a week from today is a date");

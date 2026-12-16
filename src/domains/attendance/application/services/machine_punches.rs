@@ -1,19 +1,21 @@
 //! What attendance machines record: an exported log uploaded by hand, or what an adapter sends.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use laravel::db;
 use laravel::str;
 use laravel::time::{Timestamp, ToSpan};
 
 use super::record_punch::announce;
-use crate::domains::attendance::application::ports::{Journal, Ports};
+use super::review_requests;
+use crate::domains::attendance::application::commands::MachineSettings;
+use crate::domains::attendance::application::ports::{Directory as _, Journal, Outreach, Ports};
 use crate::domains::attendance::domain::repositories::{
     CorrectionRepository, MachineRepository, PunchRepository, RosterRepository, SiteRepository,
 };
 use crate::domains::attendance::domain::{
-    AuditAction, AuditEntry, Direction, LOG_DAYS, Machine, MachineRefusal, Punch, Punched, Reading, ReadingFault,
-    Review, Site, Source, Target, corrected, still_open, target_for_in,
+    AuditAction, AuditEntry, Connection, Direction, LOG_DAYS, Machine, MachineRefusal, Placed, Punch, Push, Reading,
+    ReadingFault, Review, Site, Source, Tap, Verdict, holder, is_serial, machine_reviews, networks, place,
 };
 use crate::domains::organization::{People as _, Person, Ports as _};
 use crate::shared::auth::User;
@@ -24,16 +26,12 @@ pub struct Taken {
     pub accepted: u32,
     /// Already brought in before.
     pub duplicate: u32,
+    /// Taps made again within moments of another.
+    pub ignored: u32,
     pub rejected: Vec<(usize, ReadingFault)>,
 }
 
-enum Outcome {
-    Accepted,
-    Duplicate,
-    Rejected(ReadingFault),
-}
-
-async fn record(
+pub(super) async fn record(
     ports: &impl Ports,
     tenant: &Tenant,
     actor: Option<&User>,
@@ -46,10 +44,49 @@ async fn record(
     ports.journal().audit(tenant, actor, entry).await
 }
 
-async fn open_site(ports: &impl Ports, scope: TenantScope, id: u64) -> laravel::Result<Option<Site>> {
+pub(super) async fn open_site(ports: &impl Ports, scope: TenantScope, id: u64) -> laravel::Result<Option<Site>> {
     let sites = ports.sites().sites(scope).await?;
 
     Ok(sites.into_iter().find(|site| site.id == id && !site.archived))
+}
+
+/// How the machine is to send on its own, when a serial was given.
+fn push_of(settings: &MachineSettings) -> Result<Option<Push>, MachineRefusal> {
+    let serial = settings.serial.trim();
+    if serial.is_empty() {
+        return Ok(None);
+    }
+    if !is_serial(serial) {
+        return Err(MachineRefusal::BadSerial);
+    }
+    if networks(&settings.networks).is_none() {
+        return Err(MachineRefusal::BadNetworks);
+    }
+
+    Ok(Some(Push {
+        serial: serial.to_owned(),
+        networks: settings.networks.trim().to_owned(),
+        reads_status: settings.reads_status,
+        stamp: None,
+        unknown_pins: Vec::new(),
+        clock_set_at: None,
+        resend: false,
+    }))
+}
+
+/// Whether another machine, of this company or any other, holds the serial.
+async fn held(ports: &impl Ports, tenant: &Tenant, serial: &str, except: u64) -> laravel::Result<bool> {
+    let Some((owner, machine_id)) = ports.directory().owner(serial).await? else {
+        return Ok(false);
+    };
+    if owner.id != tenant.id {
+        return Ok(true);
+    }
+    let holder = ports.machines().find(TenantScope::of(tenant), machine_id).await?;
+
+    Ok(holder.is_some_and(|machine| {
+        machine.id != except && !machine.archived && machine.push.is_some_and(|push| push.serial == serial)
+    }))
 }
 
 /// A new machine with the secret its adapter signs with, which is shown only now.
@@ -59,11 +96,22 @@ pub async fn register(
     actor: &User,
     name: &str,
     site_id: u64,
+    settings: &MachineSettings,
 ) -> laravel::Result<Result<Machine, MachineRefusal>> {
     let scope = TenantScope::of(tenant);
+    let push = match push_of(settings) {
+        Ok(push) => push,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
     db::transaction(async |_| {
+        ports.sites().lock(scope).await?;
         if open_site(ports, scope, site_id).await?.is_none() {
             return Ok(Err(MachineRefusal::UnknownSite));
+        }
+        if let Some(push) = &push
+            && held(ports, tenant, &push.serial, 0).await?
+        {
+            return Ok(Err(MachineRefusal::SerialTaken));
         }
         let machine = Machine {
             id: 0,
@@ -72,13 +120,97 @@ pub async fn register(
             secret: str::random(48),
             last_seen_at: None,
             archived: false,
+            push: push.clone(),
         };
         let machine = ports.machines().add(scope, machine).await?;
         let subject = format!("machine:{}", machine.id);
-        let meta = serde_json::json!({ "site_id": site_id });
+        let meta = serde_json::json!({ "site_id": site_id, "serial": machine.push.as_ref().map(|push| &push.serial) });
         record(ports, tenant, Some(actor), AuditAction::MachineAdded, subject, meta).await?;
+        if let Some(push) = &push {
+            // Another company entered it in the same moment: nothing of this one is kept.
+            let claimed = ports.directory().claim(tenant, machine.id, &push.serial).await?;
+            laravel::abort_unless(claimed, 409)?;
+        }
 
         Ok(Ok(machine))
+    })
+    .await
+}
+
+/// Changes how a machine sends on its own. False when there is no such machine.
+pub async fn configure(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    actor: &User,
+    id: u64,
+    settings: &MachineSettings,
+) -> laravel::Result<Result<bool, MachineRefusal>> {
+    let scope = TenantScope::of(tenant);
+    let push = match push_of(settings) {
+        Ok(push) => push,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    db::transaction(async |_| {
+        ports.sites().lock(scope).await?;
+        let found = ports.machines().find(scope, id).await?;
+        let Some(machine) = found.filter(|machine| !machine.archived) else {
+            return Ok(Ok(false));
+        };
+        if let Some(push) = &push
+            && held(ports, tenant, &push.serial, id).await?
+        {
+            return Ok(Err(MachineRefusal::SerialTaken));
+        }
+        ports.machines().set_push(scope, id, push.as_ref()).await?;
+        let serial = push.as_ref().map(|push| push.serial.as_str());
+        let changed = machine.push.as_ref().map(|push| push.serial.as_str()) != serial;
+        if changed {
+            // Another device counts its log its own way.
+            ports.machines().resend(scope, id, false).await?;
+        }
+        let subject = format!("machine:{id}");
+        let meta = serde_json::json!({
+            "serial": serial,
+            "networks": push.as_ref().map(|push| &push.networks),
+            "reads_status": push.as_ref().is_some_and(|push| push.reads_status),
+        });
+        record(ports, tenant, Some(actor), AuditAction::MachineChanged, subject, meta).await?;
+        if changed {
+            ports.directory().release(tenant, id).await?;
+        }
+        // Claimed again even when unchanged, so that saving puts right a serial the central list lost.
+        if let Some(serial) = serial {
+            let claimed = ports.directory().claim(tenant, id, serial).await?;
+            laravel::abort_unless(claimed, 409)?;
+        }
+
+        Ok(Ok(true))
+    })
+    .await
+}
+
+/// Asks a machine that sends on its own for its log from the start.
+pub async fn resend(ports: &impl Ports, tenant: &Tenant, actor: &User, id: u64) -> laravel::Result<bool> {
+    let scope = TenantScope::of(tenant);
+    db::transaction(async |_| {
+        let found = ports.machines().find(scope, id).await?;
+        if !found.is_some_and(|machine| !machine.archived && machine.push.is_some()) {
+            return Ok(false);
+        }
+        ports.machines().resend(scope, id, true).await?;
+        let subject = format!("machine:{id}");
+        let meta = serde_json::json!({});
+        record(
+            ports,
+            tenant,
+            Some(actor),
+            AuditAction::MachineResendAsked,
+            subject,
+            meta,
+        )
+        .await?;
+
+        Ok(true)
     })
     .await
 }
@@ -94,6 +226,7 @@ pub async fn retire(ports: &impl Ports, tenant: &Tenant, actor: &User, id: u64) 
         let subject = format!("machine:{id}");
         let meta = serde_json::json!({});
         record(ports, tenant, Some(actor), AuditAction::MachineArchived, subject, meta).await?;
+        ports.directory().release(tenant, id).await?;
 
         Ok(true)
     })
@@ -135,8 +268,8 @@ pub async fn set_pin(
     .await
 }
 
-/// Takes what a machine at the site recorded, oldest first, each line on its own: one that cannot
-/// be taken does not hold back the rest.
+/// Takes what a machine at the site recorded. Each person's taps are read in the order they were
+/// made, and each line is judged on its own: one that cannot be taken does not hold back the rest.
 pub async fn take(
     ports: &impl Ports,
     tenant: &Tenant,
@@ -149,41 +282,56 @@ pub async fn take(
         return Ok(Err(MachineRefusal::UnknownSite));
     };
     let people = ports.organization().people().all(scope).await?;
-    let pins: HashMap<String, u64> = ports
-        .machines()
-        .pins(scope)
-        .await?
-        .into_iter()
-        .map(|one| (one.pin, one.employee_id))
-        .collect();
+    let pins = ports.machines().pins(scope).await?;
+    let now = laravel::now().timestamp();
+    let oldest = now.checked_sub((24 * LOG_DAYS).hours())?;
+
     let mut taken = Taken::default();
-    let mut readings = Vec::new();
+    let mut taps: BTreeMap<u64, Vec<Tap>> = BTreeMap::new();
     for line in lines {
-        match line {
-            Ok(reading) => readings.push(reading),
-            Err(rejected) => taken.rejected.push(rejected),
+        let reading = match line {
+            Ok(reading) => reading,
+            Err(rejected) => {
+                taken.rejected.push(rejected);
+                continue;
+            }
+        };
+        let person = holder(&pins, &reading.pin).and_then(|one| {
+            people
+                .iter()
+                .find(|person| person.id == one.employee_id && !person.has_left)
+        });
+        let fault = match person {
+            None => Some(ReadingFault::UnknownPin),
+            Some(_) if reading.at > ahead(now) => Some(ReadingFault::Future),
+            Some(_) if reading.at < oldest => Some(ReadingFault::TooOld),
+            Some(person) => {
+                taps.entry(person.id).or_default().push(Tap {
+                    line: reading.line,
+                    at: reading.at,
+                    direction: reading.direction,
+                });
+                None
+            }
+        };
+        if let Some(fault) = fault {
+            taken.rejected.push((reading.line, fault));
         }
     }
-    readings.sort_by_key(|reading| reading.at);
 
-    let now = laravel::now().timestamp();
-    for reading in readings {
-        let person = pins
-            .get(&reading.pin)
-            .and_then(|id| people.iter().find(|person| person.id == *id && !person.has_left));
-        let outcome = match person {
-            None => Outcome::Rejected(ReadingFault::UnknownPin),
-            Some(_) if reading.at > ahead(now) => Outcome::Rejected(ReadingFault::Future),
-            Some(_) if reading.at < now.checked_sub((24 * LOG_DAYS).hours())? => {
-                Outcome::Rejected(ReadingFault::TooOld)
-            }
-            Some(person) => one(ports, tenant, actor, &site, person, &reading, now).await?,
+    for (employee_id, theirs) in taps {
+        let Some(person) = people.iter().find(|person| person.id == employee_id) else {
+            continue;
         };
-        match outcome {
-            Outcome::Accepted => taken.accepted += 1,
-            Outcome::Duplicate => taken.duplicate += 1,
-            Outcome::Rejected(fault) => taken.rejected.push((reading.line, fault)),
-        }
+        let pin = pins
+            .iter()
+            .find(|one| one.employee_id == employee_id)
+            .map_or_else(String::new, |one| one.pin.clone());
+        let one = of_person(ports, tenant, actor, &site, person, &pin, theirs, now).await?;
+        taken.accepted += one.accepted;
+        taken.duplicate += one.duplicate;
+        taken.ignored += one.ignored;
+        taken.rejected.extend(one.rejected);
     }
     taken.rejected.sort_by_key(|(line, _)| *line);
 
@@ -195,93 +343,94 @@ fn ahead(now: Timestamp) -> Timestamp {
     now.checked_add(5.minutes()).unwrap_or(now)
 }
 
-async fn one(
+/// One person's taps, written down together so that each is judged against the others.
+#[allow(clippy::too_many_arguments)]
+async fn of_person(
     ports: &impl Ports,
     tenant: &Tenant,
     actor: Option<&User>,
     site: &Site,
     person: &Person,
-    reading: &Reading,
+    pin: &str,
+    taps: Vec<Tap>,
     now: Timestamp,
-) -> laravel::Result<Outcome> {
+) -> laravel::Result<Taken> {
     let scope = TenantScope::of(tenant);
     let zone = site.details.zone;
-    let (at, direction) = (reading.at, reading.direction);
-    // The same line brought in again is the same punch.
-    let key = format!(
-        "m:{}:{}:{}",
-        reading.pin,
-        at.as_second(),
-        if direction == Direction::In { "i" } else { "o" }
-    );
+    let (Some(first), Some(last)) = (taps.iter().map(|tap| tap.at).min(), taps.iter().map(|tap| tap.at).max()) else {
+        return Ok(Taken::default());
+    };
 
     db::transaction(async |_| {
         ports.punches().lock(scope, person.id).await?;
-        if ports.punches().by_key(scope, person.id, &key).await?.is_some() {
-            return Ok(Outcome::Duplicate);
-        }
-        let day = zone.date(at);
-        let (from, to) = (day.checked_sub(2.days())?, day.checked_add(1.day())?);
+        let from = zone.date(first).checked_sub(2.days())?;
+        let to = zone.date(last).checked_add(1.day())?;
         let entries = ports.rosters().entries_of(scope, person.id, from, to).await?;
-        let punched: Vec<Punched> = ports
-            .punches()
-            .of(scope, person.id, from, to)
-            .await?
-            .iter()
-            .map(Punched::from)
-            .collect();
-        let punched = corrected(punched, &ports.corrections().of(scope, person.id, from, to).await?);
-        let until: Vec<Punched> = punched.iter().filter(|one| one.at <= at).copied().collect();
-        let open = still_open(&until, &entries, at, zone)?;
-        // Leaving with no arrival is kept for someone to look at rather than lost.
-        let (entry_id, work_date, lone) = match (direction, open) {
-            (Direction::In, Some(_)) => return Ok(Outcome::Rejected(ReadingFault::AlreadyIn)),
-            (Direction::Out, Some(opened)) => (opened.entry_id, opened.work_date, false),
-            (Direction::Out, None) => {
-                let entry = entries
-                    .iter()
-                    .find(|entry| entry.work_date == day && entry.hours.is_some());
+        let recorded = ports.punches().of(scope, person.id, from, to).await?;
+        let corrections = ports.corrections().of(scope, person.id, from, to).await?;
 
-                (entry.map(|entry| entry.id), day, true)
+        let mut taken = Taken::default();
+        let mut placed: Vec<(Timestamp, Placed)> = Vec::new();
+        for (tap, verdict) in place(taps.clone(), &entries, &recorded, &corrections, zone)? {
+            match verdict {
+                Verdict::Duplicate => taken.duplicate += 1,
+                Verdict::Ignored => taken.ignored += 1,
+                Verdict::AlreadyIn => taken.rejected.push((tap.line, ReadingFault::AlreadyIn)),
+                Verdict::Take(one) => placed.push((tap.at, one)),
             }
-            (Direction::In, None) => match target_for_in(&entries, &punched, at, zone)? {
-                Target::Shift { entry_id, work_date } => (Some(entry_id), work_date, false),
-                Target::Unscheduled { work_date } => (None, work_date, false),
-                Target::TooEarly { .. } => (None, day, false),
-            },
-        };
-        let unscheduled = entry_id.is_none();
-        let punch = Punch {
-            id: 0,
-            employee_id: person.id,
-            direction,
-            source: Source::Machine,
-            received_at: at,
-            arrived_at: now,
-            device_at: Some(at),
-            work_date,
-            roster_entry_id: entry_id,
-            site_id: site.id,
-            point: site.details.point,
-            accuracy_m: None,
-            distance_m: 0,
-            outside: false,
-            unscheduled,
-            low_accuracy: false,
-            mocked: false,
-            reason: None,
-            review: if unscheduled || lone {
-                Review::Pending
-            } else {
-                Review::None
-            },
-            selfie_path: None,
-            client_key: key.clone(),
-        };
-        let punch = ports.punches().add(scope, punch).await?;
-        announce(ports, tenant, actor, person, &punch).await?;
+        }
+        let (reviews, released) = machine_reviews(&recorded, &placed);
 
-        Ok(Outcome::Accepted)
+        for (&(at, one), review) in placed.iter().zip(reviews) {
+            let punch = punch(person, site, pin, at, one, review, now);
+            let punch = ports.punches().add(scope, punch).await?;
+            announce(ports, tenant, actor, person, &punch).await?;
+            taken.accepted += 1;
+        }
+        for id in released {
+            if ports.punches().release(scope, id).await? {
+                let (key, _) = review_requests::flagged(id, &person.name, zone.date(now));
+                ports.outreach().settled(tenant, &key).await?;
+                let subject = format!("employee:{}", person.id);
+                let meta = serde_json::json!({ "punch_id": id });
+                record(ports, tenant, actor, AuditAction::PunchReleased, subject, meta).await?;
+            }
+        }
+
+        Ok(taken)
     })
     .await
+}
+
+fn punch(person: &Person, site: &Site, pin: &str, at: Timestamp, one: Placed, review: Review, now: Timestamp) -> Punch {
+    let way = if one.direction == Direction::In { "i" } else { "o" };
+
+    Punch {
+        id: 0,
+        employee_id: person.id,
+        direction: one.direction,
+        source: Source::Machine,
+        received_at: at,
+        arrived_at: now,
+        device_at: Some(at),
+        work_date: one.work_date,
+        roster_entry_id: one.entry_id,
+        site_id: site.id,
+        point: site.details.point,
+        accuracy_m: None,
+        distance_m: 0,
+        outside: false,
+        unscheduled: one.entry_id.is_none(),
+        low_accuracy: false,
+        mocked: false,
+        connection: Connection::default(),
+        on_network: None,
+        kiosk_id: None,
+        face: None,
+        reason: None,
+        review,
+        selfie_path: None,
+        // The same line brought in again is the same punch.
+        client_key: format!("m:{pin}:{}:{way}", at.as_second()),
+    }
 }

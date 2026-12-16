@@ -12,13 +12,13 @@ use crate::domains::attendance::domain::{Direction, Review, Source};
 use crate::domains::attendance::infrastructure::records::AttendanceCorrection;
 use crate::testing::fixtures::{self as fixtures, create, platform, sso_tenant};
 
-const TOKEN: &str = "an-access-token";
-const CLOCK_IN: &str = "/api/v1/hrms/attendance/clock-in";
+pub const TOKEN: &str = "an-access-token";
+pub const CLOCK_IN: &str = "/api/v1/hrms/attendance/clock-in";
 const CLOCK_OUT: &str = "/api/v1/hrms/attendance/clock-out";
 const CORRECTIONS: &str = "/api/v1/hrms/attendance/corrections";
 
 /// The platform, answering userinfo for `TOKEN` as the account given.
-fn token_of(sub: &str) -> HttpFake {
+pub fn token_of(sub: &str) -> HttpFake {
     let claims = json!({
         "sub": sub,
         "aud": FakePlatform::CLIENT_ID,

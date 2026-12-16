@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { BanknoteIcon, CalendarMinusIcon, ClockIcon, DownloadIcon, UsersIcon } from '@lucide/vue';
+import { Link } from '@inertiajs/vue3';
+import { BanknoteIcon, CalendarMinusIcon, ClockIcon, DownloadIcon, LockIcon, UsersIcon } from '@lucide/vue';
 import { computed } from 'vue';
 
 import Notice from '@/shared/components/feedback/Notice.vue';
@@ -16,7 +17,13 @@ import { chooseMonth } from '../composables/usePayroll';
 import { monthChoices, rupiah } from '../schemas/labels';
 import type { PayRow } from '../types';
 
-const props = defineProps<{ month: string; from: string; to: string; warnings: string[]; rows: PayRow[] }>();
+const props = defineProps<{
+    month: string;
+    from: string;
+    to: string;
+    warnings: string[];
+    rows: PayRow[];
+}>();
 
 const months = computed(() => monthChoices(props.month));
 const sum = (pick: (row: PayRow) => number) => props.rows.reduce((total, row) => total + pick(row), 0);
@@ -38,6 +45,12 @@ const deduction = computed(() => sum((row) => row.unpaid_deduction));
                 />
                 <p class="text-sm text-muted-foreground">Periode {{ formatDate(from) }} – {{ formatDate(to) }}</p>
             </div>
+            <Button as-child variant="outline">
+                <Link :href="payrollRoutes.cutoff(month)">
+                    <LockIcon aria-hidden="true" />
+                    Periode &amp; penguncian
+                </Link>
+            </Button>
             <Button v-if="rows.length" as-child variant="outline">
                 <a :href="payrollRoutes.export(month)" download>
                     <DownloadIcon aria-hidden="true" />
@@ -114,7 +127,12 @@ const deduction = computed(() => sum((row) => row.unpaid_deduction));
                             <TableCell class="text-right tabular-nums">
                                 {{ row.overtime_pay ? rupiah(row.overtime_pay) : '–' }}
                                 <span v-if="row.overtime_hours" class="block text-xs text-muted-foreground">
-                                    {{ formatNumber(row.overtime_hours, { maximumFractionDigits: 2 }) }} jam setara
+                                    {{
+                                        formatNumber(row.overtime_hours, {
+                                            maximumFractionDigits: 2,
+                                        })
+                                    }}
+                                    jam setara
                                 </span>
                             </TableCell>
                             <TableCell class="text-right font-medium tabular-nums">{{ rupiah(row.total) }}</TableCell>

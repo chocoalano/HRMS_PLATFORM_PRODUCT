@@ -25,6 +25,20 @@
 - Beranda web punya aksi cepat untuk mengajukan cuti, lembur, koreksi absen, dan perubahan data.
 - Di luar lingkup: API pengaturan HR (aplikasi mobile hanya untuk layanan mandiri).
 
+## Siapa yang diberi tahu
+
+Berlaku untuk lonceng dan email dari semua modul.
+
+- Akun yang disuspend, dihapus, atau sudah dikeluarkan dari perusahaan tidak dikirimi email dan dilewati sebagai penyetuju; gilirannya pindah ke HR.
+- HR yang dibatasi cabang ikut diberi tahu untuk karyawan di cabangnya saja, termasuk pengingat kontrak dan dokumen. Izin seluruh perusahaan (`permissions.manage`, `payroll.manage`, impor, ekspor, undang) tidak berlaku bagi mereka.
+- Bila tidak ada yang bisa memutuskan, pemegang `permissions.manage` (termasuk admin aplikasi dari platform) diberi tahu dan diarahkan ke `/people`.
+- Pemeriksaan batas waktu (`*:chase`) juga menyusulkan pemberitahuan ke penyetuju yang baru berhak (atasan baru, delegasi, izin baru), termasuk permintaan export data identitas lewat `employees:chase`. Pengingat hanya ke yang berhak saat itu.
+- Pengaju diberi tahu hasilnya: cuti dan lembur (juga bila dibatalkan HR), perubahan kerja, dan garis atasan. Rekan tukar shift diberi tahu bila pertukaran batal.
+- Pemberitahuan yang menunggu ditandai selesai begitu urusannya diputuskan atau ditarik.
+- Pengingat ringkasan lewat email mengikuti saklar email pribadi.
+
+Operator: jalankan `migrate` (database pusat) untuk `2026_12_15_000000_add_is_admin_to_tenant_users`. Status admin terisi saat orangnya membuka HRMS atau saat akunnya disinkronkan.
+
 ## Belum dipenuhi
 
 - Push notification: perlu proyek Firebase (FCM) dan kunci APNs.

@@ -12,6 +12,24 @@ use crate::domains::organization::{DepartmentDetails, LineKind, NewDelegation, N
 use crate::shared::auth::access::permission;
 use crate::shared::tenancy::workspace::Workspace;
 
+/// The time zone the company's days are read by, and whether the person knows what changing it does.
+#[laravel::input]
+pub struct TimeZoneForm {
+    #[validate(
+        required.message("Pilih zona waktu."),
+        max_length(64).message("Zona waktu tidak dikenal."),
+        label = "Zona waktu"
+    )]
+    pub time_zone: String,
+    pub knows: Option<bool>,
+}
+
+impl ValidatesRequest for TimeZoneForm {
+    async fn authorize(request: &Request) -> laravel::Result<bool> {
+        Workspace::allows_company_wide(request, permission::PERMISSIONS_MANAGE).await
+    }
+}
+
 /// A department, and (read by `Workspace::allows`) the tenant of the page.
 #[laravel::input]
 pub struct DepartmentForm {

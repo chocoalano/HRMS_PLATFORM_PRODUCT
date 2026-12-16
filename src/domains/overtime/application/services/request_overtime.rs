@@ -17,6 +17,7 @@ use crate::domains::overtime::domain::{
     weighted_half_minutes,
 };
 use crate::shared::auth::User;
+use crate::shared::tenancy;
 use crate::shared::tenancy::branch_access;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
@@ -176,6 +177,7 @@ pub async fn request(ports: &impl Ports, tenant: &Tenant, actor: &User, asked: A
             ),
             evidence_url: None,
             checks,
+            adjustable: None,
         };
         run_approvals::submit(ports.approvals(), tenant, actor, submission).await?;
         let entry = AuditEntry {
@@ -304,7 +306,7 @@ pub async fn lapse(ports: &impl Ports, tenant: &Tenant) -> laravel::Result<usize
 /// Whether the person may no longer be asking for overtime on that day. What they worked before
 /// they stopped is still theirs.
 async fn stopped_before(ports: &impl Ports, scope: TenantScope, found: &OvertimeRequest) -> laravel::Result<bool> {
-    let today = laravel::now().date();
+    let today = tenancy::today();
     let people = ports.organization().people().all(scope).await?;
 
     Ok(people.iter().any(|person| {
@@ -414,6 +416,9 @@ pub async fn cancel(ports: &impl Ports, tenant: &Tenant, user: &User, actor: &Ac
         {
             return Ok(Err(OvertimeRefusal::NotPending));
         }
+        if from == OvertimeStatus::Approved {
+            run_approvals::voided(ports.approvals(), tenant, Subject::Overtime, id).await?;
+        }
         let entry = AuditEntry {
             action: AuditAction::Cancelled,
             subject: format!("overtime_request:{id}"),
@@ -454,7 +459,7 @@ pub async fn lines(
     from: Date,
     to: Date,
 ) -> laravel::Result<Vec<Line>> {
-    let today = laravel::now().date();
+    let today = tenancy::today();
     let week_days = ports.attendance().week_days(scope).await?;
     let requests = ports.overtime().between(scope, from, to).await?;
     let mut already: HashMap<(u64, Date), u32> = HashMap::new();

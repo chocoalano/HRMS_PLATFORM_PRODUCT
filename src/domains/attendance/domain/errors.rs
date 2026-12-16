@@ -1,5 +1,7 @@
 //! Why attendance would not take something.
 
+use super::{MappingFault, NetworkFault};
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SiteRefusal {
     NotFound,
@@ -9,6 +11,7 @@ pub enum SiteRefusal {
     HasPeople,
     /// The person has no record, or has left.
     UnknownEmployee,
+    Network(NetworkFault),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +55,11 @@ pub enum PunchRefusal {
         distance_m: u32,
         radius_m: u32,
     },
+    /// On none of the networks the site lists. A blocking one takes no reason for it.
+    OffNetwork {
+        site: String,
+        blocked: bool,
+    },
     AlreadyIn,
     NotIn,
     /// The shift of today does not take clock-ins yet; the time it will, as the clocks there show it.
@@ -63,6 +71,38 @@ pub enum PunchRefusal {
     /// The device's clock runs ahead of the server's.
     ClockAhead,
     KeptTooLong,
+}
+
+/// Why a kiosk was not kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KioskRefusal {
+    NotFound,
+    UnknownSite,
+    /// Comparing faces needs a provider, and there is none.
+    NoProvider,
+}
+
+/// Why a face was not kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FaceRefusal {
+    UnknownEmployee,
+    NoProvider,
+    /// The person has not allowed it.
+    NoConsent,
+    /// No face can be read in the photo.
+    NoFace,
+    /// The provider could not be reached.
+    Unavailable,
+}
+
+/// Why a tap at a kiosk was not taken.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TapRefusal {
+    /// Nobody here has this PIN or code. It does not say which, or whether anyone has.
+    Unknown,
+    /// No face can be read in the photo; take it again.
+    NoFace,
+    Punch(PunchRefusal),
 }
 
 /// Why a correction was not taken.
@@ -130,10 +170,24 @@ pub enum SwapRefusal {
     ReasonRequired,
 }
 
+/// Why an exported log was not read. Nothing of it is brought in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LogRefusal {
+    UnknownSite,
+    UnknownProfile,
+    /// The file itself, with what to tell the person.
+    Unreadable(String),
+    TooManyRows,
+    Mapping(MappingFault),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MachineRefusal {
     UnknownSite,
     /// The person has no record, or has left.
     UnknownEmployee,
     PinTaken,
+    BadSerial,
+    SerialTaken,
+    BadNetworks,
 }

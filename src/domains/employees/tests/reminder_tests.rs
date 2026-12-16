@@ -5,7 +5,7 @@ use laravel::model::{create, update};
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
 use laravel::time::civil::Date;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::domains::employees::records::{Employee, EmploymentChange};
 use crate::domains::employees::{EmployeeStatus, EmploymentType, ReminderDigest};
@@ -14,8 +14,8 @@ use crate::shared::auth::User;
 use crate::shared::auth::access::{self, permission};
 use crate::shared::notifications::{InAppNotification, settings as notification_settings};
 use crate::shared::tenancy::Tenant;
-use crate::testing::fixtures::workforce::{suspends, told_to};
-use crate::testing::fixtures::{self as common, create, platform, sign_in, tenant_id};
+use crate::testing::fixtures::workforce::{suspends, told_to, works_at};
+use crate::testing::fixtures::{self as common, add_branch, create, platform, sign_in, tenant_id};
 
 async fn local_tenant() -> Tenant {
     Tenant::first_or_create(
@@ -419,4 +419,70 @@ async fn a_manager_who_may_not_sign_in_is_written_nothing(app: Application) {
 
     mail.assert_queued_times::<ReminderDigest>(1);
     assert!(told_to("sub-sari").await.is_empty());
+}
+
+/// The links of what the account was told in Maju Jaya.
+async fn links_of(sub: &str) -> Vec<Option<String>> {
+    let sub = sub.to_owned();
+    common::in_tenant("maju-jaya", async || {
+        InAppNotification::query()
+            .filter(InAppNotification::user_sub.eq(sub))
+            .get()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|notice| notice.link)
+            .collect()
+    })
+    .await
+}
+
+#[laravel::test(app = create)]
+async fn hr_of_a_branch_is_reminded_of_their_branch_alone(app: Application) {
+    app.freeze_time();
+    let mail = mail::fake();
+    budi_holds(&app, &[permission::EMPLOYEES_UPDATE]).await;
+    let sari = holds(&app, "sub-sari", &[permission::PERMISSIONS_MANAGE]).await;
+    let west = add_branch("maju-jaya", "MAJU", "Cabang Barat", false);
+    let east = add_branch("maju-jaya", "MAJU", "Cabang Timur", false);
+    let near = employee("E-001", "Wati Barat", EmployeeStatus::Active).await;
+    works_at(near.id, west).await;
+    contract_ending(&near, 30).await;
+    let far = employee("E-002", "Tono Timur", EmployeeStatus::Active).await;
+    works_at(far.id, east).await;
+    contract_ending(&far, 30).await;
+    let budi = common::in_tenant("maju-jaya", async || {
+        User::first_where(User::sub.eq("sub-budi")).await.unwrap().unwrap()
+    })
+    .await;
+    let platform = platform();
+    let _fake = platform.serve();
+    app.put(format!("/people/{}/branches", budi.id))
+        .with_cookies_from(&sari)
+        .json(json!({ "tenant": tenant_id("maju-jaya"), "branch_ids": [west] }))
+        .await
+        .assert_redirect();
+
+    app.command("hr:remind").await.assert_successful();
+
+    mail.assert_queued_times::<ReminderDigest>(1);
+    mail.assert_queued_where::<ReminderDigest>(|sent| {
+        sent.has_to("budi@example.test")
+            && sent
+                .html()
+                .is_some_and(|html| html.contains("Wati Barat") && !html.contains("Tono Timur"))
+    });
+    assert_eq!(links_of("sub-budi").await, [Some(format!("/employees/{}", near.id))]);
+}
+
+#[laravel::test(app = create)]
+async fn one_who_only_gives_permissions_is_given_no_way_into_the_record(app: Application) {
+    app.freeze_time();
+    budi_holds(&app, &[permission::PERMISSIONS_MANAGE]).await;
+    let sari = employee("E-001", "Sari Dewi", EmployeeStatus::Active).await;
+    contract_ending(&sari, 5).await;
+
+    app.command("hr:remind").await.assert_successful();
+
+    assert_eq!(links_of("sub-budi").await, [None]);
 }

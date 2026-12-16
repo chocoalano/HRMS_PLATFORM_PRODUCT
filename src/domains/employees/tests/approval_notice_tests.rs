@@ -14,7 +14,7 @@ use crate::shared::auth::access::{self, permission};
 use crate::shared::notifications::InAppNotification;
 use crate::shared::tenancy::Tenant;
 use crate::testing::fixtures::workforce::{told_to, waits_at_most};
-use crate::testing::fixtures::{self as common, create, platform, sign_in, tenant_id};
+use crate::testing::fixtures::{self as common, create, platform, sign_in, sso_tenant, tenant_id};
 
 async fn local_tenant() -> Tenant {
     Tenant::first_or_create(
@@ -117,9 +117,14 @@ async fn whoever_may_decide_is_told_of_a_change_waiting(app: Application) {
 #[laravel::test(app = create)]
 async fn someone_who_may_not_decide_is_not_told(app: Application) {
     let platform = platform();
+    platform
+        .person("sub-dewi", "Dewi Lestari", "dewi@example.test")
+        .grant("sub-dewi", vec![sso_tenant("maju-jaya", "user")]);
     let _fake = platform.serve();
     let budi = asker(&app, &platform).await;
-    // Sari works here, but only as an employee.
+    // Dewi works here only as an employee. Sari administers the application.
+    let dewi = sign_in(&app, &platform, "sub-dewi").await;
+    app.get("/dashboard").with_cookies_from(&dewi).await.assert_ok();
     let sari = sign_in(&app, &platform, "sub-sari").await;
     app.post("/workspace")
         .with_cookies_from(&sari)
@@ -130,7 +135,16 @@ async fn someone_who_may_not_decide_is_not_told(app: Application) {
 
     ask(&app, &budi, &andi().await).await;
 
-    assert!(told("sub-sari").await.is_empty());
+    assert!(told("sub-dewi").await.is_empty());
+    // Nobody holds the permission to decide, so who manages access is told where to give it.
+    let hers = told("sub-sari").await;
+    assert_eq!(hers.len(), 1);
+    assert!(
+        hers[0].title.starts_with("Belum ada yang bisa memutuskan"),
+        "{}",
+        hers[0].title
+    );
+    assert_eq!(hers[0].link.as_deref(), Some("/people"));
 }
 
 #[laravel::test(app = create)]

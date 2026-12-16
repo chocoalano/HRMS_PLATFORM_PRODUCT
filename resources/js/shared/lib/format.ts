@@ -1,9 +1,126 @@
 /** Numbers and dates as Indonesians write them. */
 const dates = new Intl.DateTimeFormat('id-ID', { dateStyle: 'long', timeZone: 'UTC' });
-const moments = new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeStyle: 'short' });
+
+/**
+ * The company's own time zone, which every moment and every "today" on a page is read by, not the
+ * browser's. The server sends it as `auth.time_zone` and the layout keeps it here; until it does,
+ * this is the product's zone. A day (`YYYY-MM-DD`) has no zone and is never moved by it.
+ */
+export const DEFAULT_TIME_ZONE = 'Asia/Jakarta';
+let zone = DEFAULT_TIME_ZONE;
+
+export function setTimeZone(name: string | undefined | null): void {
+    if (name && name !== zone && isZone(name)) {
+        zone = name;
+    }
+}
+
+export function timeZone(): string {
+    return zone;
+}
+
+function isZone(name: string): boolean {
+    try {
+        new Intl.DateTimeFormat('id-ID', { timeZone: name });
+
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+const zoned = new Map<string, Intl.DateTimeFormat>();
+
+/** One formatter per zone and shape: building them is the slow part. */
+function zoneFormat(name: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+    const key = `${name}|${JSON.stringify(options)}`;
+    let found = zoned.get(key);
+    if (!found) {
+        found = new Intl.DateTimeFormat('id-ID', { ...options, timeZone: name });
+        zoned.set(key, found);
+    }
+
+    return found;
+}
+
+/** What the clocks in the zone say at this instant, as numbers. */
+export function zonedParts(at: Date, name = zone) {
+    const found = Object.fromEntries(
+        zoneFormat(name, {
+            year: 'numeric',
+            month: 'numeric',
+            day: 'numeric',
+            hour: 'numeric',
+            minute: 'numeric',
+            second: 'numeric',
+            hourCycle: 'h23',
+        })
+            .formatToParts(at)
+            .map((part) => [part.type, part.value]),
+    );
+
+    return {
+        year: Number(found.year),
+        month: Number(found.month),
+        day: Number(found.day),
+        hour: Number(found.hour),
+        minute: Number(found.minute),
+        second: Number(found.second),
+    };
+}
+
+const two = (value: number) => String(value).padStart(2, '0');
+
+/** The company's calendar day at this instant, as `YYYY-MM-DD`: today, by default. */
+export function todayInZone(at = new Date(), name = zone): string {
+    const { year, month, day } = zonedParts(at, name);
+
+    return `${year}-${two(month)}-${two(day)}`;
+}
+
+/** The moment the clocks in the zone show this date and time (`HH:MM`). */
+export function instantInZone(date: string, time: string, name = zone): Date {
+    const [year, month, day] = date.split('-').map(Number);
+    const [hour, minute] = time.split(':').map(Number);
+    const wanted = Date.UTC(year, month - 1, day, hour, minute);
+    const offsetAt = (instant: number) => {
+        const shown = zonedParts(new Date(instant), name);
+
+        return Date.UTC(shown.year, shown.month - 1, shown.day, shown.hour, shown.minute, shown.second) - instant;
+    };
+    // The offset of the guess, then of the answer, which settles it except inside a clock change.
+    const first = wanted - offsetAt(wanted);
+
+    return new Date(wanted - offsetAt(first));
+}
+
+/** How a time there is marked: WIB, WITA or WIT for Indonesia, and the offset for any other. */
+export function zoneAbbreviation(at: Date, name = zone): string {
+    const indonesian: Record<string, string> = {
+        'Asia/Jakarta': 'WIB',
+        'Asia/Pontianak': 'WIB',
+        'Asia/Makassar': 'WITA',
+        'Asia/Jayapura': 'WIT',
+    };
+
+    return (
+        indonesian[name] ??
+        zoneFormat(name, { timeZoneName: 'shortOffset' })
+            .formatToParts(at)
+            .find((part) => part.type === 'timeZoneName')
+            ?.value.replace('GMT', 'UTC')
+            .replace('.', ':') ??
+        name
+    );
+}
 
 export function formatNumber(value: number, options?: Intl.NumberFormatOptions): string {
     return new Intl.NumberFormat('id-ID', options).format(value);
+}
+
+/** Whole rupiah, such as "Rp 1.250.000". */
+export function formatRupiah(amount: number): string {
+    return formatNumber(amount, { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 });
 }
 
 /** A `YYYY-MM-DD` date, such as "17 Agustus 1990". Read as UTC so no time zone shifts the day. */
@@ -13,11 +130,14 @@ export function formatDate(date: string): string {
     return Number.isNaN(parsed.getTime()) ? date : dates.format(parsed);
 }
 
-/** An instant as the reader's own clock has it. */
+/** An instant as the company's clock has it, with the zone named: "10 Des 2026, 07.30 WIB". */
 export function formatDateTime(instant: string): string {
     const parsed = new Date(instant);
+    if (Number.isNaN(parsed.getTime())) {
+        return instant;
+    }
 
-    return Number.isNaN(parsed.getTime()) ? instant : moments.format(parsed);
+    return `${zoneFormat(zone, { dateStyle: 'medium', timeStyle: 'short' }).format(parsed)} ${zoneAbbreviation(parsed)}`;
 }
 
 /** A `YYYY-MM-DD` date moved by whole days. */
@@ -52,10 +172,10 @@ export function formatMonth(month: string): string {
 }
 
 /** The last twelve months to choose from, and the one on screen if it is older. */
-export function monthChoices(selected: string): { value: string; label: string }[] {
-    const now = new Date();
+export function monthChoices(selected: string, now = new Date()): { value: string; label: string }[] {
+    const { year, month: current } = zonedParts(now);
     const months = Array.from({ length: 12 }, (_, back) =>
-        new Date(Date.UTC(now.getFullYear(), now.getMonth() - back, 1)).toISOString().slice(0, 7),
+        new Date(Date.UTC(year, current - 1 - back, 1)).toISOString().slice(0, 7),
     );
 
     return (months.includes(selected) ? months : [...months, selected]).map((value) => ({

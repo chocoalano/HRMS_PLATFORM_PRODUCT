@@ -5,6 +5,11 @@ edition = "2024"
 rust-version = "1.99"
 publish = false
 
+# The connector runs on an office computer, on its own. Plain `cargo` commands build only the
+# application; `--workspace` includes it.
+[workspace]
+members = ["crates/attendance-connector"]
+
 # Keep `app` as the library name when renaming the package.
 [lib]
 name = "app"
@@ -13,6 +18,7 @@ name = "app"
 calamine = "0.40.0"
 csv = "1.4.0"
 hmac = "0.13"
+ipnet = "2"
 laravel-rust = { version = "0.1", features = ["database-postgres", "database-sqlite"] }
 mimalloc = "0.1"
 rust_xlsxwriter = "0.105.0"
@@ -30,6 +36,8 @@ zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 futures-util = "0.3.34"
 
 [dev-dependencies]
+# A test holds what the connector sends to what the application takes.
+attendance-connector = { path = "crates/attendance-connector" }
 # The test harness runs the tenant migrations with the framework's migrator, as the platform does.
 laravel_database = { package = "laravel-rust-database", version = "0.1" }
 sso-sas = { path = "../SSO-AUTH/packages/sso-sas", features = ["testing"] }

@@ -1,12 +1,12 @@
 //! Rows as the domain reads them.
 
 use super::records::{
-    AttendanceCorrection, AttendanceMachine, AttendanceSite, Punch as PunchRow, RosterEntry as EntryRow,
-    Shift as ShiftRow, ShiftSwap, SiteAssignment,
+    AttendanceCorrection, AttendanceMachine, AttendanceSite, KioskDevice, MachineLogProfile, Punch as PunchRow,
+    RosterEntry as EntryRow, Shift as ShiftRow, ShiftSwap, SiteAssignment,
 };
 use crate::domains::attendance::domain::{
-    Assignment, Correction, Hours, Machine, Point, Punch, RosterEntry, Shift, ShiftDetails, Site, SiteDetails, Swap,
-    SwapSide,
+    Assignment, Connection, Correction, FaceEvidence, Hours, Kiosk, LogProfile, Machine, Point, Punch, Push,
+    RosterEntry, Shift, ShiftDetails, Site, SiteDetails, SiteNetwork, Swap, SwapSide,
 };
 
 impl From<AttendanceSite> for Site {
@@ -22,6 +22,11 @@ impl From<AttendanceSite> for Site {
                 },
                 radius_m: row.radius_m.unsigned_abs(),
                 zone: row.zone,
+                network: SiteNetwork {
+                    addresses: row.allowed_networks.unwrap_or_default(),
+                    wifi: row.wifi_networks.map(|wifi| wifi.0).unwrap_or_default(),
+                    rule: row.network_rule,
+                },
             },
             archived: row.archived_at.is_some(),
         }
@@ -108,6 +113,17 @@ impl From<PunchRow> for Punch {
             unscheduled: row.unscheduled,
             low_accuracy: row.low_accuracy,
             mocked: row.mocked,
+            connection: Connection {
+                ip: row.ip.and_then(|ip| ip.parse().ok()),
+                ssid: row.wifi_ssid,
+                bssid: row.wifi_bssid,
+            },
+            on_network: row.on_network,
+            kiosk_id: row.kiosk_id,
+            face: row.face_status.map(|status| FaceEvidence {
+                status,
+                similarity: row.face_similarity,
+            }),
             reason: row.reason,
             review: row.review,
             selfie_path: row.selfie_path,
@@ -125,6 +141,38 @@ impl From<AttendanceMachine> for Machine {
             secret: row.secret.into_inner(),
             last_seen_at: row.last_seen_at,
             archived: row.archived_at.is_some(),
+            push: row.serial_number.map(|serial| Push {
+                serial,
+                networks: row.allowed_networks.unwrap_or_default(),
+                reads_status: row.reads_status,
+                stamp: row.upload_stamp,
+                unknown_pins: row.unknown_pins.map(|pins| pins.0).unwrap_or_default(),
+                clock_set_at: row.clock_set_at,
+                resend: row.resend_asked,
+            }),
+        }
+    }
+}
+
+impl From<KioskDevice> for Kiosk {
+    fn from(row: KioskDevice) -> Self {
+        Self {
+            id: row.id,
+            name: row.name,
+            site_id: row.site_id,
+            face_policy: row.face_policy,
+            last_seen_at: row.last_seen_at,
+            archived: row.archived_at.is_some(),
+        }
+    }
+}
+
+impl From<MachineLogProfile> for LogProfile {
+    fn from(row: MachineLogProfile) -> Self {
+        Self {
+            id: row.id,
+            name: row.name,
+            mapping: row.mapping.0,
         }
     }
 }

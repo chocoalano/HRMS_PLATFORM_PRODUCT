@@ -210,7 +210,7 @@ pub use domain::{
     Member, Movement, MovementFacts, Note, PLACEHOLDERS, PermissionRefusal, Reminder, ReminderLine, RequestState,
     Return, RowError, SENSITIVE_ACTIONS, SENSITIVE_ELSEWHERE, SignatureReport, SignatureRequest, SignatureState,
     Snapshot, Source, SourceRow, StatusCounts, Template, TemplateDetails, Wanted, access_state, compare, conflicts,
-    duplicates, email_problem, movement_only, movement_only_message,
+    duplicates, email_problem, fill, movement_only, movement_only_message,
 };
 pub use domain::{Evidence, ProfileChange, ProfileRefusal, ProfileRequest, ProfileRequestState};
 pub use domain::{OffboardingItem, OffboardingLine, Tick};

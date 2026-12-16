@@ -24,7 +24,25 @@ pub async fn in_tenant<T>(slug: &str, work: impl AsyncFnOnce() -> T) -> T {
     let context = crate::shared::tenancy::TenantContext::of(tenant_id(slug)).expect("a test tenant");
     let connection = crate::shared::tenancy::connection(&context).expect("its database is configured");
 
-    laravel::db::using_connection(connection, Box::pin(work())).await
+    laravel::db::using_connection(connection, Box::pin(under_its_zone(Some(tenant_id(slug)), work))).await
+}
+
+/// Runs `work` as `tenancy::run` does: by the time zone the tenant chose, or the product's.
+async fn under_its_zone<T>(sso_tenant_id: Option<&str>, work: impl AsyncFnOnce() -> T) -> T {
+    use crate::shared::tenancy::{TenantScope, zone};
+
+    let found = match sso_tenant_id {
+        Some(id) => Tenant::first_where(Tenant::sso_tenant_id.eq(id)).await.ok().flatten(),
+        None => None,
+    };
+    let chosen = match found {
+        Some(tenant) => zone::current(TenantScope::of(&tenant))
+            .await
+            .unwrap_or_else(|_| zone::TenantZone::standard()),
+        None => zone::TenantZone::standard(),
+    };
+
+    zone::within(chosen, work()).await
 }
 
 /// Runs `work` in the database of the tenant with this local id, where its rows live.
@@ -35,7 +53,9 @@ pub async fn in_tenant_of<T>(tenant_id: u64, work: impl AsyncFnOnce() -> T) -> T
     let context = crate::shared::tenancy::TenantContext::of(&tenant.sso_tenant_id).expect("a platform tenant");
     let connection = crate::shared::tenancy::connection(&context).expect("its database is configured");
 
-    laravel::db::using_connection(connection, Box::pin(work())).await
+    let sso_tenant_id = tenant.sso_tenant_id.clone();
+
+    laravel::db::using_connection(connection, Box::pin(under_its_zone(Some(&sso_tenant_id), work))).await
 }
 
 /// What `query` finds in each test tenant's database in turn, as one list, so that "nothing was
@@ -734,6 +754,14 @@ pub mod workforce {
             manage_reporting::decide(&ports(), &tenant, &decider, waiting[0].id, true, None)
                 .await
                 .unwrap()
+                .unwrap();
+            // Drawing the line is setup: what it told people is not what a test looks for.
+            let key = format!("approval:line:{}", waiting[0].id);
+            let theirs = vec![format!("{key}:stuck"), format!("{key}:done"), key];
+            InAppNotification::query()
+                .filter(InAppNotification::key.is_in(theirs))
+                .delete()
+                .await
                 .unwrap();
         })
         .await;

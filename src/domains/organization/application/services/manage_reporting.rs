@@ -11,6 +11,8 @@ use crate::domains::organization::domain::{
     holds_until, prorates, reporting_to, route, would_cycle,
 };
 use crate::shared::auth::User;
+use crate::shared::notifications::Aside;
+use crate::shared::tenancy;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
 pub type Outcome = laravel::Result<Result<(), LineRefusal>>;
@@ -27,7 +29,7 @@ pub async fn lines(ports: &impl Ports, scope: TenantScope) -> laravel::Result<Ve
 /// How many who are still here report to this person, today or from a later day.
 pub async fn reports_of(ports: &impl Ports, scope: TenantScope, manager_id: u64) -> laravel::Result<usize> {
     let lines = lines(ports, scope).await?;
-    let reports = reporting_to(&lines, manager_id, laravel::now().date());
+    let reports = reporting_to(&lines, manager_id, tenancy::today());
     let people = ports.people().all(scope).await?;
 
     Ok(people
@@ -81,17 +83,15 @@ pub async fn propose(
         let kept = ports.reporting().add_line(scope, &line, &actor.sub, prorate).await?;
         journal(ports, tenant, actor, AuditAction::LineProposed, &kept).await?;
         if let Some(about) = people.iter().find(|person| person.id == kept.employee_id) {
-            let title = format!(
-                "Usulan atasan untuk {} ({}) menunggu persetujuan, berlaku {}.",
-                about.name,
-                about.number,
-                kept.effective_from.strftime("%d-%m-%Y")
-            );
+            let title = waiting_title(about, kept.effective_from);
             // Neither who proposed it nor who it is about may decide it.
-            let except: Vec<u64> = std::iter::once(actor.id).chain(about.user_id).collect();
+            let aside = Aside {
+                sub: &actor.sub,
+                account: about.user_id,
+            };
             ports
                 .notices()
-                .waiting(tenant, &waiting_key(kept.id), &title, &except)
+                .waiting(tenant, about.id, &waiting_key(kept.id), &title, aside)
                 .await?;
         }
 
@@ -137,6 +137,8 @@ pub async fn decide(
                 .await?;
             journal(ports, tenant, actor, AuditAction::LineRejected, line).await?;
             ports.notices().settled(tenant, &waiting_key(line.id)).await?;
+            let outcome = note.map_or_else(|| "ditolak.".to_owned(), |why| format!("ditolak: {why}"));
+            answer(ports, tenant, line, &people, &outcome).await?;
 
             return Ok(Ok(()));
         }
@@ -155,6 +157,7 @@ pub async fn decide(
         approve_line(ports, scope, &lines, line, &actor.sub, note).await?;
         journal(ports, tenant, actor, AuditAction::LineApproved, line).await?;
         ports.notices().settled(tenant, &waiting_key(line.id)).await?;
+        answer(ports, tenant, line, &people, "disetujui.").await?;
         announce(ports, tenant, actor, line).await?;
 
         Ok(Ok(()))
@@ -310,19 +313,64 @@ pub async fn end_matrix(
     .await
 }
 
-/// The key a proposed line is told under.
-/// Brings up again what has waited past the queue's limit.
+/// Asks whoever may decide only since it was proposed, and brings up again what has waited past
+/// the queue's limit.
 pub async fn chase(ports: &impl Ports, tenant: &Tenant) -> laravel::Result<()> {
-    for line in pending(ports, TenantScope::of(tenant)).await? {
-        ports
-            .notices()
-            .chase(tenant, "reporting_line", &waiting_key(line.id))
-            .await?;
+    let scope = TenantScope::of(tenant);
+    let people = ports.people().all(scope).await?;
+    for line in pending(ports, scope).await? {
+        let Some(about) = people.iter().find(|person| person.id == line.employee_id) else {
+            continue;
+        };
+        let key = waiting_key(line.id);
+        let title = waiting_title(about, line.effective_from);
+        let aside = || Aside {
+            sub: &line.recorded_by_sub,
+            account: about.user_id,
+        };
+        ports.notices().waiting(tenant, about.id, &key, &title, aside()).await?;
+        if let Some(again) = ports.notices().due(tenant, "reporting_line", &key).await? {
+            let title = again.title(&title);
+            ports
+                .notices()
+                .waiting(tenant, about.id, &again.key, &title, aside())
+                .await?;
+        }
     }
 
     Ok(())
 }
 
+/// Tells whoever proposed the line what became of it.
+async fn answer(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    line: &ReportingLine,
+    people: &[Person],
+    outcome: &str,
+) -> laravel::Result<()> {
+    let Some(about) = people.iter().find(|person| person.id == line.employee_id) else {
+        return Ok(());
+    };
+    let key = format!("{}:done", waiting_key(line.id));
+    let title = format!("Usulan atasan untuk {} ({}) {outcome}", about.name, about.number);
+
+    ports
+        .notices()
+        .answered(tenant, &line.recorded_by_sub, &key, &title)
+        .await
+}
+
+fn waiting_title(about: &Person, from: Date) -> String {
+    format!(
+        "Usulan atasan untuk {} ({}) menunggu persetujuan, berlaku {}.",
+        about.name,
+        about.number,
+        from.strftime("%d-%m-%Y")
+    )
+}
+
+/// The key a proposed line is told under.
 fn waiting_key(line_id: u64) -> String {
     format!("approval:line:{line_id}")
 }

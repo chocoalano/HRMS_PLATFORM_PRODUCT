@@ -41,7 +41,7 @@ async fn me(ports: &impl Ports, workspace: &Workspace) -> laravel::Result<Option
 
 /// The days a list covers: what was asked lately and what is asked ahead.
 fn listed() -> laravel::Result<(Date, Date)> {
-    let today = laravel::now().date();
+    let today = crate::shared::tenancy::today();
 
     Ok((today.checked_sub(90.days())?, today.checked_add(AHEAD_DAYS.days())?))
 }
@@ -153,7 +153,7 @@ pub mod overtime {
         let ports = ports();
         let scope = workspace.scope();
         let me = super::me(&ports, &workspace).await?;
-        let today = laravel::now().date();
+        let today = crate::shared::tenancy::today();
         let (from, to) = super::listed()?;
         let requests = match &me {
             Some(person) => {

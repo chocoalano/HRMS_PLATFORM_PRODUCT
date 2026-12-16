@@ -1,7 +1,14 @@
 import { formatDateTime } from '@/shared/lib/format';
 import type { OnOverdue, Progress, Queue, Subject } from '../types';
 
-export const subjectLabels: Record<Subject, string> = { leave: 'Cuti', overtime: 'Lembur' };
+export const subjectLabels: Record<Subject, string> = {
+    leave: 'Cuti',
+    overtime: 'Lembur',
+    reimbursement: 'Reimbursement',
+    cash_advance: 'Kasbon',
+    requisition: 'Permintaan tenaga kerja',
+    offer: 'Offer di atas anggaran',
+};
 
 export const queueLabels: Record<Queue, string> = {
     correction: 'Koreksi absen',
@@ -22,6 +29,11 @@ export const overdueChoices: { value: OnOverdue; label: string }[] = [
     { value: 'escalate', label: 'Teruskan ke HR' },
     { value: 'approve', label: 'Setujui otomatis' },
 ];
+
+/** A requisition has nothing that carries out a yes given by the clock, so none is offered. */
+export function overdueChoicesFor(subject: Subject): { value: OnOverdue; label: string }[] {
+    return subject === 'requisition' ? overdueChoices.filter((one) => one.value !== 'approve') : overdueChoices;
+}
 
 /** One line saying where a request stands. */
 export function describeProgress(progress: Progress): string {

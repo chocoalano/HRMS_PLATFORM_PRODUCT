@@ -60,12 +60,13 @@ fn domains() -> Vec<String> {
 }
 
 /// The domains of the contract's target layout (§3).
-const DOMAINS: [&str; 14] = [
+const DOMAINS: [&str; 16] = [
     "analytics",
     "approvals",
     "ats",
     "attendance",
     "cash_advance",
+    "earned_wage",
     "employees",
     "integrations",
     "leave",
@@ -75,6 +76,7 @@ const DOMAINS: [&str; 14] = [
     "payroll",
     "performance",
     "reimbursement",
+    "statutory",
 ];
 
 /// What every domain holds (§3.1), whether or not its feature is built.

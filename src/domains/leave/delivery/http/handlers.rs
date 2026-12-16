@@ -10,7 +10,6 @@ use crate::domains::leave::delivery::http::responses::{MyCollectiveView, Request
 use crate::domains::leave::request_leave::Refused;
 use crate::domains::leave::{
     Ineligible, LeaveRefusal, LeaveRequest, Ports, collective_leave, keep_leave, ports, request_leave, team_calendar,
-    today,
 };
 use crate::domains::organization::{Person, manage_delegations};
 use crate::shared::auth::access::permission;
@@ -82,7 +81,7 @@ async fn collective_ahead(
     scope: TenantScope,
     person_id: u64,
 ) -> laravel::Result<Vec<MyCollectiveView>> {
-    let now = today();
+    let now = crate::shared::tenancy::today();
 
     Ok(collective_leave::recent(ports, scope)
         .await?
@@ -104,7 +103,7 @@ async fn calendar_month(
 ) -> laravel::Result<(Date, bool, team_calendar::Month)> {
     let first: Date = month
         .and_then(|month| format!("{month}-01").parse().ok())
-        .unwrap_or_else(|| today().first_of_month());
+        .unwrap_or_else(|| crate::shared::tenancy::today().first_of_month());
     let viewer = me(ports, workspace).await?.map(|person| person.id);
     let sees_all = workspace.can(permission::LEAVE_MANAGE).await?;
     let found = team_calendar::month(ports, workspace.scope(), viewer, sees_all, first, first.last_of_month()).await?;
@@ -387,7 +386,7 @@ pub mod time_off_admin {
                 department: person.department,
             })
             .collect();
-        let today = laravel::now().date();
+        let today = crate::shared::tenancy::today();
         let book = request_leave::book(
             &ports,
             scope,

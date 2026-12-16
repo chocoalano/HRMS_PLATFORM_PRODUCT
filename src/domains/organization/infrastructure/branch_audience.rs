@@ -6,6 +6,7 @@ use std::pin::Pin;
 use crate::domains::organization::application::ports::{People, Ports};
 use crate::domains::organization::domain::manager_on;
 use crate::domains::organization::domain::repositories::{PlaceRepository, ReportingRepository};
+use crate::shared::tenancy;
 use crate::shared::tenancy::TenantScope;
 use crate::shared::tenancy::branch_access::Audience;
 
@@ -35,7 +36,7 @@ impl Audience for BranchAudience {
                 .find(|person| person.user_id == Some(user_id) && !person.has_left)
                 .map(|person| person.id);
             let lines = ports.reporting().lines(scope).await?;
-            let today = laravel::now().date();
+            let today = tenancy::today();
 
             Ok(people
                 .iter()

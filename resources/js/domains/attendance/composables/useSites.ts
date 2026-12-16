@@ -2,7 +2,7 @@ import { useForm } from '@inertiajs/vue3';
 import { ref } from 'vue';
 
 import { attendanceRoutes } from '../api/routes';
-import type { Site } from '../types';
+import type { NetworkRule, Site, WifiRow } from '../types';
 import { locate } from './useLocation';
 
 /** Adding, correcting and archiving sites, and saying who clocks in where. */
@@ -17,6 +17,9 @@ export function useSites(tenant: string) {
         longitude: '',
         radius_m: '100',
         zone: 'wib',
+        allowed_networks: '',
+        wifi: [] as WifiRow[],
+        network_rule: 'review' as NetworkRule,
     });
 
     function startSite(existing?: Site) {
@@ -28,11 +31,19 @@ export function useSites(tenant: string) {
         siteForm.longitude = existing?.longitude.toString() ?? '';
         siteForm.radius_m = existing?.radius_m.toString() ?? '100';
         siteForm.zone = existing?.zone ?? 'wib';
+        siteForm.allowed_networks = existing?.allowed_networks ?? '';
+        siteForm.wifi = existing?.wifi.map((one) => ({ ...one })) ?? [];
+        siteForm.network_rule = existing?.network_rule ?? 'review';
         site.value = existing?.id ?? 'new';
     }
 
     function saveSite() {
         const options = { preserveScroll: true, onSuccess: () => (site.value = null) };
+        // A row left empty says nothing, so it is not sent.
+        siteForm.transform((data) => ({
+            ...data,
+            wifi: data.wifi.filter((one) => one.ssid?.trim() || one.bssid?.trim()),
+        }));
         if (typeof site.value === 'number') {
             siteForm.put(attendanceRoutes.site(site.value), options);
         } else {

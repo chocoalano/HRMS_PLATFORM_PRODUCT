@@ -10,7 +10,10 @@ const props = defineProps<{ tenant: string; cutoffDay: number | null }>();
 const { form, save } = useCutoff(props.tenant, props.cutoffDay);
 const days = [
     { value: '', label: 'Akhir bulan (bulan kalender)' },
-    ...Array.from({ length: 28 }, (_, index) => ({ value: String(index + 1), label: `Tanggal ${index + 1}` })),
+    ...Array.from({ length: 28 }, (_, index) => ({
+        value: String(index + 1),
+        label: `Tanggal ${index + 1}`,
+    })),
 ];
 </script>
 

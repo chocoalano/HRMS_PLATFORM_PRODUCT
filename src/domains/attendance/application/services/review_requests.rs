@@ -21,6 +21,7 @@ use crate::domains::attendance::domain::{
 };
 use crate::domains::organization::{People as _, Ports as _, Route, manage_delegations, manage_reporting};
 use crate::shared::auth::User;
+use crate::shared::tenancy;
 use crate::shared::tenancy::branch_access;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
@@ -137,11 +138,7 @@ pub async fn request(ports: &impl Ports, tenant: &Tenant, actor: &User, command:
         };
         let correction = ports.corrections().add(scope, correction).await?;
         let key = waiting_key(correction.id);
-        let title = format!(
-            "{} mengajukan koreksi absensi {}.",
-            person.name,
-            correction.work_date.strftime("%d/%m/%Y")
-        );
+        let title = correction_title(&person.name, correction.work_date);
         tell_deciders(ports, tenant, person.id, None, &actor.sub, &key, &title).await?;
         let entry = AuditEntry {
             action: AuditAction::CorrectionRequested,
@@ -181,7 +178,8 @@ async fn arrival(
 }
 
 /// Tells whoever decides for this person: their manager, or else those who approve attendance.
-/// `aside` is someone with a stake in it, who therefore is not asked.
+/// `aside` is someone with a stake in it, who therefore is not asked. Nobody is asked about their
+/// own.
 pub(super) async fn tell_deciders(
     ports: &impl Ports,
     tenant: &Tenant,
@@ -192,30 +190,50 @@ pub(super) async fn tell_deciders(
     title: &str,
 ) -> laravel::Result<()> {
     let scope = TenantScope::of(tenant);
-    let today = laravel::now().date();
+    let today = tenancy::today();
     let route = manage_reporting::route_for(ports.organization(), scope, employee_id, today).await?;
     let people = ports.organization().people().all(scope).await?;
+    let account = |id: u64| {
+        people
+            .iter()
+            .find(|one| one.id == id && !one.has_left)
+            .and_then(|one| one.user_id)
+    };
     let manager = route
         .steps
         .first()
         .filter(|step| Some(step.employee_id) != aside)
-        .and_then(|step| people.iter().find(|one| one.id == step.employee_id && !one.has_left))
-        .and_then(|one| one.user_id);
-    let mut told = Vec::new();
-    if let Some(user_id) = manager {
-        told.extend(ports.outreach().sub_of(user_id).await?);
-    }
-    if told.is_empty() {
-        told = ports.outreach().approvers(tenant).await?;
-    }
-    for sub in told.iter().filter(|sub| sub.as_str() != asked_by) {
-        ports
+        .and_then(|step| account(step.employee_id));
+    if let Some(user_id) = manager
+        && let Some(sub) = ports.outreach().sub_of(tenant, user_id).await?
+        && sub != asked_by
+    {
+        return ports
             .outreach()
-            .notify(tenant, sub, key, title, "/attendance/approvals")
-            .await?;
+            .notify(tenant, &sub, key, title, "/attendance/approvals")
+            .await;
+    }
+    let mut except = vec![asked_by.to_owned()];
+    for user_id in [Some(employee_id), aside].into_iter().flatten().filter_map(account) {
+        except.extend(ports.outreach().sub_of(tenant, user_id).await?);
     }
 
-    Ok(())
+    ports
+        .outreach()
+        .ask_approvers(tenant, employee_id, &except, key, title)
+        .await
+}
+
+fn correction_title(name: &str, day: Date) -> String {
+    format!("{name} mengajukan koreksi absensi {}.", day.strftime("%d/%m/%Y"))
+}
+
+/// The key and words of a flagged punch that waits for review.
+pub(super) fn flagged(punch_id: u64, name: &str, day: Date) -> (String, String) {
+    (
+        format!("attendance:punch:{punch_id}"),
+        format!("Absen {name} tanggal {} perlu ditinjau.", day.strftime("%d/%m/%Y")),
+    )
 }
 
 fn outcome(what: &str, day: Date, approved: bool, note: Option<&str>) -> String {
@@ -263,13 +281,34 @@ fn waiting_key(id: u64) -> String {
     format!("attendance:correction:{id}")
 }
 
-/// Brings up again what has waited past the queue's limit.
+/// Asks whoever may decide only since it was raised, and brings up again what has waited past
+/// the queue's limit.
 pub async fn chase(ports: &impl Ports, tenant: &Tenant) -> laravel::Result<()> {
-    for one in ports.corrections().pending(TenantScope::of(tenant)).await? {
-        ports
-            .outreach()
-            .chase(tenant, "correction", &waiting_key(one.id))
-            .await?;
+    let scope = TenantScope::of(tenant);
+    let people = ports.organization().people().all(scope).await?;
+    let name = |id: u64| {
+        people
+            .iter()
+            .find(|one| one.id == id)
+            .map_or("Seorang karyawan", |one| one.name.as_str())
+    };
+    for one in ports.corrections().pending(scope).await? {
+        let key = waiting_key(one.id);
+        let title = correction_title(name(one.employee_id), one.work_date);
+        let asked_by = &one.requested_by_sub;
+        tell_deciders(ports, tenant, one.employee_id, None, asked_by, &key, &title).await?;
+        if let Some(again) = ports.outreach().due(tenant, "correction", &key).await? {
+            let title = again.title(&title);
+            tell_deciders(ports, tenant, one.employee_id, None, asked_by, &again.key, &title).await?;
+        }
+    }
+    let now = laravel::now().timestamp();
+    for punch in ports.punches().pending(scope).await? {
+        if punch.awaits_departure(now) {
+            continue;
+        }
+        let (key, title) = flagged(punch.id, name(punch.employee_id), punch.work_date);
+        tell_deciders(ports, tenant, punch.employee_id, None, "", &key, &title).await?;
     }
 
     Ok(())
@@ -442,13 +481,15 @@ pub async fn review_punch(
             meta: json!({ "punch": id, "date": found.work_date.to_string() }),
         };
         ports.journal().audit(tenant, Some(actor), entry).await?;
+        let (waiting, _) = flagged(id, "", found.work_date);
+        ports.outreach().settled(tenant, &waiting).await?;
         let people = ports.organization().people().all(scope).await?;
         let account = people
             .iter()
             .find(|person| person.id == found.employee_id)
             .and_then(|person| person.user_id);
         if let Some(user_id) = account
-            && let Some(sub) = ports.outreach().sub_of(user_id).await?
+            && let Some(sub) = ports.outreach().sub_of(tenant, user_id).await?
         {
             let key = format!("attendance:punch:{id}:done");
             let title = outcome("Absen", found.work_date, approved, note);
@@ -550,7 +591,7 @@ impl Routes {
         match self.0.entry(employee_id) {
             Entry::Occupied(known) => Ok(known.into_mut()),
             Entry::Vacant(unknown) => {
-                let today = laravel::now().date();
+                let today = tenancy::today();
                 let route = manage_reporting::route_for(ports.organization(), scope, employee_id, today).await?;
 
                 Ok(unknown.insert(route))
@@ -577,5 +618,5 @@ pub(super) fn zone_on(sites: &[Site], assigned: &[Assignment], employee_id: u64,
         .iter()
         .filter(|one| one.employee_id == employee_id && one.holds_on(day))
         .find_map(|one| sites.iter().find(|site| site.id == one.site_id))
-        .map_or(Zone::Wib, |site| site.details.zone)
+        .map_or(Zone::fallback(), |site| site.details.zone)
 }

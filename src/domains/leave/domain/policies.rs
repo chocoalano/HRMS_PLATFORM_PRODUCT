@@ -3,7 +3,7 @@
 use laravel::time::civil::{Date, date};
 
 use super::{Accrual, Days, EntryKind, LeaveType, LedgerEntry, Portion, TypeDetails};
-use crate::domains::attendance::{DayKind, Zone};
+use crate::domains::attendance::DayKind;
 
 /// How long after its first day leave may still be asked for.
 pub const BACKDATE_DAYS: i64 = 30;
@@ -64,11 +64,6 @@ pub fn clashes(one: (Date, Date, Option<Portion>), other: (Date, Date, Option<Po
 
 pub fn overlaps(one: (Date, Date), other: (Date, Date)) -> bool {
     one.0 <= other.1 && other.0 <= one.1
-}
-
-/// The date the books are kept by.
-pub fn today() -> Date {
-    Zone::Wib.date(laravel::now().timestamp())
 }
 
 /// What one month of a yearly quota gives, in halves, so that twelve months make the year exactly.

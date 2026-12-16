@@ -6,8 +6,9 @@ use laravel::time::civil::{Date, Weekday};
 
 use crate::domains::leave::application::ports::{Calendar, Ports};
 use crate::domains::leave::domain::repositories::LeaveRepository;
-use crate::domains::leave::domain::{CollectiveDay, LeaveStatus, Portion, today};
+use crate::domains::leave::domain::{CollectiveDay, LeaveStatus, Portion};
 use crate::domains::organization::{People as _, Person, Ports as _, ReportingLine, manage_reporting, manager_on};
+use crate::shared::tenancy;
 use crate::shared::tenancy::TenantScope;
 use crate::shared::tenancy::branch_access;
 
@@ -79,7 +80,7 @@ pub async fn month(
     to: Date,
 ) -> laravel::Result<Month> {
     let lines = manage_reporting::lines(ports.organization(), scope).await?;
-    let now = today();
+    let now = tenancy::today();
     let mut members: Vec<Member> = ports
         .organization()
         .people()

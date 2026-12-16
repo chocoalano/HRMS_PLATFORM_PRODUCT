@@ -26,6 +26,10 @@ pub struct TenantUser {
     pub last_seen_at: Timestamp,
     /// Set while the platform no longer lists the tenant for the person; they stay on record.
     pub revoked_at: Option<Timestamp>,
+    /// Whether the platform last said they administer HRMS here, for notices written when they are
+    /// not being served.
+    #[default]
+    pub is_admin: bool,
 
     #[belongs_to]
     pub tenant: BelongsTo<Tenant>,
@@ -55,8 +59,9 @@ pub async fn has_database(tenant: &Tenant) -> laravel::Result<bool> {
 }
 
 /// Marks the tenants the platform no longer lists for the person as revoked, and the ones it lists
-/// as active. The rows stay: `tenant_users` is where the person has been.
-pub async fn keep_memberships_in_step(user: &User, tenant_ids: &[u64]) -> laravel::Result<()> {
+/// as active. The rows stay: `tenant_users` is where the person has been. `admin_of` are those the
+/// person administers.
+pub async fn keep_memberships_in_step(user: &User, tenant_ids: &[u64], admin_of: &[u64]) -> laravel::Result<()> {
     let mine = TenantUser::user_id.eq(user.id);
     let listed = TenantUser::tenant_id.is_in(tenant_ids.to_vec());
 
@@ -64,8 +69,17 @@ pub async fn keep_memberships_in_step(user: &User, tenant_ids: &[u64]) -> larave
         revoked_at: None::<Timestamp>
     })
     .await?;
-    update!(TenantUser::query().filter(mine & !listed & TenantUser::revoked_at.is_null()) {
+    update!(TenantUser::query().filter(mine.clone() & !listed & TenantUser::revoked_at.is_null()) {
         revoked_at: Some(laravel::now().timestamp())
+    })
+    .await?;
+    let administered = TenantUser::tenant_id.is_in(admin_of.to_vec());
+    update!(TenantUser::query().filter(mine.clone() & administered.clone()) {
+        is_admin: true
+    })
+    .await?;
+    update!(TenantUser::query().filter(mine & !administered) {
+        is_admin: false
     })
     .await?;
 

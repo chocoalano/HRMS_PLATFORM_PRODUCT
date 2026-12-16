@@ -5,7 +5,10 @@ use laravel::time::civil::{Date, date};
 
 use crate::domains::attendance::DayKind;
 use crate::domains::leave::Days;
-use crate::domains::payroll::{Inputs, Salary, Unpaid, compute, period, wage_base};
+use crate::domains::payroll::{
+    CutoffState, Inputs, PayrollRefusal, Salary, Unpaid, compute, idempotency_key, may_lock, next_allowed, period,
+    previous_period, spoken_date, spoken_period, wage_base,
+};
 
 fn salary(effective_from: Date, basic: i64, fixed: i64, variable: i64) -> Salary {
     Salary {
@@ -179,4 +182,45 @@ fn half_a_day_without_pay_takes_out_half_a_day() {
 
     assert_eq!((pay.unpaid_days, pay.unpaid_deduction), (Days::halves(3), 750_000));
     assert_eq!(pay.unpaid_days.to_string(), "1,5");
+}
+
+#[test]
+fn a_period_is_locked_by_someone_else_and_only_when_nothing_is_unsettled() {
+    assert_eq!(may_lock("a", "a", 0), Err(PayrollRefusal::SamePerson));
+    assert_eq!(may_lock("a", "b", 2), Err(PayrollRefusal::Blocked));
+    assert_eq!(may_lock("a", "b", 0), Ok(()));
+}
+
+#[test]
+fn a_period_moves_on_one_step_at_a_time_and_only_opening_it_again_goes_back() {
+    assert_eq!(next_allowed(CutoffState::Preview), &[CutoffState::Locked]);
+    assert_eq!(next_allowed(CutoffState::Locked), &[CutoffState::Exported]);
+    assert_eq!(next_allowed(CutoffState::Exported), &[CutoffState::Acknowledged]);
+    assert!(next_allowed(CutoffState::Acknowledged).is_empty());
+    assert!(!CutoffState::Preview.may_reopen());
+    assert!(
+        [CutoffState::Locked, CutoffState::Exported, CutoffState::Acknowledged]
+            .into_iter()
+            .all(CutoffState::may_reopen)
+    );
+}
+
+#[test]
+fn an_export_is_known_by_its_tenant_period_and_version() {
+    assert_eq!(idempotency_key("t1", "2026-12", 2), "t1:2026-12:v2");
+    assert_eq!(previous_period("2027-01").as_deref(), Some("2026-12"));
+    assert_eq!(previous_period("2026-12").as_deref(), Some("2026-11"));
+    assert_eq!(previous_period("2026-13"), None);
+}
+
+#[test]
+fn days_and_months_are_written_to_people_the_way_they_are_spoken() {
+    assert_eq!(spoken_date(date(2026, 12, 10)), "10 Desember 2026");
+    assert_eq!(spoken_date(date(2027, 1, 1)), "1 Januari 2027");
+    assert_eq!(spoken_date(date(2026, 8, 17)), "17 Agustus 2026");
+    assert_eq!(spoken_period("2026-12"), "Desember 2026");
+    assert_eq!(spoken_period("2026-03"), "Maret 2026");
+    // What is not a month is left as it came, rather than guessed.
+    assert_eq!(spoken_period("2026-13"), "2026-13");
+    assert_eq!(spoken_period("bukan bulan"), "bukan bulan");
 }

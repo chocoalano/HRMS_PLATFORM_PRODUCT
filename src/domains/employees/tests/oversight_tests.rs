@@ -148,6 +148,10 @@ async fn what_other_modules_did_with_confidential_data_is_listed_too(app: Applic
         "leave.attachment_viewed",
         "attendance.selfie_viewed",
         "attendance.evidence_viewed",
+        "ats.candidate_viewed",
+        "ats.candidate_cv_downloaded",
+        "ats.candidate_consent_evidence_viewed",
+        "ats.offer_downloaded",
     ];
     for action in actions {
         common::in_tenant("maju-jaya", async || {

@@ -112,3 +112,9 @@ export type ManagedAnnouncement = {
     /** Who opened the version in force. */
     readers: { name: string; read_at: string }[];
 };
+
+/** One time zone to choose from: its IANA name and how people name it, "WIB - Asia/Jakarta (UTC+7)". */
+export type TimeZoneChoice = {
+    name: string;
+    label: string;
+};

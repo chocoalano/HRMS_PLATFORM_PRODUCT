@@ -4,8 +4,8 @@ use laravel::time::Timestamp;
 use laravel::time::civil::Date;
 
 use super::{
-    Assignment, Correction, CorrectionStatus, Holiday, Hours, Machine, MachinePin, Punch, Review, RosterEntry, Shift,
-    ShiftDetails, Site, SiteDetails, Swap, SwapStatus,
+    Assignment, Correction, CorrectionStatus, FacePolicy, Holiday, Hours, Kiosk, LogMapping, LogProfile, Machine,
+    MachinePin, Punch, Push, Review, RosterEntry, Shift, ShiftDetails, Site, SiteDetails, StoredFace, Swap, SwapStatus,
 };
 use crate::shared::tenancy::TenantScope;
 
@@ -26,6 +26,15 @@ pub trait SiteRepository: Send + Sync {
     ) -> impl Future<Output = laravel::Result<()>> + Send;
 
     fn archive(&self, scope: TenantScope, id: u64) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// The addresses and ranges every site accepts besides its own, as typed.
+    fn company_networks(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<String>> + Send;
+
+    fn set_company_networks(
+        &self,
+        scope: TenantScope,
+        addresses: &str,
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
 
     /// Every assignment, ended ones included, oldest first.
     fn assignments(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<Vec<Assignment>>> + Send;
@@ -113,8 +122,30 @@ pub trait MachineRepository: Send + Sync {
 
     fn archive(&self, scope: TenantScope, id: u64) -> impl Future<Output = laravel::Result<()>> + Send;
 
-    /// Records that its adapter was just heard from.
+    /// Records that the machine, or its adapter, was just heard from.
     fn seen(&self, scope: TenantScope, id: u64) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// Changes how a machine sends on its own, or stops it from doing so.
+    fn set_push(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        push: Option<&Push>,
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// Keeps how far the machine has been heard and the numbers it sent that are nobody's.
+    fn heard(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        stamp: Option<&str>,
+        unknown_pins: &[String],
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    fn clock_set(&self, scope: TenantScope, id: u64) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// Forgets how far the machine was heard and asks it for its log again, or says it was told.
+    fn resend(&self, scope: TenantScope, id: u64, asked: bool) -> impl Future<Output = laravel::Result<()>> + Send;
 
     fn pins(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<Vec<MachinePin>>> + Send;
 
@@ -125,6 +156,20 @@ pub trait MachineRepository: Send + Sync {
         employee_id: u64,
         pin: Option<&str>,
     ) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// Every saved export layout, by name.
+    fn profiles(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<Vec<LogProfile>>> + Send;
+
+    /// Keeps a layout under the name, in place of the one already there.
+    fn save_profile(
+        &self,
+        scope: TenantScope,
+        name: &str,
+        mapping: &LogMapping,
+    ) -> impl Future<Output = laravel::Result<LogProfile>> + Send;
+
+    /// False when there was none.
+    fn remove_profile(&self, scope: TenantScope, id: u64) -> impl Future<Output = laravel::Result<bool>> + Send;
 }
 
 pub trait SwapRepository: Send + Sync {
@@ -214,6 +259,9 @@ pub trait PunchRepository: Send + Sync {
         note: Option<&str>,
     ) -> impl Future<Output = laravel::Result<bool>> + Send;
 
+    /// Stops one waiting for review without anyone having decided it. False when it no longer waits.
+    fn release(&self, scope: TenantScope, id: u64) -> impl Future<Output = laravel::Result<bool>> + Send;
+
     /// Makes one person's punches take turns until the transaction ends.
     fn lock(&self, scope: TenantScope, employee_id: u64) -> impl Future<Output = laravel::Result<()>> + Send;
 
@@ -290,4 +338,49 @@ pub trait CorrectionRepository: Send + Sync {
         by_sub: &str,
         note: Option<&str>,
     ) -> impl Future<Output = laravel::Result<bool>> + Send;
+}
+
+pub trait KioskRepository: Send + Sync {
+    /// Every kiosk, retired ones included, by name.
+    fn kiosks(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<Vec<Kiosk>>> + Send;
+
+    fn find(&self, scope: TenantScope, id: u64) -> impl Future<Output = laravel::Result<Option<Kiosk>>> + Send;
+
+    fn add(
+        &self,
+        scope: TenantScope,
+        name: &str,
+        site_id: u64,
+        policy: FacePolicy,
+    ) -> impl Future<Output = laravel::Result<Kiosk>> + Send;
+
+    fn change(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        name: &str,
+        policy: FacePolicy,
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    fn archive(&self, scope: TenantScope, id: u64) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// Records that the kiosk was just heard from.
+    fn seen(&self, scope: TenantScope, id: u64) -> impl Future<Output = laravel::Result<()>> + Send;
+}
+
+pub trait FaceRepository: Send + Sync {
+    /// Every face kept, by when it was enrolled.
+    fn all(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<Vec<StoredFace>>> + Send;
+
+    fn of(
+        &self,
+        scope: TenantScope,
+        employee_id: u64,
+    ) -> impl Future<Output = laravel::Result<Option<StoredFace>>> + Send;
+
+    /// Keeps the face, in place of the one kept for the person before.
+    fn keep(&self, scope: TenantScope, face: &StoredFace) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// Whether there was one to remove.
+    fn remove(&self, scope: TenantScope, employee_id: u64) -> impl Future<Output = laravel::Result<bool>> + Send;
 }

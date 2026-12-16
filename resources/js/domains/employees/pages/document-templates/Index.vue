@@ -55,6 +55,7 @@ const guide = {
         'Templat adalah naskah kontrak atau surat peringatan yang dipakai berulang.',
         'Tekan Tambah templat, tulis naskahnya, dan sisipkan isian seperti {{full_name}} di tempat datanya berbeda tiap orang.',
         'Untuk memakainya, buka halaman seorang karyawan, bagian Tanda tangan dokumen.',
+        'Isian gaji dan batas jawaban offer hanya terisi pada offer rekrutmen, bukan pada dokumen karyawan.',
         'Mengubah atau menghapus templat tidak mengubah dokumen yang sudah dibuat.',
     ],
 };

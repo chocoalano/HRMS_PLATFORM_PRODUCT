@@ -192,7 +192,11 @@ pub fn evaluate(
         let (start, end) = hours.bounds(entry.work_date, zone)?;
         let of_entry = || counted.iter().filter(|punch| punch.entry_id == Some(entry.id));
         let came = of_entry().find(|punch| punch.direction == Direction::In);
-        let left = of_entry().rfind(|punch| punch.direction == Direction::Out);
+        // With no departure on record, a later arrival is one: a machine's logs can reach us out of
+        // order, and the first of them was taken for the start.
+        let left = of_entry()
+            .rfind(|punch| punch.direction == Direction::Out)
+            .or_else(|| of_entry().rfind(|punch| came.is_some_and(|came| punch.at > came.at)));
         let status = if of_entry().any(|punch| punch.review == Review::Pending) {
             SessionStatus::InReview
         } else {
@@ -218,7 +222,22 @@ pub fn evaluate(
     }
 
     let mut open: Option<(&Punched, Session)> = None;
-    for punch in counted.iter().filter(|punch| punch.entry_id.is_none()) {
+    // The last session without a shift that has been left, which a later departure lengthens.
+    let mut ended: Option<usize> = None;
+    for &punch in counted.iter().filter(|punch| punch.entry_id.is_none()) {
+        let closes = open.as_ref().is_some_and(|(opened, _)| {
+            punch.direction == Direction::Out
+                || (punch.work_date == opened.work_date
+                    && punch.at > opened.at
+                    && punch.at.as_second() - opened.at.as_second() < UNSCHEDULED_HOURS * 3600)
+        });
+        if closes && let Some((opened, mut one)) = open.take() {
+            one.clock_out = Some(punch.at);
+            one.status = left(punch.review == Review::Pending || opened.review == Review::Pending);
+            ended = Some(sessions.len());
+            sessions.push((one.clock_in, one));
+            continue;
+        }
         match punch.direction {
             Direction::In => {
                 if let Some((_, one)) = open.take() {
@@ -227,21 +246,22 @@ pub fn evaluate(
                 let mut one = session(punch.work_date, None, SessionStatus::Working);
                 one.clock_in = Some(punch.at);
                 open = Some((punch, one));
+                ended = None;
             }
             Direction::Out => {
-                let (opened, mut one) = open.take().map_or(
-                    (None, session(punch.work_date, None, SessionStatus::Present)),
-                    |(opened, one)| (Some(opened), one),
-                );
-                one.clock_out = Some(punch.at);
-                let waiting =
-                    punch.review == Review::Pending || opened.is_some_and(|one| one.review == Review::Pending);
-                one.status = if waiting {
-                    SessionStatus::InReview
-                } else {
-                    SessionStatus::Present
-                };
-                sessions.push((one.clock_in.or(one.clock_out), one));
+                let waiting = punch.review == Review::Pending;
+                match ended.map(|at| &mut sessions[at].1) {
+                    Some(one) if one.work_date == punch.work_date => {
+                        one.clock_out = Some(punch.at);
+                        one.status = left(waiting || one.status == SessionStatus::InReview);
+                    }
+                    _ => {
+                        let mut one = session(punch.work_date, None, left(waiting));
+                        one.clock_out = Some(punch.at);
+                        ended = Some(sessions.len());
+                        sessions.push((one.clock_out, one));
+                    }
+                }
             }
         }
     }
@@ -298,6 +318,15 @@ impl Session {
         let tolerated = due.checked_add(i64::from(hours.tolerance_minutes).minutes())?;
 
         Ok(self.status == SessionStatus::Upcoming && self.clock_in.is_none() && now > tolerated)
+    }
+}
+
+/// What a session that has been left amounts to.
+fn left(waiting: bool) -> SessionStatus {
+    if waiting {
+        SessionStatus::InReview
+    } else {
+        SessionStatus::Present
     }
 }
 

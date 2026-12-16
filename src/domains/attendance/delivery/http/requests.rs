@@ -1,5 +1,7 @@
 //! What attendance's forms send.
 
+use std::net::IpAddr;
+
 use laravel::http::UploadedFile;
 use laravel::prelude::*;
 use laravel::time::Timestamp;
@@ -7,8 +9,9 @@ use laravel::time::civil::Date;
 use laravel::validation::ValidatesRequest;
 
 use crate::domains::attendance::{
-    ClockCommand, CorrectionCommand, Direction, Evidence, FillRoster, Hours, Point, Reading, ReadingFault,
-    ShiftDetails, SiteDetails, Source, Zone, direction_of, minute_of,
+    AccessPoint, ClockCommand, Connection, CorrectionCommand, Direction, Evidence, FacePolicy, FillRoster, Hours,
+    Identifier, NetworkRule, Point, Reading, ReadingFault, ShiftDetails, SiteDetails, SiteNetwork, Source, Zone,
+    direction_of, minute_of,
 };
 use crate::shared::auth::access::permission;
 use crate::shared::tenancy::workspace::Workspace;
@@ -51,6 +54,21 @@ pub struct SiteForm {
         one_of("wib", "wita", "wit").message("Zona waktu tidak valid.")
     )]
     pub zone: String,
+    #[validate(max_length(2000).message("Daftar IP terlalu panjang."), label = "Daftar IP")]
+    pub allowed_networks: Option<String>,
+    #[validate(max_items(20).message("Paling banyak :max Wi-Fi."), label = "Wi-Fi")]
+    pub wifi: Option<Vec<WifiForm>>,
+    #[validate(one_of("review", "block").message("Pilihan tidak valid."))]
+    pub network_rule: Option<String>,
+}
+
+/// One Wi-Fi of a site.
+#[laravel::input]
+pub struct WifiForm {
+    #[validate(max_length(32).message("Nama Wi-Fi paling banyak :max karakter."), label = "Nama Wi-Fi")]
+    pub ssid: Option<String>,
+    #[validate(max_length(17).message("BSSID berbentuk aa:bb:cc:dd:ee:ff."), label = "BSSID")]
+    pub bssid: Option<String>,
 }
 
 impl SiteForm {
@@ -64,11 +82,166 @@ impl SiteForm {
             },
             radius_m: u32::try_from(self.radius_m).expect("validated"),
             zone: Zone::parse(&self.zone).expect("validated"),
+            network: SiteNetwork {
+                addresses: self.allowed_networks.unwrap_or_default(),
+                wifi: self
+                    .wifi
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|one| AccessPoint {
+                        ssid: one.ssid,
+                        bssid: one.bssid,
+                    })
+                    .collect(),
+                rule: match self.network_rule.as_deref() {
+                    Some("block") => NetworkRule::Block,
+                    _ => NetworkRule::Review,
+                },
+            },
         }
     }
 }
 
 impl ValidatesRequest for SiteForm {
+    async fn authorize(request: &Request) -> laravel::Result<bool> {
+        Workspace::allows_company_wide(request, permission::ATTENDANCE_MANAGE).await
+    }
+}
+
+/// A kiosk to register: where it stands, and whether it compares faces.
+#[laravel::input]
+pub struct KioskForm {
+    #[validate(
+        required.message("Isi nama kiosk."),
+        max_length(100).message("Nama paling banyak :max karakter."),
+        label = "Nama kiosk"
+    )]
+    pub name: String,
+    #[validate(required.message("Pilih lokasinya."), invalid = "Lokasi tidak valid.", label = "Lokasi")]
+    pub site_id: u64,
+    #[validate(one_of("photo", "verify").message("Pilihan tidak valid."))]
+    pub face_policy: Option<String>,
+}
+
+impl KioskForm {
+    pub fn policy(&self) -> FacePolicy {
+        match self.face_policy.as_deref() {
+            Some("verify") => FacePolicy::Verify,
+            _ => FacePolicy::Photo,
+        }
+    }
+}
+
+impl ValidatesRequest for KioskForm {
+    async fn authorize(request: &Request) -> laravel::Result<bool> {
+        Workspace::allows_company_wide(request, permission::ATTENDANCE_MANAGE).await
+    }
+}
+
+/// What may change of a kiosk. Where it stands does not: register another there.
+#[laravel::input]
+pub struct KioskChangeForm {
+    #[validate(
+        required.message("Isi nama kiosk."),
+        max_length(100).message("Nama paling banyak :max karakter."),
+        label = "Nama kiosk"
+    )]
+    pub name: String,
+    #[validate(one_of("photo", "verify").message("Pilihan tidak valid."))]
+    pub face_policy: Option<String>,
+}
+
+impl KioskChangeForm {
+    pub fn policy(&self) -> FacePolicy {
+        match self.face_policy.as_deref() {
+            Some("verify") => FacePolicy::Verify,
+            _ => FacePolicy::Photo,
+        }
+    }
+}
+
+impl ValidatesRequest for KioskChangeForm {
+    async fn authorize(request: &Request) -> laravel::Result<bool> {
+        Workspace::allows_company_wide(request, permission::ATTENDANCE_MANAGE).await
+    }
+}
+
+/// A face to keep for someone, with the photo it is made from. The photo is not kept.
+#[laravel::input]
+pub struct FaceForm {
+    #[validate(required.message("Pilih karyawan."), invalid = "Karyawan tidak valid.", label = "Karyawan")]
+    pub employee_id: u64,
+    #[validate(
+        required.message("Pilih foto wajah."),
+        mimes("jpg", "png").message("Foto harus JPG atau PNG."),
+        max_kilobytes(3072).message("Ukuran foto paling besar 3 MB."),
+        invalid = "Pilih foto wajah.",
+        label = "Foto"
+    )]
+    pub photo: UploadedFile,
+    /// That the person said yes to having their face kept.
+    pub consent: Option<bool>,
+}
+
+impl ValidatesRequest for FaceForm {
+    async fn authorize(request: &Request) -> laravel::Result<bool> {
+        Workspace::allows_company_wide(request, permission::ATTENDANCE_MANAGE).await
+    }
+}
+
+/// A tap at a kiosk. The kiosk has no account: its token was checked before this was read.
+#[laravel::input]
+pub struct KioskTapForm {
+    #[validate(max_length(32).message("PIN terlalu panjang."), label = "PIN")]
+    pub pin: Option<String>,
+    #[validate(max_length(400).message("Kode terlalu panjang."), label = "Kode")]
+    pub code: Option<String>,
+    #[validate(one_of("in", "out").message("Arah harus `in` atau `out`."))]
+    pub direction: Option<String>,
+    #[validate(
+        required.message("Kirim foto wajah di field `photo`."),
+        mimes("jpg", "png").message("Foto harus JPG atau PNG."),
+        max_kilobytes(3072).message("Ukuran foto paling besar 3 MB."),
+        invalid = "Kirim foto wajah di field `photo`.",
+        label = "Foto"
+    )]
+    pub photo: UploadedFile,
+}
+
+impl KioskTapForm {
+    /// What says who it is: the PIN, or the code. One of them, and not both.
+    pub fn who(&self) -> Option<Identifier<'_>> {
+        match (self.pin.as_deref(), self.code.as_deref()) {
+            (Some(pin), None) if !pin.trim().is_empty() => Some(Identifier::Pin(pin.trim())),
+            (None, Some(code)) if !code.trim().is_empty() => Some(Identifier::Code(code.trim())),
+            _ => None,
+        }
+    }
+
+    pub fn direction(&self) -> Option<Direction> {
+        match self.direction.as_deref() {
+            Some("in") => Some(Direction::In),
+            Some("out") => Some(Direction::Out),
+            _ => None,
+        }
+    }
+}
+
+impl ValidatesRequest for KioskTapForm {
+    // Whoever calls was admitted by the kiosk's token before the body was read.
+    async fn authorize(_: &Request) -> laravel::Result<bool> {
+        Ok(true)
+    }
+}
+
+/// The addresses and ranges every site accepts besides its own.
+#[laravel::input]
+pub struct CompanyNetworksForm {
+    #[validate(max_length(2000).message("Daftar IP terlalu panjang."), label = "Daftar IP")]
+    pub allowed_networks: Option<String>,
+}
+
+impl ValidatesRequest for CompanyNetworksForm {
     async fn authorize(request: &Request) -> laravel::Result<bool> {
         Workspace::allows_company_wide(request, permission::ATTENDANCE_MANAGE).await
     }
@@ -290,7 +463,7 @@ pub struct PunchForm {
 }
 
 impl PunchForm {
-    pub async fn command(self, direction: Direction) -> laravel::Result<ClockCommand> {
+    pub async fn command(self, direction: Direction, ip: IpAddr) -> laravel::Result<ClockCommand> {
         Ok(ClockCommand {
             direction,
             source: if self.offline.unwrap_or_default() {
@@ -304,6 +477,8 @@ impl PunchForm {
             },
             accuracy_m: self.accuracy,
             mocked: false,
+            connection: Connection::new(ip, None, None),
+            kiosk: None,
             reason: self.reason,
             device_at: self.device_at.and_then(|at| at.parse::<Timestamp>().ok()),
             client_key: self.client_key,
@@ -438,12 +613,43 @@ pub struct MachineForm {
     pub name: String,
     #[validate(required.message("Pilih lokasinya."), invalid = "Lokasi tidak valid.", label = "Lokasi")]
     pub site_id: u64,
+    /// Given for a machine that sends on its own.
+    #[validate(max_length(40).message("Nomor seri paling banyak :max karakter."), label = "Nomor seri")]
+    pub serial_number: Option<String>,
+    #[validate(max_length(500).message("Daftar jaringan terlalu panjang."), label = "Jaringan yang diizinkan")]
+    pub allowed_networks: Option<String>,
+    pub reads_status: Option<bool>,
 }
 
 impl ValidatesRequest for MachineForm {
     async fn authorize(request: &Request) -> laravel::Result<bool> {
         Workspace::allows_company_wide(request, permission::ATTENDANCE_MANAGE).await
     }
+}
+
+#[laravel::input]
+pub struct MachineSettingsForm {
+    #[validate(max_length(40).message("Nomor seri paling banyak :max karakter."), label = "Nomor seri")]
+    pub serial_number: Option<String>,
+    #[validate(max_length(500).message("Daftar jaringan terlalu panjang."), label = "Jaringan yang diizinkan")]
+    pub allowed_networks: Option<String>,
+    pub reads_status: Option<bool>,
+}
+
+impl ValidatesRequest for MachineSettingsForm {
+    async fn authorize(request: &Request) -> laravel::Result<bool> {
+        Workspace::allows_company_wide(request, permission::ATTENDANCE_MANAGE).await
+    }
+}
+
+/// What a machine that sends on its own says in the address it calls.
+#[laravel::query]
+pub struct DeviceQuery {
+    #[serde(rename = "SN")]
+    pub serial: Option<String>,
+    pub table: Option<String>,
+    #[serde(rename = "Stamp")]
+    pub stamp: Option<String>,
 }
 
 #[laravel::input]
@@ -465,11 +671,34 @@ pub struct MachineLogForm {
     pub site_id: u64,
     #[validate(
         required.message("Pilih berkas log."),
-        max_kilobytes(2048).message("Ukuran berkas paling besar 2 MB."),
+        max_kilobytes(5120).message("Ukuran berkas paling besar 5 MB."),
         invalid = "Berkas tidak bisa dibaca.",
         label = "Berkas"
     )]
     pub file: UploadedFile,
+    pub profile_id: Option<u64>,
+    /// The column mapping as JSON, when it is said with the upload.
+    #[validate(max_length(4000).message("Pemetaan kolom terlalu panjang."), label = "Pemetaan kolom")]
+    pub mapping: Option<String>,
+    #[validate(max_length(100).message("Nama paling banyak :max karakter."), label = "Nama profil")]
+    pub save_as: Option<String>,
+}
+
+#[laravel::input]
+pub struct MachineLogPreviewForm {
+    #[validate(
+        required.message("Pilih berkas log."),
+        max_kilobytes(5120).message("Ukuran berkas paling besar 5 MB."),
+        invalid = "Berkas tidak bisa dibaca.",
+        label = "Berkas"
+    )]
+    pub file: UploadedFile,
+}
+
+impl ValidatesRequest for MachineLogPreviewForm {
+    async fn authorize(request: &Request) -> laravel::Result<bool> {
+        Workspace::allows_company_wide(request, permission::ATTENDANCE_MANAGE).await
+    }
 }
 
 impl ValidatesRequest for MachineLogForm {
@@ -490,7 +719,9 @@ pub struct MachineBatch {
 pub struct MachineLine {
     pub pin: String,
     pub at: String,
-    pub direction: String,
+    /// Left out when the machine does not say.
+    #[serde(default)]
+    pub direction: Option<String>,
 }
 
 impl MachineBatch {
@@ -502,11 +733,16 @@ impl MachineBatch {
             .enumerate()
             .map(|(index, one)| {
                 let reading = || {
+                    let direction = match one.direction.as_deref().map(str::trim) {
+                        None | Some("") => None,
+                        Some(word) => Some(direction_of(word)?),
+                    };
+
                     Some(Reading {
                         line: index + 1,
                         pin: one.pin.trim().to_owned(),
                         at: one.at.parse::<Timestamp>().ok()?,
-                        direction: direction_of(&one.direction)?,
+                        direction,
                     })
                 };
 
@@ -560,13 +796,18 @@ pub struct ApiPunchForm {
     pub reason: Option<String>,
     /// The device reports that its location was made up.
     pub mocked: Option<bool>,
+    /// The Wi-Fi the phone is on, when its system says.
+    #[validate(max_length(64).message("Nama Wi-Fi terlalu panjang."), label = "Nama Wi-Fi")]
+    pub wifi_ssid: Option<String>,
+    #[validate(max_length(32).message("BSSID terlalu panjang."), label = "BSSID")]
+    pub wifi_bssid: Option<String>,
     pub device_at: Option<String>,
     /// Kept on the device while there was no connection; `device_at` then says when.
     pub offline: Option<bool>,
 }
 
 impl ApiPunchForm {
-    pub async fn command(self, direction: Direction, client_key: String) -> laravel::Result<ClockCommand> {
+    pub async fn command(self, direction: Direction, client_key: String, ip: IpAddr) -> laravel::Result<ClockCommand> {
         Ok(ClockCommand {
             direction,
             source: if self.offline.unwrap_or_default() {
@@ -580,6 +821,8 @@ impl ApiPunchForm {
             },
             accuracy_m: self.accuracy,
             mocked: self.mocked.unwrap_or_default(),
+            connection: Connection::new(ip, self.wifi_ssid.as_deref(), self.wifi_bssid.as_deref()),
+            kiosk: None,
             reason: self.reason,
             device_at: self.device_at.and_then(|at| at.parse::<Timestamp>().ok()),
             client_key,

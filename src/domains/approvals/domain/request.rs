@@ -9,15 +9,40 @@ use serde::{Deserialize, Serialize};
 pub enum Subject {
     Leave,
     Overtime,
+    Reimbursement,
+    CashAdvance,
+    /// People to be hired, answered before recruitment may start.
+    Requisition,
+    /// Pay offered above what a requisition agreed to, answered before the offer may be sent.
+    Offer,
 }
 
 impl Subject {
-    pub const ALL: [Self; 2] = [Self::Leave, Self::Overtime];
+    pub const ALL: [Self; 6] = [
+        Self::Leave,
+        Self::Overtime,
+        Self::Reimbursement,
+        Self::CashAdvance,
+        Self::Requisition,
+        Self::Offer,
+    ];
 
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Leave => "leave",
             Self::Overtime => "overtime",
+            Self::Reimbursement => "reimbursement",
+            Self::CashAdvance => "cash_advance",
+            Self::Requisition => "requisition",
+            Self::Offer => "offer",
+        }
+    }
+
+    /// The kind whose rule says who answers this one.
+    pub const fn ruled_by(self) -> Self {
+        match self {
+            Self::Offer => Self::Requisition,
+            other => other,
         }
     }
 
@@ -165,6 +190,9 @@ pub struct Request {
     /// Where the paper that backs it can be read.
     pub evidence_url: Option<String>,
     pub checks: Vec<Check>,
+    /// The most an answer may agree to, for the kinds of request that are about a sum: an approver
+    /// may agree to less than was asked, never more.
+    pub adjustable: Option<i64>,
     pub state: State,
     pub terms: Terms,
     /// By level, the first first.
@@ -192,6 +220,7 @@ pub struct NewRequest {
     pub detail: String,
     pub evidence_url: Option<String>,
     pub checks: Vec<Check>,
+    pub adjustable: Option<i64>,
 }
 
 /// Who is looking: their own record, and the kinds of request they keep for HR.

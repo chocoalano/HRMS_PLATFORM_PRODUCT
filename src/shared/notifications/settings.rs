@@ -22,10 +22,10 @@ pub struct Company {
 pub fn kind_of(link: Option<&str>) -> &'static str {
     match link.unwrap_or_default() {
         // `/employees` itself is where a turn nobody may answer is sent.
-        "/approvals" | "/attendance/approvals" | "/employment-approvals" | "/profile-changes" | "/employees" => {
-            "approvals"
-        }
-        "/dashboard" | "/profile" => "decisions",
+        "/approvals" | "/attendance/approvals" | "/employment-approvals" | "/profile-changes" | "/people"
+        // Where a turn nobody could answer used to be sent.
+        | "/employees" => "approvals",
+        "/dashboard" | "/profile" | "/employment-approvals#decided" => "decisions",
         "/announcements" => "announcements",
         link if link.starts_with("/attendance") => "attendance",
         _ => "other",

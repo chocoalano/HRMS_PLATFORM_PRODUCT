@@ -8,6 +8,8 @@ pub const CHANGED: &str = "hrms.organization.changed.v1";
 pub const LINE_CHANGED: &str = "hrms.organization.reporting_line_changed.v1";
 /// An announcement became visible to those it is meant for.
 pub const ANNOUNCED: &str = "hrms.organization.announcement_published.v1";
+/// The time zone the company's calendar days are read by changed.
+pub const TIME_ZONE_CHANGED: &str = "hrms.organization.time_zone_changed.v1";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuditAction {
@@ -25,6 +27,7 @@ pub enum AuditAction {
     AnnouncementSaved,
     AnnouncementPublished,
     AnnouncementWithdrawn,
+    TimeZoneChanged,
 }
 
 impl AuditAction {
@@ -44,6 +47,7 @@ impl AuditAction {
             Self::AnnouncementSaved => "organization.announcement_saved",
             Self::AnnouncementPublished => "organization.announcement_published",
             Self::AnnouncementWithdrawn => "organization.announcement_withdrawn",
+            Self::TimeZoneChanged => "organization.time_zone_changed",
         }
     }
 }

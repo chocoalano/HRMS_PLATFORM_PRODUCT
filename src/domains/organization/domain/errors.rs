@@ -57,3 +57,13 @@ pub enum AnnouncementRefusal {
     PollLocked,
     UnknownOption,
 }
+
+/// Why the company's time zone would not change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ZoneRefusal {
+    /// Not the name of a place in the IANA database.
+    Unknown,
+    /// Periods are locked or exported and not yet acknowledged, and the person has not said they
+    /// know what a change does to them. The number is how many.
+    PeriodsFixed(usize),
+}

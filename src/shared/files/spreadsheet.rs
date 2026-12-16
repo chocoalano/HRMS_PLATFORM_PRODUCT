@@ -3,7 +3,9 @@ use std::fmt;
 use std::io::{self, Cursor, Read};
 use std::path::Path;
 
-use calamine::{Data, Reader, Xlsx};
+use calamine::{Data, Reader, Xls, Xlsx};
+use laravel::time::ToSpan;
+use laravel::time::civil::DateTime;
 use rust_xlsxwriter::Workbook;
 use zip::ZipArchive;
 
@@ -164,6 +166,172 @@ fn first_sheet_rows(bytes: &[u8]) -> Option<Vec<SheetRow>> {
             })
             .collect(),
     )
+}
+
+/// A cell of a table whose dates keep their time of day.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TableCell {
+    Text(String),
+    Moment(DateTime),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableRow {
+    /// As a spreadsheet counts them, from 1.
+    pub number: usize,
+    pub cells: Vec<TableCell>,
+}
+
+/// What a file is, by how it begins: machines often name their text exports `.xls`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileKind {
+    Xlsx,
+    Xls,
+    Text,
+}
+
+pub fn file_kind(bytes: &[u8]) -> FileKind {
+    if bytes.starts_with(b"PK\x03\x04") {
+        FileKind::Xlsx
+    } else if bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0]) {
+        FileKind::Xls
+    } else {
+        FileKind::Text
+    }
+}
+
+/// The first `limit` rows that are not blank, of the first sheet of an xlsx or xls workbook, or of
+/// a text file parted by `,`, `;` or tabs. An xlsx is read cell by cell; an xls has to be held
+/// whole, so its size is the caller's to bound.
+pub fn read_table(bytes: &[u8], limit: usize) -> Result<Vec<TableRow>, SheetError> {
+    match file_kind(bytes) {
+        FileKind::Text => text_table(bytes, limit),
+        // As above: a reader that trips over an upload must not take the request down.
+        FileKind::Xlsx => std::panic::catch_unwind(|| {
+            check_unpacked_size(bytes)?;
+            xlsx_table(bytes, limit).ok_or_else(unreadable_workbook)
+        })
+        .unwrap_or_else(|_| Err(unreadable_workbook())),
+        FileKind::Xls => std::panic::catch_unwind(|| xls_table(bytes, limit).ok_or_else(unreadable_workbook))
+            .unwrap_or_else(|_| Err(unreadable_workbook())),
+    }
+}
+
+fn xlsx_table(bytes: &[u8], limit: usize) -> Option<Vec<TableRow>> {
+    let mut workbook = Xlsx::new(Cursor::new(bytes)).ok()?;
+    let name = workbook.sheet_names().into_iter().next()?;
+    let mut cells = workbook.worksheet_cells_reader(&name).ok()?;
+
+    let mut rows: BTreeMap<u32, Vec<TableCell>> = BTreeMap::new();
+    while let Some(cell) = cells.next_cell().ok()? {
+        let (row, column) = cell.get_position();
+        let column = column as usize;
+        let value = table_cell(&Data::from(cell.get_value().clone()));
+        if column >= MAX_COLUMNS || value == TableCell::Text(String::new()) {
+            continue;
+        }
+        if !rows.contains_key(&row) && rows.len() == limit {
+            break;
+        }
+        let values = rows.entry(row).or_default();
+        if values.len() <= column {
+            values.resize(column + 1, TableCell::Text(String::new()));
+        }
+        values[column] = value;
+    }
+
+    Some(
+        rows.into_iter()
+            .map(|(row, cells)| TableRow {
+                number: row as usize + 1,
+                cells,
+            })
+            .collect(),
+    )
+}
+
+fn xls_table(bytes: &[u8], limit: usize) -> Option<Vec<TableRow>> {
+    let mut workbook = Xls::new(Cursor::new(bytes)).ok()?;
+    let name = workbook.sheet_names().into_iter().next()?;
+    let range = workbook.worksheet_range(&name).ok()?;
+    let first = range.start().map_or(0, |(row, _)| row as usize);
+    let left = range.start().map_or(0, |(_, column)| column as usize);
+
+    Some(
+        range
+            .rows()
+            .enumerate()
+            .map(|(at, row)| {
+                let mut cells = vec![TableCell::Text(String::new()); left.min(MAX_COLUMNS)];
+                cells.extend(row.iter().take(MAX_COLUMNS.saturating_sub(left)).map(table_cell));
+
+                TableRow {
+                    number: first + at + 1,
+                    cells,
+                }
+            })
+            .filter(|row| row.cells.iter().any(|cell| *cell != TableCell::Text(String::new())))
+            .take(limit)
+            .collect(),
+    )
+}
+
+fn text_table(bytes: &[u8], limit: usize) -> Result<Vec<TableRow>, SheetError> {
+    let unreadable = || SheetError("File teks tidak dapat dibaca. Simpan dengan enkode UTF-8.".to_owned());
+    let bytes = bytes.strip_prefix("\u{FEFF}".as_bytes()).unwrap_or(bytes);
+    let header = bytes
+        .split(|byte| *byte == b'\n')
+        .find(|line| !line.trim_ascii().is_empty());
+    let parted_by_tabs = header.is_some_and(|line| line.contains(&b'\t'));
+    let mut reader = csv::ReaderBuilder::new()
+        .has_headers(false)
+        .flexible(true)
+        .delimiter(if parted_by_tabs { b'\t' } else { delimiter(bytes) })
+        .from_reader(bytes);
+
+    let mut rows = Vec::new();
+    for record in reader.records() {
+        let record = record.map_err(|_| unreadable())?;
+        let number = first_line(bytes, record.position());
+        let cells: Vec<String> = record.iter().map(plain).collect();
+        if cells.iter().all(String::is_empty) {
+            continue;
+        }
+        rows.push(TableRow {
+            number,
+            cells: cells.into_iter().take(MAX_COLUMNS).map(TableCell::Text).collect(),
+        });
+        if rows.len() == limit {
+            break;
+        }
+    }
+
+    Ok(rows)
+}
+
+fn table_cell(cell: &Data) -> TableCell {
+    let moment = match cell {
+        Data::DateTime(value) if value.is_datetime() => {
+            let (year, month, day, hour, minute, second, milli) = value.to_ymd_hms_milli();
+            let whole = DateTime::new(
+                i16::try_from(year).unwrap_or_default(),
+                i8::try_from(month).unwrap_or_default(),
+                i8::try_from(day).unwrap_or_default(),
+                i8::try_from(hour).unwrap_or_default(),
+                i8::try_from(minute).unwrap_or_default(),
+                i8::try_from(second).unwrap_or_default(),
+                0,
+            );
+            // Excel keeps a time as a fraction of a day, which can fall a hair short of the second.
+            whole
+                .and_then(|at| at.checked_add(i64::from(milli >= 500).seconds()))
+                .ok()
+        }
+        Data::DateTimeIso(text) => text.parse::<DateTime>().ok(),
+        _ => None,
+    };
+
+    moment.map_or_else(|| TableCell::Text(cell_text(cell)), TableCell::Moment)
 }
 
 fn unreadable_workbook() -> SheetError {

@@ -136,3 +136,35 @@ fn the_other_half_of_a_half_day_is_still_due() {
     assert!(!waiting.overdue(at(MONDAY, "12:40"), Zone::Wib).unwrap());
     assert!(waiting.overdue(at(MONDAY, "12:41"), Zone::Wib).unwrap());
 }
+
+#[test]
+fn with_no_departure_a_later_arrival_is_read_as_one() {
+    let taps = [
+        punch(Direction::In, "07:55", Review::None),
+        punch(Direction::In, "17:05", Review::None),
+    ];
+
+    let session = day(due(Some(morning())), &taps, at(MONDAY, "18:00"));
+
+    assert_eq!(session.status, SessionStatus::Present);
+    assert_eq!(session.clock_out, Some(at(MONDAY, "17:05")));
+}
+
+#[test]
+fn without_a_shift_later_departures_lengthen_the_same_stretch() {
+    let loose = |direction, time| Punched {
+        entry_id: None,
+        ..punch(direction, time, Review::None)
+    };
+    let taps = [
+        loose(Direction::In, "08:00"),
+        loose(Direction::Out, "12:00"),
+        loose(Direction::Out, "17:00"),
+    ];
+
+    let sessions = evaluate(&[], &taps, at(MONDAY, "18:00"), Zone::Wib).unwrap();
+
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(sessions[0].clock_in, Some(at(MONDAY, "08:00")));
+    assert_eq!(sessions[0].clock_out, Some(at(MONDAY, "17:00")));
+}

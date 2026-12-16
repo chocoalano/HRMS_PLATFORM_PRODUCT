@@ -81,6 +81,16 @@ impl PunchRepository for PostgresPunchRepository {
         Ok(rows.into_iter().map(Punch::from).collect())
     }
 
+    async fn release(&self, scope: TenantScope, id: u64) -> laravel::Result<bool> {
+        let row = PunchRow::tenant_id.eq(scope.id()) & PunchRow::id.eq(id) & PunchRow::review.eq(Review::Pending);
+        let changed = update!(PunchRow::query().filter(row) {
+            review: Review::None,
+        })
+        .await?;
+
+        Ok(changed > 0)
+    }
+
     async fn review(
         &self,
         scope: TenantScope,
@@ -139,6 +149,13 @@ impl PunchRepository for PostgresPunchRepository {
             unscheduled: punch.unscheduled,
             low_accuracy: punch.low_accuracy,
             mocked: punch.mocked,
+            ip: punch.connection.ip.map(|ip| ip.to_string()),
+            wifi_ssid: punch.connection.ssid,
+            wifi_bssid: punch.connection.bssid,
+            on_network: punch.on_network,
+            kiosk_id: punch.kiosk_id,
+            face_status: punch.face.map(|face| face.status),
+            face_similarity: punch.face.and_then(|face| face.similarity),
             reason: punch.reason,
             review: punch.review,
             selfie_path: punch.selfie_path,

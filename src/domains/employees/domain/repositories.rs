@@ -17,6 +17,7 @@ use super::{Evidence, ProfileChange, ProfileRequest, ProfileRequestState};
 use super::{SignatureRequest, SignatureState, Template, TemplateDetails};
 use crate::domains::employees::domain::{OffboardingItem, Tick};
 use crate::domains::organization::Approval;
+use crate::shared::tenancy::branch_access::Seen;
 use crate::shared::tenancy::{Tenant, TenantScope};
 use laravel::time::civil::Date;
 
@@ -263,6 +264,9 @@ pub trait AccountDirectory: Send + Sync {
     /// The live, verified accounts with this email, lowercased.
     fn verified_with_email(&self, email: &str) -> impl Future<Output = laravel::Result<Vec<Account>>> + Send;
 
+    /// Whether the person may be told things of the tenant now: let in, and able to sign in.
+    fn may_be_told(&self, scope: TenantScope, user_id: u64) -> impl Future<Output = laravel::Result<bool>> + Send;
+
     /// Whether the platform still lets the person into the tenant.
     fn is_member(&self, scope: TenantScope, user_id: u64) -> impl Future<Output = laravel::Result<bool>> + Send;
 
@@ -310,6 +314,13 @@ pub trait PermissionRepository: Send + Sync {
 
     /// The tenant's people who hold the permission there and whose account is not suspended.
     fn holding(&self, tenant: &Tenant, permission: &str) -> impl Future<Output = laravel::Result<Vec<Account>>> + Send;
+
+    /// The same, with those limited to some branches, each with the employees they see.
+    fn holding_anywhere(
+        &self,
+        tenant: &Tenant,
+        permission: &str,
+    ) -> impl Future<Output = laravel::Result<Vec<(Account, Seen)>>> + Send;
 
     /// Makes the tenant ready to hold access. Call it before the transaction that changes it.
     fn prepare(&self, tenant: &Tenant) -> impl Future<Output = laravel::Result<()>> + Send;
@@ -659,6 +670,9 @@ pub trait ExportRequestRepository: Send + Sync {
         scope: TenantScope,
         limit: u64,
     ) -> impl Future<Output = laravel::Result<Vec<IdentityRequest>>> + Send;
+
+    /// Those nobody has decided, the oldest first.
+    fn pending(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<Vec<IdentityRequest>>> + Send;
 
     /// `false` when it has been decided already.
     fn decide(

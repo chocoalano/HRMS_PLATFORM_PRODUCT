@@ -13,6 +13,7 @@ use crate::domains::payroll::domain::{
     AuditAction, AuditEntry, Inputs, LATEST_CUTOFF, Pay, PayrollRefusal, Salary, Unpaid, compute, period, salary_on,
 };
 use crate::shared::auth::User;
+use crate::shared::tenancy;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
 type Done<T> = laravel::Result<Result<T, PayrollRefusal>>;
@@ -73,7 +74,7 @@ pub async fn save_cutoff(ports: &impl Ports, tenant: &Tenant, actor: &User, day:
 
 /// Everyone still employed, with the salary in force today or else the next one.
 pub async fn salaries(ports: &impl Ports, scope: TenantScope) -> laravel::Result<Vec<(Person, Option<Salary>)>> {
-    let today = laravel::now().date();
+    let today = tenancy::today();
     let mut held = by_employee(ports.payroll().salaries(scope).await?);
 
     Ok(ports

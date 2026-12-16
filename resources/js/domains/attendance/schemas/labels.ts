@@ -1,9 +1,14 @@
-import type { CorrectionStatus, SessionStatus, Zone, SwapStatus } from '../types';
+import type { CorrectionStatus, NetworkRule, SessionStatus, Zone, SwapStatus } from '../types';
 
 export const zoneLabels: Record<Zone, string> = {
     wib: 'WIB (UTC+7)',
     wita: 'WITA (UTC+8)',
     wit: 'WIT (UTC+9)',
+};
+
+export const networkRuleLabels: Record<NetworkRule, string> = {
+    review: 'Minta alasan dan tinjau dulu',
+    block: 'Tolak absennya',
 };
 
 export const sessionLabels: Record<SessionStatus, string> = {

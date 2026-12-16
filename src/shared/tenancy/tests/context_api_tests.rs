@@ -59,7 +59,7 @@ async fn a_token_answers_with_the_person_the_organization_and_their_permissions(
         .assert_header_present("x-correlation-id")
         .assert_json(json!({
             "sub": "sub-api",
-            "tenant": { "public_id": tenant_id("maju-jaya"), "name": "Maju Jaya" },
+            "tenant": { "public_id": tenant_id("maju-jaya"), "name": "Maju Jaya", "time_zone": "Asia/Jakarta" },
             "app_role": "user",
             "permissions": ["self.view", "self.update"],
         }));

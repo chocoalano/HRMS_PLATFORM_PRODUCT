@@ -8,11 +8,29 @@ use crate::domains::analytics::delivery::http::handlers::dashboards;
 use crate::domains::approvals::delivery::http::handlers::{
     approval_limits, approval_reports, approval_rules, approvals as approval_inbox,
 };
+use crate::domains::ats::delivery::http::handlers::{
+    application_moves, application_offers, application_withdrawals, applications, candidate_consent_evidence,
+    candidate_consents, candidate_cvs, candidate_import_templates, candidate_imports, candidate_merges,
+    candidate_searches, candidate_talent_pool, candidates, interview_calendars, interviews, my_interviews,
+    offer_decisions, offer_dispatches, offer_letters, offer_responses, offer_submissions, offer_withdrawals, offers,
+    pipeline_stage_orders, pipeline_stages, pipelines, requisition_decisions, requisition_status,
+    requisition_submissions, requisitions, scorecards, talent_pool,
+};
 use crate::domains::attendance::delivery::http::handlers::{
-    approvals, attendance, clock_ins, clock_outs, correction_evidence, corrections, holidays, machine_logs,
-    machine_pins, machines, punch_reviews, punch_selfies, report_recaps, reports as attendance_reports,
+    approvals, attendance, clock_ins, clock_outs, company_networks, correction_evidence, corrections, faces, holidays,
+    kiosk_tokens, kiosks, machine_log_previews, machine_log_profiles, machine_logs, machine_pins, machine_resends,
+    machines, punch_reviews, punch_selfies, report_recaps, reports as attendance_reports,
     retention as attendance_retention, roster_copies, roster_entries, rosters, setup, shifts, site_assignments, sites,
     swap_decisions, swaps, work_week,
+};
+use crate::domains::cash_advance::delivery::http::handlers::{
+    cash_advance_decisions, cash_advance_disbursements, cash_advance_policies, cash_advance_postponements,
+    cash_advance_requests, cash_advance_settlements, cash_advance_waivers, cash_advances,
+};
+use crate::domains::earned_wage::delivery::http::handlers::{
+    earned_wage_closures, earned_wage_confirmations, earned_wage_consents, earned_wage_exceptions,
+    earned_wage_exposure, earned_wage_exposure_exports, earned_wage_refreshes, earned_wage_settings,
+    earned_wage_withdrawals, earned_wages,
 };
 use crate::domains::employees::delivery::http::handlers::{
     asset_returns, assets, company_assets, document_templates, documents, employee_access, employee_access_logs,
@@ -23,6 +41,10 @@ use crate::domains::employees::delivery::http::handlers::{
     profile_change_decisions, profile_change_evidence, profile_changes, profiles, signature_dispatches,
     signature_requests,
 };
+use crate::domains::integrations::delivery::http::handlers::{
+    accounting_deliveries, accounting_delivery_resends, accounting_endpoint_tests, accounting_endpoints,
+    receipt_readers,
+};
 use crate::domains::leave::delivery::http::handlers::{
     time_off, time_off_admin, time_off_attachments, time_off_calendar, time_off_collective_days, time_off_decisions,
     time_off_grants, time_off_requests, time_off_types,
@@ -31,12 +53,26 @@ use crate::domains::organization::delivery::http::handlers::{
     announcement_attachments, announcement_publications, announcement_reads, announcement_votes, announcements,
 };
 use crate::domains::organization::delivery::http::handlers::{
-    charts, delegations, departments, organization, positions, reporting_line_decisions, reporting_lines, reports, team,
+    charts, delegations, departments, organization, positions, reporting_line_decisions, reporting_lines, reports,
+    team, time_zones,
 };
 use crate::domains::overtime::delivery::http::handlers::{
     overtime, overtime_decisions, overtime_requests, overtime_rules,
 };
-use crate::domains::payroll::delivery::http::handlers::{payroll, payroll_exports, payroll_salaries, payroll_settings};
+use crate::domains::payroll::delivery::http::handlers::{
+    payroll, payroll_acknowledgements, payroll_bpa1_files, payroll_cutoff_exports, payroll_cutoffs, payroll_exceptions,
+    payroll_export_files, payroll_exports, payroll_locks, payroll_reconciliation_files, payroll_reconciliations,
+    payroll_reopenings, payroll_report_files, payroll_reports, payroll_salaries, payroll_settings,
+    payroll_unsent_deliveries, payroll_withholding_files, payroll_withholdings, payslips,
+};
+use crate::domains::reimbursement::delivery::http::handlers::{
+    reimbursement_categories, reimbursement_claims, reimbursement_decisions, reimbursement_payments,
+    reimbursement_receipt_readings, reimbursement_receipts, reimbursements,
+};
+use crate::domains::statutory::delivery::http::handlers::{
+    statutory_default_rates, statutory_employees, statutory_holidays, statutory_rate_tables, statutory_rates,
+    statutory_settings,
+};
 use crate::shared::auth::User;
 use crate::shared::auth::handlers::{sessions, welcomes};
 use crate::shared::auth::inertia::share_auth;
@@ -133,6 +169,8 @@ pub fn routes(route: &mut Router) {
             route.get("/organization", organization::index);
             route.get("/organization/chart", charts::index);
             route.get("/organization/reports", reports::index);
+            route.get("/organization/time-zone", time_zones::show);
+            route.put("/organization/time-zone", time_zones::update);
             route.get("/team", team::index);
             route.get("/employment-approvals", employment_approvals::index);
             route.put("/employment-approvals/{change}", employment_approvals::update);
@@ -177,10 +215,175 @@ pub fn routes(route: &mut Router) {
             route.put("/overtime/request-decisions/{request}", overtime_decisions::update);
             route.put("/overtime/rules", overtime_rules::update);
 
+            route.get("/reimbursements", reimbursements::index);
+            route.post("/reimbursements/claims", reimbursement_claims::store);
+            route.delete("/reimbursements/claims/{claim}", reimbursement_claims::destroy);
+            route.get("/reimbursements/receipts/{claim}", reimbursement_receipts::show);
+            route.post(
+                "/reimbursements/receipt-readings",
+                reimbursement_receipt_readings::store,
+            );
+            route.put(
+                "/reimbursements/request-decisions/{claim}",
+                reimbursement_decisions::update,
+            );
+            route.post("/reimbursements/payments/{claim}", reimbursement_payments::store);
+            route.post("/reimbursements/categories", reimbursement_categories::store);
+            route.put(
+                "/reimbursements/categories/{category}",
+                reimbursement_categories::update,
+            );
+            route.delete(
+                "/reimbursements/categories/{category}",
+                reimbursement_categories::destroy,
+            );
+
+            route.get("/cash-advances", cash_advances::index);
+            route.post("/cash-advances/requests", cash_advance_requests::store);
+            route.delete("/cash-advances/requests/{request}", cash_advance_requests::destroy);
+            route.put(
+                "/cash-advances/request-decisions/{request}",
+                cash_advance_decisions::update,
+            );
+            route.post(
+                "/cash-advances/disbursements/{request}",
+                cash_advance_disbursements::store,
+            );
+            route.post("/cash-advances/settlements/{request}", cash_advance_settlements::store);
+            route.post(
+                "/cash-advances/postponements/{installment}",
+                cash_advance_postponements::store,
+            );
+            route.post("/cash-advances/waivers/{installment}", cash_advance_waivers::store);
+            route.put("/cash-advances/policy", cash_advance_policies::update);
+
+            route.get("/ats/requisitions", requisitions::index);
+            route.get("/ats/requisitions/{requisition}", requisitions::show);
+            route.post("/ats/requisitions", requisitions::store);
+            route.put("/ats/requisitions/{requisition}", requisitions::update);
+            route.post(
+                "/ats/requisitions/{requisition}/submission",
+                requisition_submissions::store,
+            );
+            route.put(
+                "/ats/requisition-decisions/{requisition}",
+                requisition_decisions::update,
+            );
+            route.post("/ats/requisition-status/{requisition}", requisition_status::store);
+            route.get("/ats/candidates", candidates::index);
+            route.get("/ats/candidates/{candidate}", candidates::show);
+            route.post("/ats/candidates", candidates::store);
+            route.put("/ats/candidates/{candidate}", candidates::update);
+            route.post("/ats/candidate-searches", candidate_searches::store);
+            route.get("/ats/candidates/{candidate}/cv", candidate_cvs::show);
+            route.post("/ats/candidates/{candidate}/cv", candidate_cvs::store);
+            route.post("/ats/candidates/{candidate}/consents", candidate_consents::store);
+            route.get(
+                "/ats/candidates/{candidate}/consents/{consent}/evidence",
+                candidate_consent_evidence::show,
+            );
+            route.put("/ats/candidates/{candidate}/talent-pool", candidate_talent_pool::update);
+            route.post("/ats/candidates/{candidate}/merges", candidate_merges::store);
+            route.get("/ats/candidate-imports", candidate_imports::create);
+            route.get("/ats/candidate-imports/template", candidate_import_templates::show);
+            route.post("/ats/candidate-imports", candidate_imports::store);
+            route.get("/ats/pipelines/{requisition}", pipelines::show);
+            route.post("/ats/pipelines/{requisition}/stages", pipeline_stages::store);
+            route.put("/ats/pipelines/{requisition}/stages/{stage}", pipeline_stages::update);
+            route.delete("/ats/pipelines/{requisition}/stages/{stage}", pipeline_stages::destroy);
+            route.put(
+                "/ats/pipelines/{requisition}/stage-order",
+                pipeline_stage_orders::update,
+            );
+            route.post("/ats/applications", applications::store);
+            route.get("/ats/applications/{application}", applications::show);
+            route.post("/ats/applications/{application}/moves", application_moves::store);
+            route.post(
+                "/ats/applications/{application}/withdrawals",
+                application_withdrawals::store,
+            );
+            route.post("/ats/applications/{application}/interviews", interviews::store);
+            route.delete("/ats/interviews/{interview}", interviews::destroy);
+            route.get("/ats/interviews/{interview}/calendar", interview_calendars::show);
+            route.post("/ats/interviews/{interview}/scorecard", scorecards::store);
+            route.get("/ats/my-interviews", my_interviews::index);
+            route.get("/ats/talent-pool", talent_pool::index);
+            route.post("/ats/applications/{application}/offers", application_offers::store);
+            route.put("/ats/offers/{offer}", offers::update);
+            route.post("/ats/offers/{offer}/submission", offer_submissions::store);
+            route.put("/ats/offer-decisions/{offer}", offer_decisions::update);
+            route.post("/ats/offers/{offer}/dispatch", offer_dispatches::store);
+            route.post("/ats/offers/{offer}/response", offer_responses::store);
+            route.post("/ats/offers/{offer}/withdrawal", offer_withdrawals::store);
+            route.get("/ats/offers/{offer}/letter", offer_letters::show);
+
+            route.get("/earned-wage", earned_wages::index);
+            route.post("/earned-wage/consents", earned_wage_consents::store);
+            route.post("/earned-wage/withdrawals", earned_wage_withdrawals::store);
+            route.get("/earned-wage/withdrawals/{withdrawal}", earned_wage_withdrawals::show);
+            route.post(
+                "/earned-wage/withdrawals/{withdrawal}/refresh",
+                earned_wage_refreshes::store,
+            );
+            route.post(
+                "/earned-wage/withdrawals/{withdrawal}/confirmations",
+                earned_wage_confirmations::store,
+            );
+            route.post(
+                "/earned-wage/withdrawals/{withdrawal}/closures",
+                earned_wage_closures::store,
+            );
+            route.get("/earned-wage/settings", earned_wage_settings::show);
+            route.put("/earned-wage/settings", earned_wage_settings::update);
+            route.get("/earned-wage/exceptions", earned_wage_exceptions::index);
+            route.get("/earned-wage/exposure", earned_wage_exposure::show);
+            route.get("/earned-wage/exposure/export", earned_wage_exposure_exports::show);
+
             route.get("/payroll", payroll::index);
             route.get("/payroll/export", payroll_exports::show);
             route.post("/payroll/salaries", payroll_salaries::store);
             route.put("/payroll/settings", payroll_settings::update);
+            route.get("/payroll/reports", payroll_reports::index);
+            route.get("/payroll/reports/export", payroll_report_files::show);
+            route.get("/payroll/reconciliation", payroll_reconciliations::index);
+            route.get("/payroll/reconciliation/export", payroll_reconciliation_files::show);
+            route.post("/payroll/reconciliation/deliveries", payroll_unsent_deliveries::store);
+            route.post("/payroll/cutoffs", payroll_cutoffs::store);
+            route.get("/payroll/cutoffs/{period}", payroll_cutoffs::show);
+            route.post("/payroll/cutoffs/{period}/lock", payroll_locks::store);
+            route.post("/payroll/cutoffs/{period}/export", payroll_cutoff_exports::store);
+            route.get("/payroll/cutoffs/{period}/export", payroll_export_files::show);
+            route.post(
+                "/payroll/cutoffs/{period}/acknowledgement",
+                payroll_acknowledgements::store,
+            );
+            route.post("/payroll/cutoffs/{period}/reopening", payroll_reopenings::store);
+            route.put("/payroll/exceptions/{exception}", payroll_exceptions::update);
+            route.get("/payroll/withholding", payroll_withholdings::index);
+            route.get("/payroll/withholding/file", payroll_withholding_files::show);
+            route.get("/payroll/withholding/bpa1", payroll_bpa1_files::show);
+            route.get("/statutory/rates", statutory_rates::index);
+            route.post("/statutory/rates", statutory_rates::store);
+            route.post("/statutory/rate-tables", statutory_rate_tables::store);
+            route.post("/statutory/default-rates", statutory_default_rates::store);
+            route.put("/statutory/settings", statutory_settings::update);
+            route.get("/statutory/employees", statutory_employees::index);
+            route.put("/statutory/employees/{employee}", statutory_employees::update);
+            route.get("/statutory/holidays", statutory_holidays::index);
+            route.post("/statutory/holidays", statutory_holidays::store);
+            route.delete("/statutory/holidays/{holiday}", statutory_holidays::destroy);
+            route.get("/integrations/accounting", accounting_endpoints::show);
+            route.put("/integrations/accounting", accounting_endpoints::update);
+            route.post("/integrations/accounting/test", accounting_endpoint_tests::store);
+            route.get("/integrations/receipts", receipt_readers::show);
+            route.put("/integrations/receipts", receipt_readers::update);
+            route.get("/integrations/deliveries", accounting_deliveries::index);
+            route.post(
+                "/integrations/deliveries/{delivery}/resend",
+                accounting_delivery_resends::store,
+            );
+            route.get("/payslips", payslips::index);
+            route.get("/payslips/{period}", payslips::show);
 
             route.get("/attendance", attendance::index);
             route.post("/attendance/clock-in", clock_ins::store);
@@ -204,13 +407,27 @@ pub fn routes(route: &mut Router) {
             route.get("/attendance/punches/{punch}/selfie", punch_selfies::show);
             route.get("/attendance/setup", setup::index);
             route.post("/attendance/machines", machines::store);
+            route.put("/attendance/machines/{machine}", machines::update);
             route.delete("/attendance/machines/{machine}", machines::destroy);
+            route.post("/attendance/machines/{machine}/resend", machine_resends::store);
             route.put("/attendance/machine-pins/{employee}", machine_pins::update);
             route.post("/attendance/machine-logs", machine_logs::store);
+            route.post("/attendance/machine-log-previews", machine_log_previews::store);
+            route.delete(
+                "/attendance/machine-log-profiles/{profile}",
+                machine_log_profiles::destroy,
+            );
             route.post("/attendance/holidays", holidays::store);
             route.delete("/attendance/holidays/{holiday}", holidays::destroy);
             route.put("/attendance/work-week", work_week::update);
             route.put("/attendance/setup/retention", attendance_retention::update);
+            route.put("/attendance/setup/networks", company_networks::update);
+            route.post("/attendance/kiosks", kiosks::store);
+            route.put("/attendance/kiosks/{kiosk}", kiosks::update);
+            route.delete("/attendance/kiosks/{kiosk}", kiosks::destroy);
+            route.post("/attendance/kiosks/{kiosk}/token", kiosk_tokens::store);
+            route.post("/attendance/faces", faces::store);
+            route.delete("/attendance/faces/{employee}", faces::destroy);
             route.post("/attendance/sites", sites::store);
             route.put("/attendance/sites/{site}", sites::update);
             route.delete("/attendance/sites/{site}", sites::destroy);

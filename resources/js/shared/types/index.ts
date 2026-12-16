@@ -17,8 +17,20 @@ export type Permission =
     | 'leave.manage'
     | 'overtime.manage'
     | 'payroll.manage'
+    | 'reimbursement.manage'
+    | 'cash_advance.manage'
+    | 'payroll.lock'
+    | 'payroll.reopen'
     | 'announcements.manage'
-    | 'notifications.manage';
+    | 'notifications.manage'
+    | 'integrations.manage'
+    | 'earned_wage.manage'
+    | 'statutory.manage'
+    | 'ats.request'
+    | 'ats.recruit'
+    | 'ats.evaluate'
+    | 'ats.manage'
+    | 'onboarding.work';
 
 export type User = {
     name: string;
@@ -53,6 +65,14 @@ export type Auth = {
     restricted?: boolean;
     /** Notices waiting in the person's bell. */
     unread: number;
+    /** The clock the company's days and times are shown by. */
+    time_zone: TimeZone;
+};
+
+/** An IANA zone and how people name it: "WIB - Asia/Jakarta (UTC+7)". */
+export type TimeZone = {
+    name: string;
+    label: string;
 };
 
 /** The roles every tenant has, as `people` pages list them. */
@@ -97,7 +117,27 @@ export type Flash = {
     toast?: string;
     /** A new attendance machine's key, shown once. */
     machine_secret?: { id: number; secret: string };
-    machine_import?: { accepted: number; duplicate: number; rejected: { line: number; reason: string }[] };
+    /** A kiosk's token, shown once: only a hash of it is kept. */
+    kiosk_token?: { id: number; name: string; token: string };
+    machine_import?: {
+        accepted: number;
+        duplicate: number;
+        ignored: number;
+        rejected: { line: number; reason: string }[];
+    };
+    /** The first rows of a machine log, to lay out its columns by. */
+    machine_preview?: { rows: string[][] };
+    /**
+     * What a reader made of a receipt, a proposal for the claim form. Without `read` there is nothing to
+     * fill in, and the claim goes on as it would.
+     */
+    receipt_reading?: {
+        status: 'read' | 'disabled' | 'failed' | 'nothing';
+        merchant?: string | null;
+        date?: string | null;
+        total?: number | null;
+        confidence?: number | null;
+    };
 };
 
 declare module '@inertiajs/core' {

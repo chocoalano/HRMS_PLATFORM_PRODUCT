@@ -18,6 +18,7 @@ use crate::domains::employees::domain::{
 };
 use crate::shared::auth::User;
 use crate::shared::files::pdf::{self, Paper};
+use crate::shared::tenancy;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
 /// What HR picks for a new letter. A day left out is taken from the record.
@@ -106,6 +107,7 @@ pub async fn draft(
         job_title: employee.position.clone(),
         start_date: draft.start_date.or(employee.hire_date),
         end_date: draft.end_date.or(contract_end),
+        ..LetterValues::default()
     };
     let letter = match fill(body, &values) {
         Ok(letter) => letter,
@@ -177,10 +179,15 @@ pub async fn send(ports: &impl Ports, tenant: &Tenant, actor: &User, id: u64) ->
     let link = format!("/profile/signature-requests/{id}");
     ports
         .notices()
-        .in_app(tenant, &account.sub, &format!("signature:{id}"), &title, &link)
+        .in_app(tenant, &account.sub, &waiting_key(id), &title, Some(&link))
         .await?;
 
     Ok(Sending::Done)
+}
+
+/// Where the notice to the one who should sign is kept.
+fn waiting_key(id: u64) -> String {
+    format!("signature:{id}")
 }
 
 /// Throws a draft away. `false` when it has been sent: what was sent stays on record.
@@ -274,12 +281,13 @@ pub async fn receive(
         _ => None,
     };
     if let Some(verb) = told {
+        ports.notices().settled(tenant, &waiting_key(request.id)).await?;
         let title = format!("{} {verb} {}", employee.full_name, request.title);
         let key = format!("signature:{}:{}", request.id, to.as_str());
         let link = format!("/employees/{}", employee.id);
         ports
             .notices()
-            .in_app(tenant, &request.requested_by_sub, &key, &title, &link)
+            .in_app(tenant, &request.requested_by_sub, &key, &title, Some(&link))
             .await?;
     }
 
@@ -295,7 +303,7 @@ async fn copy(
 ) -> laravel::Result<DocumentDetails> {
     let at = |when: Option<Timestamp>| {
         let when = when.unwrap_or_else(|| laravel::now().timestamp());
-        when.strftime("%d-%m-%Y %H:%M UTC").to_string()
+        tenancy::stamp(when)
     };
     let heading = [request.title.clone(), String::new()];
     let mut body: Vec<String> = request.letter.lines().map(str::to_owned).collect();

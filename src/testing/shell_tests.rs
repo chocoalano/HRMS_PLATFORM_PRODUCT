@@ -56,8 +56,20 @@ fn can(held: &[&str]) -> Value {
         "leave.manage",
         "overtime.manage",
         "payroll.manage",
+        "payroll.lock",
+        "payroll.reopen",
+        "reimbursement.manage",
+        "cash_advance.manage",
         "announcements.manage",
         "notifications.manage",
+        "integrations.manage",
+        "statutory.manage",
+        "earned_wage.manage",
+        "ats.request",
+        "ats.recruit",
+        "ats.evaluate",
+        "ats.manage",
+        "onboarding.work",
     ];
     assert!(
         held.iter().all(|name| all.contains(name)),
@@ -130,6 +142,7 @@ async fn a_guest_gets_null_auth(app: Application) {
                     "is_admin": false,
                     "restricted": false,
                     "unread": 0,
+                    "time_zone": { "name": "Asia/Jakarta", "label": "WIB - Asia/Jakarta (UTC+7)" },
                 }),
             );
     })
@@ -239,8 +252,11 @@ async fn can_is_per_active_tenant(app: Application) {
                     "attendance.manage",
                     "leave.manage",
                     "overtime.manage",
+                    "reimbursement.manage",
                     "announcements.manage",
                     "notifications.manage",
+                    "ats.request",
+                    "ats.recruit",
                 ]),
             );
 
@@ -296,10 +312,11 @@ async fn shared_props_do_not_leak_other_fields(app: Application) {
                 .has("is_admin")
                 .has("restricted")
                 .has("unread")
+                .scope("time_zone", |zone| zone.has("name").has("label"))
                 .scope("user", |user| user.has("name").has("email"))
                 .scope("tenant", |tenant| tenant.has("name").has("slug"))
                 .each("tenants", |tenant| tenant.has("id").has("name").has("slug"))
-                .has_count("can", 19)
+                .has_count("can", 31)
         });
         response
             .assert_dont_see("sub-budi")

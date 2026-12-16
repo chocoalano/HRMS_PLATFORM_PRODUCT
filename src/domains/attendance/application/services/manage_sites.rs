@@ -8,7 +8,9 @@ use serde_json::json;
 
 use crate::domains::attendance::application::ports::{Journal, Ports};
 use crate::domains::attendance::domain::repositories::SiteRepository;
-use crate::domains::attendance::domain::{Assignment, AuditAction, AuditEntry, Site, SiteDetails, SiteRefusal};
+use crate::domains::attendance::domain::{
+    Assignment, AuditAction, AuditEntry, NetworkFault, Site, SiteDetails, SiteRefusal, networks,
+};
 use crate::domains::organization::{self, People as _, Ports as _, manage_structure, same_name};
 use crate::shared::auth::User;
 use crate::shared::tenancy::{Tenant, TenantScope};
@@ -35,8 +37,18 @@ pub async fn overview(ports: &impl Ports, scope: TenantScope) -> laravel::Result
 }
 
 /// Adds a site, or with an id changes the one in use.
-pub async fn save(ports: &impl Ports, tenant: &Tenant, actor: &User, id: Option<u64>, details: SiteDetails) -> Outcome {
+pub async fn save(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    actor: &User,
+    id: Option<u64>,
+    mut details: SiteDetails,
+) -> Outcome {
     let scope = TenantScope::of(tenant);
+    details.network = match details.network.tidied() {
+        Ok(network) => network,
+        Err(fault) => return Ok(Err(SiteRefusal::Network(fault))),
+    };
     if let Some(branch_id) = details.branch_id {
         let organization: &organization::OrganizationPorts = ports.organization();
         let branches = manage_structure::branches(organization).await?;
@@ -75,7 +87,33 @@ pub async fn save(ports: &impl Ports, tenant: &Tenant, actor: &User, id: Option<
                 "longitude": details.point.longitude,
                 "radius_m": details.radius_m,
                 "zone": details.zone,
+                "allowed_networks": details.network.addresses,
+                "wifi": details.network.wifi,
+                "network_rule": details.network.rule,
             }),
+        };
+        ports.journal().audit(tenant, Some(actor), entry).await?;
+
+        Ok(Ok(()))
+    })
+    .await
+}
+
+/// Sets the addresses and ranges every site accepts besides its own.
+pub async fn keep_company_networks(ports: &impl Ports, tenant: &Tenant, actor: &User, addresses: &str) -> Outcome {
+    let scope = TenantScope::of(tenant);
+    let addresses = addresses.trim();
+    if networks(addresses).is_none() {
+        return Ok(Err(SiteRefusal::Network(NetworkFault::Addresses)));
+    }
+
+    db::transaction(async |_| {
+        ports.sites().lock(scope).await?;
+        ports.sites().set_company_networks(scope, addresses).await?;
+        let entry = AuditEntry {
+            action: AuditAction::NetworksSaved,
+            subject: "attendance:networks".to_owned(),
+            meta: json!({ "allowed_networks": addresses }),
         };
         ports.journal().audit(tenant, Some(actor), entry).await?;
 

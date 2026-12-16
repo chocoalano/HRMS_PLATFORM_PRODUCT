@@ -89,17 +89,56 @@ Yang dibangun adalah putaran 1 "Inti absensi". Rancangan: `docs/superpowers/spec
 ### Belum ada
 
 - Liveness; menunggu penyedia.
-- Adapter untuk merek mesin absensi tertentu; yang ada PIN, unggah log, dan API bertanda tangan. Belum diuji dengan perangkat asli.
+- Pengujian mesin dengan perangkat asli (penerima ADMS dan connector baru diuji dengan tiruan).
+- Adapter merek di luar protokol push ZKTeco, dan sumber connector Access (`.mdb`) atau SQL Server.
+- Mode kiosk dan pengenalan wajah.
 - Peta untuk memilih koordinat.
 - Mengunggah bukti koreksi lewat API (mengunduhnya sudah bisa).
 - Dashboard real-time; yang ada ringkasan harian di halaman Laporan.
+
+### Jaringan absen (2026-12-15)
+
+Rancangan: [jaringan absensi](../../superpowers/specs/2026-12-15-jaringan-absensi-design.md).
+
+- Absen dari browser dan aplikasi bisa dibatasi ke jaringan kantor: daftar IP/CIDR untuk seluruh perusahaan dan untuk tiap lokasi, dan daftar Wi-Fi (BSSID dan/atau nama) tiap lokasi. Yang diisi harus cocok. Di luar jaringan: minta alasan dan tinjau dulu (bawaan), atau tolak, dipilih per lokasi. Penugasan fleksibel dan absen offline tidak diperiksa; mesin dan impor log tidak terpengaruh.
+- Aturan dijalankan di use case absen, bukan middleware HTTP, karena lokasi baru diketahui setelah posisi dinilai. Alamat klien mengikuti `TRUSTED_PROXIES`; `CLIENT_IP_HEADER` membaca header seperti `CF-Connecting-IP` hanya dari proksi tepercaya.
+- API absen menerima `wifi_ssid` dan `wifi_bssid`; tiap absen menyimpan IP, Wi-Fi, dan hasilnya (cocok, tidak, atau tidak diperiksa). Aplikasi ESS mengirim Wi-Fi bila sistem mengizinkan.
+- Operator: jalankan `tenants:migrate` untuk `2026_12_15_970000`.
+
+### Kiosk dan verifikasi wajah (2026-12-15)
+
+Rancangan: [kiosk dan verifikasi wajah](../../superpowers/specs/2026-12-15-kiosk-dan-verifikasi-wajah-design.md). Cara pasang di [runbook](../../05_Operations/Runbook_Staging_Produksi.md).
+
+- Kiosk adalah tablet bersama di satu lokasi, dengan token sendiri (`hkd_...`, hanya hash yang disimpan, tampil sekali, bisa diganti). Karyawan menyebut PIN mesinnya atau menunjukkan QR dari aplikasi ESS (berlaku 60 detik), lalu fotonya diambil. Hanya karyawan yang ditugaskan ke lokasi kiosk yang diterima; arah masuk/pulang bisa ditentukan server.
+- Pipeline absennya sama dengan absen web: jadwal, aturan jaringan (untuk IP kiosk; kiosk tidak bisa dimintai alasan, jadi absen di luar daftar menunggu tinjauan), idempotensi. Sumbernya `kiosk`, foto disimpan seperti selfie (hapus 90 hari).
+- Pengenalan wajah lewat `trait BiometricVerificationProvider` di domain, dengan penyedia `none`, `stub` dan `http`. Kiosk "cocokkan wajah" menandai absen yang wajahnya tidak cocok, foto layar, tanpa wajah acuan, atau penyedia tidak tersedia untuk ditinjau; foto tanpa wajah ditolak. Wajah acuan didaftarkan HR dengan persetujuan karyawan dan disimpan terenkripsi.
+- Tidak dibangun: layar kiosk, pencarian wajah 1:N, ONNX/pgvector, hapus acuan otomatis saat karyawan berhenti.
+- Operator: `migrate` untuk `2026_12_15_020000` (pusat) dan `tenants:migrate` untuk `2026_12_15_980000`; atur `BIOMETRIC_PROVIDER` bila wajah dicocokkan.
 
 ### Kelengkapan (2026-12-14)
 
 Tukar shift, absen offline, mesin absensi, pembatasan per cabang, laporan cakupan jadwal dan perbandingan cabang, serta retensi absen lama sudah ada di runtime. Keputusannya di [rancangan kelengkapan](../../superpowers/specs/2026-12-14-kelengkapan-task-01-05-design.md).
 
 - Bukti koreksi yang sudah diputuskan dihapus setelah 90 hari, sama seperti selfie. Ketukan absen lama hanya dihapus bila HR memilih batasnya (paling sedikit 2 tahun) di Pengaturan absensi.
-- Operator: jalankan `tenants:migrate` untuk `2026_12_14_340000` sampai `2026_12_14_370000`.
+- Operator: jalankan `tenants:migrate` untuk `2026_12_14_340000` sampai `2026_12_14_370000`, dan `2026_12_15_950000` (profil pemetaan log).
+
+### Impor log mesin (2026-12-15)
+
+Rancangan: [impor log mesin](../../superpowers/specs/2026-12-15-impor-log-mesin-design.md).
+
+- Berkas `.xlsx`, `.xls`, CSV, dan teks, paling besar 5 MB dan 20.000 baris, 62 hari ke belakang.
+- Profil pemetaan kolom disimpan per tenant; bisa juga dipetakan saat unggah dengan pratinjau 10 baris.
+- Masuk/pulang ditentukan dari jam bila berkas tidak pernah menyebut "pulang" atau profil memintanya: diurutkan menurut waktu, ketukan dalam 3 menit diabaikan, pertama masuk dan terakhir pulang, shift malam disambung.
+- **Aturan tinjauan (berubah):** pasangan masuk–pulang dari mesin, termasuk kiriman API, diterima tanpa tinjauan walau di luar jadwal (tetap ditandai "di luar jadwal"). Ketukan tunggal menunggu tinjauan dan dilepas otomatis begitu pasangannya tiba. Masuk pada shift berjadwal tidak pernah menunggu; tanpa pulang ia menjadi "belum absen pulang". Absen dari browser dan aplikasi tidak berubah.
+- `direction` pada API bertanda tangan boleh dikosongkan. Kiriman yang menyebutnya berperilaku seperti sebelumnya.
+
+### Penerima ADMS dan connector lokal (2026-12-15)
+
+Rancangan: [penerima ADMS dan connector](../../superpowers/specs/2026-12-15-penerima-adms-dan-connector-design.md). Cara pasang di [runbook](../../05_Operations/Runbook_Staging_Produksi.md).
+
+- Mesin ber-push ZKTeco mengirim sendiri ke `/iclock`, diakui lewat nomor seri dan (opsional) jaringan asal.
+- `crates/attendance-connector` membaca folder ekspor atau basis data SQLite/MySQL/PostgreSQL, menyangga di SQLite lokal, dan mengirim ke API bertanda tangan.
+- **Aturan baru:** pemberitahuan tinjauan untuk absen masuk dari mesin tanpa jadwal (ADMS, connector, maupun unggahan) ditahan 18 jam, menunggu pasangan pulangnya.
 
 ### Matriks permission
 

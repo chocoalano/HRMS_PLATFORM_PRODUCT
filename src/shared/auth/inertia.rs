@@ -12,6 +12,7 @@ use crate::shared::auth::access::permission;
 use crate::shared::notifications;
 use crate::shared::tenancy;
 use crate::shared::tenancy::workspace::{TenantChoice, Workspace};
+use crate::shared::tenancy::zone::{self, TenantZone};
 
 pub struct HandleInertiaRequests;
 
@@ -67,6 +68,7 @@ pub fn share_workspace(sso: &Sso, workspace: &Workspace) -> laravel::Result<()> 
                     auth.can.insert(name, workspace.can(name).await?);
                 }
                 auth.unread = notifications::unread(&workspace.tenant, &workspace.user.sub).await?;
+                auth.time_zone = ShownZone::of(&zone::zone());
 
                 Ok(auth)
             })
@@ -87,6 +89,23 @@ struct SharedAuth {
     restricted: bool,
     /// Notices waiting in the person's bell.
     unread: u64,
+    /// The clock the company's days and times are shown by.
+    time_zone: ShownZone,
+}
+
+#[derive(Serialize)]
+struct ShownZone {
+    name: String,
+    label: String,
+}
+
+impl ShownZone {
+    fn of(zone: &TenantZone) -> Self {
+        Self {
+            name: zone.name().to_owned(),
+            label: zone.label(laravel::now().timestamp()),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -111,6 +130,7 @@ impl SharedAuth {
             is_admin: false,
             restricted: false,
             unread: 0,
+            time_zone: ShownZone::of(&TenantZone::standard()),
         }
     }
 

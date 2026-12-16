@@ -32,6 +32,7 @@ fn leave(subject_id: u64) -> Submission {
         detail: "21–23 Desember 2026".into(),
         evidence_url: None,
         checks: Vec::new(),
+        adjustable: None,
     }
 }
 

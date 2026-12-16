@@ -1,4 +1,4 @@
-//! How long the other approval queues may wait: whoever was told is told again at half the time,
+//! How long the other approval queues may wait: whoever decides is told again at half the time,
 //! and once more when it has passed. Nothing is approved by silence here. Leave and overtime keep
 //! their own rules. Every function works in the tenant in use.
 
@@ -10,7 +10,7 @@ use laravel::time::ToSpan;
 use serde_json::json;
 
 use super::record::ApprovalLimit;
-use super::{InAppNotification, Notice, deliver, settle_one};
+use super::{InAppNotification, settle_said, stuck_key};
 use crate::shared::audit;
 use crate::shared::auth::User;
 use crate::shared::tenancy::Tenant;
@@ -58,38 +58,49 @@ pub async fn save(tenant: &Tenant, actor: Option<&User>, queue: &str, hours: Opt
     .await
 }
 
-/// Tells those who were told under `key` again, when the queue's time for it says so. The time runs
-/// from when they were first told.
-pub async fn chase(tenant: &Tenant, queue: &str, key: &str) -> laravel::Result<()> {
+/// Something to be said again, because a queue's time has partly or wholly gone.
+pub struct Again {
+    pub key: String,
+    words: &'static str,
+}
+
+impl Again {
+    /// What to say of what was first said as `title`.
+    pub fn title(&self, title: &str) -> String {
+        format!("{}: {title}", self.words)
+    }
+}
+
+/// What the queue's time says about what was told under `key`: nothing yet, that half of it has
+/// gone, or all of it. The time runs from when it was first told. Whoever may decide now is for
+/// the queue's owner to work out.
+pub async fn due(tenant: &Tenant, queue: &str, key: &str) -> laravel::Result<Option<Again>> {
     let Some(&hours) = limits(tenant).await?.get(queue) else {
-        return Ok(());
+        return Ok(None);
     };
-    let told = InAppNotification::query()
-        .filter(InAppNotification::tenant_id.eq(tenant.id) & InAppNotification::key.eq(key))
+    let first = InAppNotification::query()
+        .filter(InAppNotification::tenant_id.eq(tenant.id))
+        // The time runs while nobody can decide, too.
+        .filter(InAppNotification::key.is_in(vec![key.to_owned(), stuck_key(key)]))
         .order_by(InAppNotification::id.asc())
-        .get()
+        .first()
         .await?;
-    let Some(since) = told.iter().map(|one| one.created_at).min() else {
-        return Ok(());
+    let Some(since) = first.map(|one| one.created_at) else {
+        return Ok(None);
     };
     let now = laravel::now().timestamp();
     let minutes = i64::from(hours) * 60;
     let (stage, words) = if now >= since.checked_add(minutes.minutes())? {
-        settle_one(tenant, &format!("{key}:reminder")).await?;
+        settle_said(tenant, &format!("{key}:reminder")).await?;
         ("overdue", "Lewat batas waktu")
     } else if now >= since.checked_add((minutes / 2).minutes())? {
         ("reminder", "Pengingat")
     } else {
-        return Ok(());
+        return Ok(None);
     };
-    for one in &told {
-        let notice = Notice {
-            key: &format!("{key}:{stage}"),
-            title: &format!("{words}: {}", one.title),
-            link: one.link.as_deref(),
-        };
-        deliver(tenant, &one.user_sub, &notice).await?;
-    }
 
-    Ok(())
+    Ok(Some(Again {
+        key: format!("{key}:{stage}"),
+        words,
+    }))
 }

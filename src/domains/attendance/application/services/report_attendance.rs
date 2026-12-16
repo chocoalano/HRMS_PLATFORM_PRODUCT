@@ -20,6 +20,7 @@ use crate::domains::attendance::domain::{
 use crate::domains::organization::{People as _, Person, Ports as _, manage_delegations};
 use crate::shared::auth::User;
 use crate::shared::files::spreadsheet;
+use crate::shared::tenancy;
 use crate::shared::tenancy::branch_access;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
@@ -56,8 +57,8 @@ pub async fn mine(ports: &impl Ports, scope: TenantScope, user_id: u64) -> larav
         return Ok(Mine {
             person: None,
             places: Vec::new(),
-            zone: Zone::Wib,
-            today: Zone::Wib.date(now),
+            zone: Zone::fallback(),
+            today: crate::shared::tenancy::date_of(now),
             next: Direction::In,
             sessions: Vec::new(),
             shifts,
@@ -89,7 +90,7 @@ pub async fn mine(ports: &impl Ports, scope: TenantScope, user_id: u64) -> larav
     let zone = arriving
         .first()
         .or(places_for(Direction::Out).first())
-        .map_or(Zone::Wib, |(site, _)| site.details.zone);
+        .map_or(Zone::fallback(), |(site, _)| site.details.zone);
     let today = zone.date(now);
     let from = today.checked_sub(BEHIND_DAYS.days())?;
     let to = today.checked_add(AHEAD_DAYS.days())?;
@@ -288,7 +289,7 @@ pub async fn book(
             .filter(|one| one.employee_id == person.id && site_ids.contains(&one.site_id) && one.starts_on <= to)
             .max_by_key(|one| (one.starts_on, one.id))
             .and_then(|one| sites.iter().find(|site| site.id == one.site_id))
-            .map_or(Zone::Wib, |site| site.details.zone);
+            .map_or(Zone::fallback(), |site| site.details.zone);
         let mut days: HashMap<Date, bool> = HashMap::new();
         for entry in &due {
             *days.entry(entry.work_date).or_default() |= entry.hours.is_some();
@@ -311,7 +312,7 @@ pub async fn book(
         }
         anomalies.extend(
             done.into_iter()
-                .filter(|punch| punch.outside || punch.low_accuracy || punch.mocked)
+                .filter(|punch| punch.outside || punch.low_accuracy || punch.mocked || punch.on_network == Some(false))
                 .map(|punch| (person.clone(), punch)),
         );
     }
@@ -607,7 +608,7 @@ impl Excuses {
 /// The date where this person works, by the clock of their site.
 pub async fn today(ports: &impl Ports, scope: TenantScope, employee_id: u64) -> laravel::Result<Date> {
     let now = laravel::now().timestamp();
-    let zone = review_requests::zone_of(ports, scope, employee_id, laravel::now().date()).await?;
+    let zone = review_requests::zone_of(ports, scope, employee_id, tenancy::today()).await?;
 
     Ok(zone.date(now))
 }

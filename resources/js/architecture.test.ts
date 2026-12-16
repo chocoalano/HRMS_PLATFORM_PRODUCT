@@ -9,6 +9,7 @@ const DOMAINS = [
     'ats',
     'attendance',
     'cash-advance',
+    'earned-wage',
     'employees',
     'integrations',
     'leave',
@@ -18,6 +19,7 @@ const DOMAINS = [
     'payroll',
     'performance',
     'reimbursement',
+    'statutory',
 ];
 const PARTS = ['api', 'components', 'composables', 'pages', 'schemas', 'types'];
 

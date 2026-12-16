@@ -4,8 +4,9 @@ use laravel::mail::{self, Address, Mailable};
 
 use crate::domains::employees::application::ports::Notices;
 use crate::domains::employees::domain::{Account, ReminderLine};
-use crate::shared::auth::access::{self, permission};
-use crate::shared::notifications::{self, Notice};
+use crate::shared::auth::access::permission;
+use crate::shared::notifications::deadlines::Again;
+use crate::shared::notifications::{self, Aside, Notice, settings};
 use crate::shared::tenancy::Tenant;
 
 /// What is coming in one tenant, for one person who may act on it.
@@ -20,9 +21,12 @@ pub struct ReminderDigest {
 pub struct MailNotices;
 
 impl Notices for MailNotices {
-    async fn reminder_digest(&self, tenant: &str, to: &Account, lines: &[ReminderLine]) -> laravel::Result<()> {
+    async fn reminder_digest(&self, tenant: &Tenant, to: &Account, lines: &[ReminderLine]) -> laravel::Result<()> {
+        if !settings::wants_email(tenant, &to.sub).await? {
+            return Ok(());
+        }
         let digest = ReminderDigest {
-            tenant: tenant.to_owned(),
+            tenant: tenant.name.clone(),
             name: to.name.clone(),
             lines: lines.to_vec(),
         };
@@ -34,49 +38,62 @@ impl Notices for MailNotices {
         Ok(())
     }
 
-    async fn in_app(&self, tenant: &Tenant, to_sub: &str, key: &str, title: &str, link: &str) -> laravel::Result<()> {
-        let notice = Notice {
-            key,
-            title,
-            link: Some(link),
-        };
+    async fn in_app(
+        &self,
+        tenant: &Tenant,
+        to_sub: &str,
+        key: &str,
+        title: &str,
+        link: Option<&str>,
+    ) -> laravel::Result<()> {
+        let notice = Notice { key, title, link };
 
         notifications::deliver(tenant, to_sub, &notice).await
     }
 
-    async fn chase(&self, tenant: &Tenant, queue: &str, key: &str) -> laravel::Result<()> {
-        notifications::deadlines::chase(tenant, queue, key).await
-    }
-
-    async fn waiting(&self, tenant: &Tenant, key: &str, title: &str, except: &[u64]) -> laravel::Result<()> {
+    async fn waiting(
+        &self,
+        tenant: &Tenant,
+        employee_id: u64,
+        key: &str,
+        title: &str,
+        aside: Aside<'_>,
+    ) -> laravel::Result<()> {
         let notice = Notice {
             key,
             title,
             link: Some("/employment-approvals"),
         };
+        let deciding = permission::EMPLOYEES_UPDATE;
+        let about: Vec<u64> = aside.account.into_iter().collect();
 
-        notifications::deliver_to_holders(tenant, permission::EMPLOYEES_UPDATE, except, &notice).await
+        notifications::deliver_to_deciders(tenant, deciding, employee_id, |one| aside.holds(one), &about, &notice).await
     }
 
-    async fn profile_waiting(&self, tenant: &Tenant, key: &str, title: &str, except: &[u64]) -> laravel::Result<()> {
-        let holders = access::holders(tenant, permission::EMPLOYEES_SENSITIVE).await?;
-        if holders.iter().any(|one| !except.contains(&one.id)) {
-            let notice = Notice {
-                key,
-                title,
-                link: Some("/profile-changes"),
-            };
-
-            return notifications::deliver_to_holders(tenant, permission::EMPLOYEES_SENSITIVE, except, &notice).await;
-        }
-        let stuck = format!("Belum ada yang bisa memutuskan, beri izin kepada orang lain. {title}");
+    async fn profile_waiting(
+        &self,
+        tenant: &Tenant,
+        employee_id: u64,
+        key: &str,
+        title: &str,
+        aside: Aside<'_>,
+    ) -> laravel::Result<()> {
         let notice = Notice {
             key,
-            title: &stuck,
-            link: Some("/employees"),
+            title,
+            link: Some("/profile-changes"),
         };
+        let deciding = permission::EMPLOYEES_SENSITIVE;
 
-        notifications::deliver_to_holders(tenant, permission::PERMISSIONS_MANAGE, &[], &notice).await
+        notifications::deliver_to_deciders(tenant, deciding, employee_id, |one| aside.holds(one), &[], &notice).await
+    }
+
+    async fn stuck(&self, tenant: &Tenant, key: &str, title: &str) -> laravel::Result<()> {
+        notifications::deliver_stuck(tenant, &[], &Notice { key, title, link: None }).await
+    }
+
+    async fn due(&self, tenant: &Tenant, queue: &str, key: &str) -> laravel::Result<Option<Again>> {
+        notifications::deadlines::due(tenant, queue, key).await
     }
 
     async fn settled(&self, tenant: &Tenant, key: &str) -> laravel::Result<()> {

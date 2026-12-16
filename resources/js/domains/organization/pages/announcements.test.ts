@@ -1,8 +1,9 @@
 /** What the announcements page says to those who read and to those who write. */
-import { describe, expect, it, vi } from 'vite-plus/test';
+import { afterEach, describe, expect, it, vi } from 'vite-plus/test';
 import { createSSRApp, type Component, h } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 
+import { DEFAULT_TIME_ZONE, setTimeZone } from '@/shared/lib/format';
 import AnnouncementForm from '../components/AnnouncementForm.vue';
 import { localParts, scheduledInstant } from '../schemas/schedule';
 import type { ManagedAnnouncement, MyAnnouncement } from '../types';
@@ -187,11 +188,17 @@ describe('announcements', () => {
 });
 
 describe('the time an announcement goes out', () => {
-    it('is what the writer’s clock says, sent as one instant', () => {
+    afterEach(() => setTimeZone(DEFAULT_TIME_ZONE));
+
+    it('is what the company’s clock says, sent as one instant, whatever the browser’s zone is', () => {
         const instant = scheduledInstant('2026-12-16', '08:00');
 
-        expect(instant).toBe(new Date(2026, 11, 16, 8, 0).toISOString());
+        expect(instant).toBe('2026-12-16T01:00:00.000Z');
         expect(localParts(instant)).toEqual({ date: '2026-12-16', time: '08:00' });
+
+        setTimeZone('Asia/Jayapura');
+        expect(scheduledInstant('2026-12-16', '08:00')).toBe('2026-12-15T23:00:00.000Z');
+        expect(localParts('2026-12-15T23:00:00.000Z')).toEqual({ date: '2026-12-16', time: '08:00' });
     });
 
     it('is nothing until both are chosen', () => {

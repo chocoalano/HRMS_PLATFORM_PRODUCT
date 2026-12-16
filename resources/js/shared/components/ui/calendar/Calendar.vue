@@ -1,7 +1,7 @@
 <script lang="ts" setup>
 import type { CalendarRootEmits, CalendarRootProps, DateValue } from 'reka-ui';
 import type { HTMLAttributes, Ref } from 'vue';
-import { getLocalTimeZone, today } from '@internationalized/date';
+import { today } from '@internationalized/date';
 import { reactiveOmit, useVModel } from '@vueuse/core';
 import { cn } from 'cn';
 import { CalendarRoot, useDateFormatter, useForwardPropsEmits, useLocale } from 'reka-ui';
@@ -9,6 +9,7 @@ import { createYear, createYearRange, toDate } from 'reka-ui/date';
 import { computed, toRef, watch } from 'vue';
 
 import { OptionSelect } from '@/shared/components/ui/select';
+import { timeZone } from '@/shared/lib/format';
 import {
     CalendarCell,
     CalendarCellTrigger,
@@ -30,7 +31,7 @@ const delegatedProps = reactiveOmit(props, 'class', 'placeholder');
 
 const placeholder = useVModel(props, 'placeholder', emits, {
     passive: true,
-    defaultValue: props.defaultPlaceholder ?? today(getLocalTimeZone()),
+    defaultValue: props.defaultPlaceholder ?? today(timeZone()),
 }) as Ref<DateValue>;
 
 const locale = useLocale(toRef(() => props.locale));
@@ -46,7 +47,7 @@ const months = computed(() =>
 
 // Around today, not around what is shown: the list must not shift while someone picks from it.
 const years = computed(() => {
-    const now = today(getLocalTimeZone());
+    const now = today(timeZone());
 
     return createYearRange({
         start: props.minValue ?? now.cycle('year', -90),
@@ -63,6 +64,7 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits);
         v-bind="forwarded"
         v-model:placeholder="placeholder"
         data-slot="calendar"
+        calendar-label="Kalender"
         :class="
             cn(
                 'p-3 [--cell-radius:var(--radius-md)] [--cell-size:--spacing(8)] group/calendar bg-background in-data-[slot=card-content]:bg-transparent in-data-[slot=popover-content]:bg-transparent',
@@ -71,7 +73,7 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits);
         "
     >
         <CalendarHeader class="justify-between gap-1 px-0 pt-0">
-            <CalendarPrevButton />
+            <CalendarPrevButton aria-label="Bulan sebelumnya" />
             <div class="flex items-center gap-1">
                 <OptionSelect
                     aria-label="Bulan"
@@ -88,7 +90,7 @@ const forwarded = useForwardPropsEmits(delegatedProps, emits);
                     @update:model-value="(year) => (placeholder = placeholder.set({ year: Number(year) }))"
                 />
             </div>
-            <CalendarNextButton />
+            <CalendarNextButton aria-label="Bulan berikutnya" />
         </CalendarHeader>
 
         <div class="mt-4 flex flex-col gap-y-4">

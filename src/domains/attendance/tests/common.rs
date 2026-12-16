@@ -16,6 +16,7 @@ use crate::shared::audit::AuditEvent;
 use crate::shared::auth::User;
 use crate::shared::auth::access::{self, permission};
 use crate::shared::events::OutboxEvent;
+use crate::shared::notifications::InAppNotification;
 use crate::shared::tenancy::Tenant;
 use crate::testing::fixtures::{self as common, sign_in, tenant_id};
 
@@ -107,6 +108,16 @@ impl Person {
             .with_cookies_from(&self.cookies)
             .from("/attendance")
             .form(stamped(body))
+    }
+
+    /// A body of JSON, which is how a page sends fields that hold lists of objects.
+    pub fn put_json(&self, app: &Application, path: &str, mut body: Value) -> TestRequest {
+        body["tenant"] = json!(tenant_id("maju-jaya"));
+
+        app.put(path)
+            .with_cookies_from(&self.cookies)
+            .from("/attendance")
+            .json(body)
     }
 
     pub fn delete(&self, app: &Application, path: &str) -> TestRequest {
@@ -227,6 +238,14 @@ pub async fn reports_to(employee: u64, manager: u64, from: &str) {
         manage_reporting::decide(&ports(), &tenant, &decider, waiting[0].id, true, None)
             .await
             .unwrap()
+            .unwrap();
+        // Drawing the line is setup: what it told people is not what a test looks for.
+        let key = format!("approval:line:{}", waiting[0].id);
+        let theirs = vec![format!("{key}:stuck"), format!("{key}:done"), key];
+        InAppNotification::query()
+            .filter(InAppNotification::key.is_in(theirs))
+            .delete()
+            .await
             .unwrap();
     })
     .await;

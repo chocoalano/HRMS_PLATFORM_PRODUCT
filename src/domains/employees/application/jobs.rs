@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::domains::employees::application::ports::{Answer, AppAccess, Ports};
 use crate::domains::employees::application::services::{
-    change_profile, manage_access, manage_employment, purge_former, send_reminders,
+    change_profile, export_identities, manage_access, manage_employment, purge_former, send_reminders,
 };
 use crate::domains::employees::domain::AccessStatus;
 use crate::domains::employees::domain::repositories::{AccessRepository, AccountDirectory, EmployeeRepository};
@@ -298,7 +298,8 @@ async fn close_departed(console: &mut Console) -> laravel::Result<u8> {
     Ok(u8::from(failed))
 }
 
-/// Brings up again profile and employment changes that have waited past their limit.
+/// Asks those who may decide only since about what waits, and brings up again profile and
+/// employment changes that have waited past their limit.
 #[command("employees:chase")]
 async fn chase(console: &mut Console) -> laravel::Result<u8> {
     let ports = ports();
@@ -306,7 +307,8 @@ async fn chase(console: &mut Console) -> laravel::Result<u8> {
     for tenant in ports.accounts().tenants().await? {
         let chased = tenancy::run(&tenant, async || {
             change_profile::chase(&ports, &tenant).await?;
-            manage_employment::chase(&ports, &tenant).await
+            manage_employment::chase(&ports, &tenant).await?;
+            export_identities::chase(&ports, &tenant).await
         })
         .await;
         if let Err(error) = chased {

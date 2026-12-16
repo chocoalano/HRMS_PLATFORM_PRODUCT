@@ -9,7 +9,7 @@ import { Label } from '@/shared/components/ui/label';
 import { OptionSelect } from '@/shared/components/ui/select';
 import { Spinner } from '@/shared/components/ui/spinner';
 import { approvalRoutes } from '../api/routes';
-import { overdueChoices, subjectLabels } from '../schemas/labels';
+import { overdueChoicesFor, subjectLabels } from '../schemas/labels';
 import type { Rule } from '../types';
 
 /** How one kind of request is answered. */
@@ -93,11 +93,17 @@ function save() {
                 :id="`overdue-${rule.subject}`"
                 v-model="form.on_overdue"
                 class="w-full"
-                :options="overdueChoices"
+                :options="overdueChoicesFor(rule.subject)"
                 :disabled="form.hours === ''"
             />
         </FormField>
-        <Button type="submit" variant="outline" class="w-fit" :disabled="form.processing" :aria-busy="form.processing">
+        <Button
+            type="submit"
+            variant="outline"
+            class="h-auto w-fit max-w-full whitespace-normal"
+            :disabled="form.processing"
+            :aria-busy="form.processing"
+        >
             <Spinner v-if="form.processing" />
             Simpan aturan {{ subjectLabels[rule.subject] }}
         </Button>

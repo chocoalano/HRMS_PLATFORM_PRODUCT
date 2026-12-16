@@ -9,4 +9,8 @@ impl PayCalendar for RegisteredPayCalendar {
     fn cutoff_day(&self, scope: TenantScope) -> Answering<'_, Option<u8>> {
         Box::pin(async move { laravel::resolve::<dyn PayCalendar>().await?.cutoff_day(scope).await })
     }
+
+    fn fixed_periods(&self, scope: TenantScope) -> Answering<'_, usize> {
+        Box::pin(async move { laravel::resolve::<dyn PayCalendar>().await?.fixed_periods(scope).await })
+    }
 }

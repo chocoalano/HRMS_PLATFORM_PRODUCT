@@ -15,6 +15,8 @@ use crate::domains::employees::domain::{
 };
 use crate::domains::organization::{People as _, Ports as _, StructureRepository};
 use crate::shared::auth::User;
+use crate::shared::notifications::Aside;
+use crate::shared::tenancy;
 use crate::shared::tenancy::branch_access;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
@@ -75,11 +77,14 @@ pub async fn submit(
             .await?;
         let entry = entry(AuditAction::ProfileChangeRequested, employee, &request);
         ports.journal().audit(tenant, Some(actor), entry).await?;
-        let title = format!("Perubahan data {} menunggu keputusan.", employee.full_name);
-        let except: Vec<u64> = std::iter::once(actor.id).chain(employee.user_id).collect();
+        let title = waiting_title(employee);
+        let aside = Aside {
+            sub: &actor.sub,
+            account: employee.user_id,
+        };
         ports
             .notices()
-            .profile_waiting(tenant, &key(request.id), &title, &except)
+            .profile_waiting(tenant, employee.id, &key(request.id), &title, aside)
             .await?;
 
         Ok::<_, laravel::Error>(Ok(request))
@@ -184,7 +189,7 @@ pub async fn decide(
                 &request.requested_by_sub,
                 &format!("{}:done", key(id)),
                 &title,
-                "/profile",
+                Some("/profile"),
             )
             .await?;
 
@@ -194,7 +199,7 @@ pub async fn decide(
 }
 
 async fn departed(ports: &impl Ports, scope: TenantScope, employee_id: u64) -> laravel::Result<bool> {
-    let today = laravel::now().date();
+    let today = tenancy::today();
     let people = ports.organization().people().all(scope).await?;
 
     Ok(people
@@ -239,16 +244,38 @@ pub async fn close_departed(ports: &impl Ports, tenant: &Tenant) -> laravel::Res
     Ok(closed)
 }
 
-/// Brings up again what has waited past the queue's limit.
+/// Asks whoever may decide only since it was made, and brings up again what has waited past the
+/// queue's limit.
 pub async fn chase(ports: &impl Ports, tenant: &Tenant) -> laravel::Result<()> {
-    for request in ports.profile_changes().pending(TenantScope::of(tenant)).await? {
+    let scope = TenantScope::of(tenant);
+    for request in ports.profile_changes().pending(scope).await? {
+        let Some(employee) = ports.employees().find(scope, request.employee_id).await? else {
+            continue;
+        };
+        let key = key(request.id);
+        let title = waiting_title(&employee);
+        let aside = || Aside {
+            sub: &request.requested_by_sub,
+            account: employee.user_id,
+        };
         ports
             .notices()
-            .chase(tenant, "profile_change", &key(request.id))
+            .profile_waiting(tenant, employee.id, &key, &title, aside())
             .await?;
+        if let Some(again) = ports.notices().due(tenant, "profile_change", &key).await? {
+            let title = again.title(&title);
+            ports
+                .notices()
+                .profile_waiting(tenant, employee.id, &again.key, &title, aside())
+                .await?;
+        }
     }
 
     Ok(())
+}
+
+fn waiting_title(employee: &Employee) -> String {
+    format!("Perubahan data {} menunggu keputusan.", employee.full_name)
 }
 
 /// Writes what was agreed. `false`, with nothing written, when the NIK is another's.
@@ -268,7 +295,7 @@ async fn apply(
     }
     let note = || Note {
         reason: "Pengajuan karyawan".to_owned(),
-        effective_date: laravel::now().date(),
+        effective_date: tenancy::today(),
         source: HistorySource::Profile,
     };
     if let Some(details) = change.onto_details(employee)

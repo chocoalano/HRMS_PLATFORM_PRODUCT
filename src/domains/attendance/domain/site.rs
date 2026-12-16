@@ -5,7 +5,8 @@ use laravel::time::civil::{Date, DateTime};
 use laravel::time::{Timestamp, ToSpan, tz};
 use serde::{Deserialize, Serialize};
 
-use super::Direction;
+use super::{Direction, SiteNetwork};
+use crate::shared::tenancy;
 
 /// Indonesia's three times. None of them changes with the season, so an offset says all of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Enum)]
@@ -23,6 +24,18 @@ impl Zone {
             "wita" => Some(Self::Wita),
             "wit" => Some(Self::Wit),
             _ => None,
+        }
+    }
+
+    /// The clock of a person who has no place of their own to clock in at: the company's, when it
+    /// is one of Indonesia's three (a place that moves with the season, or lies elsewhere, has no
+    /// such name here), and WIB otherwise. A site's own zone always comes first.
+    pub fn fallback() -> Self {
+        let company = tenancy::zone::zone();
+        match company.offset_seconds(laravel::now().timestamp()) {
+            28_800 => Self::Wita,
+            32_400 => Self::Wit,
+            _ => Self::Wib,
         }
     }
 
@@ -76,6 +89,7 @@ pub struct SiteDetails {
     pub point: Point,
     pub radius_m: u32,
     pub zone: Zone,
+    pub network: SiteNetwork,
 }
 
 #[derive(Clone, Debug)]

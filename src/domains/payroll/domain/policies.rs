@@ -1,14 +1,49 @@
-//! The arithmetic of a period. A simulation: no tax, no BPJS, no THR, nothing is paid.
+//! The arithmetic of a period, and the rules that move it on. Tax, BPJS and THR are figured by
+//! `statutory`, not here; nothing is paid.
 
 use laravel::time::ToSpan;
 use laravel::time::civil::{Date, date};
 
-use super::Salary;
+use super::{PayrollRefusal, Salary};
 use crate::domains::attendance::DayKind;
 use crate::domains::leave::Days;
 
 /// The last day of the month a cut-off may be, so that every month has it.
 pub const LATEST_CUTOFF: u8 = 28;
+
+const MONTHS: [&str; 12] = [
+    "Januari",
+    "Februari",
+    "Maret",
+    "April",
+    "Mei",
+    "Juni",
+    "Juli",
+    "Agustus",
+    "September",
+    "Oktober",
+    "November",
+    "Desember",
+];
+
+/// A day as a person says it: `10 Desember 2026`.
+pub fn spoken_date(day: Date) -> String {
+    let month = usize::try_from(day.month() - 1).ok().and_then(|at| MONTHS.get(at));
+
+    format!("{} {} {}", day.day(), month.copied().unwrap_or("?"), day.year())
+}
+
+/// A `YYYY-MM` month as a person says it: `Desember 2026`. Anything else is given back as it came.
+pub fn spoken_period(month: &str) -> String {
+    let named = month.split_once('-').and_then(|(year, number)| {
+        let at = usize::from(number.parse::<u8>().ok()?);
+        (year.len() == 4 && number.len() == 2).then_some(())?;
+
+        Some(format!("{} {year}", MONTHS.get(at.checked_sub(1)?)?))
+    });
+
+    named.unwrap_or_else(|| month.to_owned())
+}
 
 /// The days of the period named by a `YYYY-MM` month.
 pub fn period(month: &str, cutoff: Option<u8>) -> Option<(Date, Date)> {
@@ -146,4 +181,62 @@ pub fn compute(inputs: &Inputs<'_>) -> Pay {
 /// To the nearest rupiah, half up.
 fn divided(amount: i128, by: i128) -> i64 {
     i64::try_from((amount * 2 + by) / (by * 2)).unwrap_or(i64::MAX)
+}
+
+/// Which rules figured a snapshot. Change it when `compute` or what feeds it changes.
+pub const RULE_VERSION: &str = "hrms.payroll.rules.v1";
+
+/// Which rules figured a snapshot that holds BPJS, PPh 21 and THR.
+pub const RULE_VERSION_STATUTORY: &str = "hrms.payroll.rules.v2";
+
+/// Which rules figured a snapshot that holds a repayment of earned wage as well.
+pub const RULE_VERSION_EWA: &str = "hrms.payroll.rules.v3";
+
+/// Which rules figured a snapshot that holds a tax allowance (gross up), the surcharge of someone
+/// without NPWP or NIK, PPh 26, or the benefit of a low-interest loan. It is version 3 and these
+/// components more.
+pub const RULE_VERSION_TAX: &str = "hrms.payroll.rules.v4";
+
+/// The contract finance receives a period in.
+pub const EXPORT_CONTRACT: &str = "hrms.payroll.cutoff.v1";
+
+/// The contract of a period that holds BPJS, PPh 21 and THR.
+pub const EXPORT_CONTRACT_STATUTORY: &str = "hrms.payroll.cutoff.v2";
+
+/// The contract of a period that also holds a repayment of earned wage (component `ewa`). It is
+/// version 2 and one component more, so that a reader of version 2 is never handed one it does not
+/// know; periods locked before stay in the contract they were given in.
+pub const EXPORT_CONTRACT_EWA: &str = "hrms.payroll.cutoff.v3";
+
+/// The contract of a period that also holds `tax_allowance`, `pph21_surcharge`, `pph26` or
+/// `loan_benefit`. It is version 3 and those components more, for the same reason as version 3 was.
+pub const EXPORT_CONTRACT_TAX: &str = "hrms.payroll.cutoff.v4";
+
+/// The contract a snapshot is given to finance in: the rules that figured it say which.
+pub fn contract_of(rule_version: &str) -> &'static str {
+    match rule_version {
+        RULE_VERSION_TAX => EXPORT_CONTRACT_TAX,
+        RULE_VERSION_EWA => EXPORT_CONTRACT_EWA,
+        RULE_VERSION_STATUTORY => EXPORT_CONTRACT_STATUTORY,
+        _ => EXPORT_CONTRACT,
+    }
+}
+
+/// Whether a snapshot carries BPJS, PPh 21 and THR, and so is a payslip and not a breakdown: every
+/// rule version after the first does.
+pub fn is_statutory(rule_version: &str) -> bool {
+    rule_version != RULE_VERSION
+}
+
+/// Whether a period may be locked by this person: not by whoever composed the preview, and not
+/// while something in the period is unsettled.
+pub fn may_lock(prepared_by: &str, locker: &str, blockers: usize) -> Result<(), PayrollRefusal> {
+    if prepared_by == locker {
+        return Err(PayrollRefusal::SamePerson);
+    }
+    if blockers > 0 {
+        return Err(PayrollRefusal::Blocked);
+    }
+
+    Ok(())
 }

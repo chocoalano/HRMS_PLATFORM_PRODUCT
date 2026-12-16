@@ -6,6 +6,7 @@ export const organizationRoutes = {
     positions: '/organization/positions',
     position: (id: number) => `/organization/positions/${id}`,
     chart: '/organization/chart',
+    timeZone: '/organization/time-zone',
     reports: '/organization/reports',
     reportingLines: '/organization/reporting-lines',
     reportingLine: (id: number) => `/organization/reporting-lines/${id}`,

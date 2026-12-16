@@ -146,6 +146,8 @@ export const placeholderLabels: Record<string, string> = {
     job_title: 'jabatan',
     start_date: 'tanggal mulai',
     end_date: 'tanggal berakhir',
+    salary: 'gaji',
+    offer_expires_on: 'batas jawaban offer',
 };
 
 export const assetStatusLabels: Record<AssetStatus, string> = {
@@ -213,6 +215,10 @@ export const accessActionLabels: Record<string, string> = {
     'leave.attachment_viewed': 'Membuka lampiran cuti',
     'attendance.selfie_viewed': 'Membuka foto selfie absensi',
     'attendance.evidence_viewed': 'Membuka bukti koreksi absensi',
+    'ats.candidate_viewed': 'Membuka data kandidat',
+    'ats.candidate_cv_downloaded': 'Mengunduh CV kandidat',
+    'ats.candidate_consent_evidence_viewed': 'Membuka bukti persetujuan kandidat',
+    'ats.offer_downloaded': 'Mengunduh surat penawaran',
 };
 
 export const reconciliationSourceLabels: Record<ReconciliationSource, string> = {

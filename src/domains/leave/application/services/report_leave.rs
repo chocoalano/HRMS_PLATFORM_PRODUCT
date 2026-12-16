@@ -3,13 +3,13 @@
 use std::collections::{BTreeMap, HashMap};
 
 use laravel::time::civil::date;
-use laravel::time::tz::TimeZone;
 use serde::Serialize;
 
 use crate::domains::leave::application::ports::Ports;
 use crate::domains::leave::domain::repositories::LeaveRepository;
-use crate::domains::leave::domain::{Days, EntryKind, LeaveStatus, today};
+use crate::domains::leave::domain::{Days, EntryKind, LeaveStatus};
 use crate::domains::organization::{People as _, Ports as _};
+use crate::shared::tenancy;
 use crate::shared::tenancy::TenantScope;
 use crate::shared::tenancy::branch_access;
 
@@ -51,7 +51,7 @@ pub struct Report {
 }
 
 pub async fn run(ports: &impl Ports, scope: TenantScope) -> laravel::Result<Report> {
-    let now = today();
+    let now = tenancy::today();
     let names: HashMap<u64, (String, bool)> = ports
         .organization()
         .people()
@@ -111,7 +111,7 @@ pub async fn run(ports: &impl Ports, scope: TenantScope) -> laravel::Result<Repo
                 *requests += 1;
             }
             LeaveStatus::Pending => {
-                let asked = TimeZone::UTC.to_datetime(request.created_at).date();
+                let asked = tenancy::date_of(request.created_at);
                 waiting.push(Waiting {
                     name: name.clone(),
                     kind: kind(request.leave_type_id),

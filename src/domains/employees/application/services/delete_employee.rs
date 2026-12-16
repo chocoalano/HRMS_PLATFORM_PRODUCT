@@ -10,6 +10,7 @@ use crate::domains::employees::domain::{
     AuditAction, AuditEntry, DeletionRefusal, Employee, EmployeeEvent, EventName, FieldChange, HistorySource, Note,
 };
 use crate::shared::auth::User;
+use crate::shared::tenancy;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
 /// Removes an employee from the lists. The record lets go of its account, so the account can be
@@ -50,7 +51,7 @@ pub async fn run(
         ports.journal().audit(tenant, Some(actor), entry).await?;
         let note = Note {
             reason: reason.clone(),
-            effective_date: laravel::now().date(),
+            effective_date: tenancy::today(),
             source: HistorySource::Form,
         };
         let changes = [FieldChange::named("deleted")];

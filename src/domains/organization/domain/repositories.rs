@@ -9,6 +9,7 @@ use super::{
     ReportingLine,
 };
 use crate::shared::tenancy::TenantScope;
+use crate::shared::tenancy::zone::TenantZone;
 
 /// The companies and branches the platform keeps in the tenant's database.
 pub trait PlaceRepository: Send + Sync {
@@ -155,4 +156,12 @@ pub trait AnnouncementRepository: Send + Sync {
         employee_id: u64,
         choice: usize,
     ) -> impl Future<Output = laravel::Result<()>> + Send;
+}
+
+/// The time zone a company's calendar days are read by.
+pub trait TimeZoneRepository: Send + Sync {
+    /// What the tenant chose, or the product's zone while it has not.
+    fn current(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<TenantZone>> + Send;
+
+    fn save(&self, scope: TenantScope, zone: &TenantZone) -> impl Future<Output = laravel::Result<()>> + Send;
 }

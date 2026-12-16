@@ -21,7 +21,7 @@ use laravel::db;
 use laravel::db::sqlx::AssertSqlSafe;
 use laravel::time::ToSpan;
 
-use crate::shared::tenancy::Tenant;
+use crate::shared::tenancy::{Tenant, TenantScope, zone};
 
 pub use crate::shared::database::CENTRAL;
 
@@ -29,7 +29,7 @@ const NOT_READY: &str = "Organisasi sedang disiapkan. Coba lagi sebentar.";
 const MISMATCH: &str = "tenant identity mismatch";
 /// The newest file in `database/tenant/`, which a database must have recorded to be served. A test
 /// holds this to the folder.
-pub const NEWEST_MIGRATION: &str = "2026_12_15_900000_create_notification_templates";
+pub const NEWEST_MIGRATION: &str = "2026_12_16_170000_create_ats_offers";
 
 /// How to reach tenant databases. Only the database and the role differ between tenants.
 #[derive(Clone, Section)]
@@ -182,7 +182,13 @@ pub async fn run<T>(tenant: &Tenant, work: impl AsyncFnOnce() -> laravel::Result
 
     // On the heap: these scopes nest inside a request's own, and the futures together are too big
     // for a worker's stack.
-    db::using_connection(lease.0.clone(), CURRENT.scope(context, Box::pin(work()))).await
+    let scoped = Box::pin(async move {
+        let zone = zone::current(TenantScope::of(tenant)).await?;
+
+        zone::within(zone, CURRENT.scope(context, Box::pin(work()))).await
+    });
+
+    db::using_connection(lease.0.clone(), scoped).await
 }
 
 struct Pool {

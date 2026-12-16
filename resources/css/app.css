@@ -153,3 +153,18 @@
         scroll-behavior: auto;
     }
 }
+
+/* A payslip is printed or saved as a PDF from the browser: only the page itself goes on paper. */
+@media print {
+    [data-slot='sidebar'],
+    [data-slot='sidebar-gap'],
+    header.sticky {
+        display: none !important;
+    }
+
+    [data-slot='sidebar-inset'] {
+        margin: 0 !important;
+        border-radius: 0 !important;
+        box-shadow: none !important;
+    }
+}

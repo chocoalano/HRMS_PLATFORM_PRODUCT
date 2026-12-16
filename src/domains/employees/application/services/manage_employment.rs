@@ -18,6 +18,8 @@ use crate::domains::organization::{
     manage_structure, prorates, same_name,
 };
 use crate::shared::auth::User;
+use crate::shared::notifications::Aside;
+use crate::shared::tenancy;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
 pub type Outcome = laravel::Result<Result<(), ChangeRefusal>>;
@@ -26,7 +28,7 @@ pub type Outcome = laravel::Result<Result<(), ChangeRefusal>>;
 const RECENT: u64 = 50;
 
 fn today() -> Date {
-    laravel::now().date()
+    tenancy::today()
 }
 
 /// The employee's changes, the latest day first.
@@ -69,17 +71,15 @@ pub async fn record(
             .await?;
         let entry = entry(AuditAction::EmploymentRecorded, employee, &change);
         ports.journal().audit(tenant, Some(actor), entry).await?;
-        let title = format!(
-            "Perubahan kerja {} ({}) menunggu persetujuan, berlaku {}.",
-            employee.full_name,
-            employee.employee_number,
-            terms.effective_date.strftime("%d-%m-%Y")
-        );
+        let title = waiting_title(employee, terms.effective_date);
         // Neither who asked nor who it is about may decide it.
-        let except: Vec<u64> = std::iter::once(actor.id).chain(employee.user_id).collect();
+        let aside = Aside {
+            sub: &actor.sub,
+            account: employee.user_id,
+        };
         ports
             .notices()
-            .waiting(tenant, &waiting_key(change.id), &title, &except)
+            .waiting(tenant, employee.id, &waiting_key(change.id), &title, aside)
             .await?;
 
         Ok(Ok(change))
@@ -163,6 +163,8 @@ pub async fn decide(
             let entry = entry(AuditAction::EmploymentRejected, &employee, &change);
             ports.journal().audit(tenant, Some(actor), entry).await?;
             ports.notices().settled(tenant, &waiting_key(change.id)).await?;
+            let outcome = format!("ditolak: {}", note.unwrap_or_default());
+            answer(ports, tenant, &change, &employee, &outcome).await?;
 
             return Ok(Ok(None));
         }
@@ -197,6 +199,7 @@ pub async fn decide(
         let entry = entry(AuditAction::EmploymentApproved, &employee, &change);
         ports.journal().audit(tenant, Some(actor), entry).await?;
         ports.notices().settled(tenant, &waiting_key(change.id)).await?;
+        answer(ports, tenant, &change, &employee, "disetujui.").await?;
         let cutoff = manage_reporting::pay_cutoff(ports.organization(), scope).await?;
         let event = movement_event(&employee, &terms, false, cutoff);
         ports.journal().publish(tenant, Some(actor), event).await?;
@@ -310,19 +313,72 @@ pub async fn apply_due(ports: &impl Ports, tenant: &Tenant) -> laravel::Result<u
     Ok(applied)
 }
 
-/// The key a pending change is told under.
-/// Brings up again what has waited past the queue's limit.
+/// Asks whoever may decide only since it was recorded, and brings up again what has waited past
+/// the queue's limit.
 pub async fn chase(ports: &impl Ports, tenant: &Tenant) -> laravel::Result<()> {
-    for change in ports.employments().pending(TenantScope::of(tenant)).await? {
+    let scope = TenantScope::of(tenant);
+    for change in ports.employments().pending(scope).await? {
+        let Some(employee) = ports.employees().find(scope, change.employee_id).await? else {
+            continue;
+        };
+        let key = waiting_key(change.id);
+        let title = waiting_title(&employee, change.terms.effective_date);
+        let aside = || Aside {
+            sub: &change.recorded_by_sub,
+            account: employee.user_id,
+        };
         ports
             .notices()
-            .chase(tenant, "employment", &waiting_key(change.id))
+            .waiting(tenant, employee.id, &key, &title, aside())
             .await?;
+        if let Some(again) = ports.notices().due(tenant, "employment", &key).await? {
+            let title = again.title(&title);
+            ports
+                .notices()
+                .waiting(tenant, employee.id, &again.key, &title, aside())
+                .await?;
+        }
     }
 
     Ok(())
 }
 
+/// Tells whoever recorded the change what became of it.
+async fn answer(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    change: &EmploymentChange,
+    employee: &Employee,
+    outcome: &str,
+) -> laravel::Result<()> {
+    let key = format!("{}:done", waiting_key(change.id));
+    let title = format!(
+        "Perubahan kerja {} ({}) {outcome}",
+        employee.full_name, employee.employee_number
+    );
+
+    ports
+        .notices()
+        .in_app(
+            tenant,
+            &change.recorded_by_sub,
+            &key,
+            &title,
+            Some("/employment-approvals#decided"),
+        )
+        .await
+}
+
+fn waiting_title(employee: &Employee, from: Date) -> String {
+    format!(
+        "Perubahan kerja {} ({}) menunggu persetujuan, berlaku {}.",
+        employee.full_name,
+        employee.employee_number,
+        from.strftime("%d-%m-%Y")
+    )
+}
+
+/// The key a pending change is told under.
 fn waiting_key(change_id: u64) -> String {
     format!("approval:employment:{change_id}")
 }

@@ -3,7 +3,7 @@
 use laravel::time::Timestamp;
 use laravel::time::civil::Date;
 
-use crate::domains::attendance::domain::{Direction, Point, Source};
+use crate::domains::attendance::domain::{Connection, Direction, FaceEvidence, Point, Source};
 
 /// Puts one shift, or a day off, on the chosen weekdays of a period for several people.
 #[derive(Clone, Debug)]
@@ -28,10 +28,24 @@ pub struct ClockCommand {
     pub accuracy_m: Option<f64>,
     /// The client itself says the place was made up.
     pub mocked: bool,
+    pub connection: Connection,
+    /// Set when the punch is made at a kiosk.
+    pub kiosk: Option<AtKiosk>,
     pub reason: Option<String>,
     pub device_at: Option<Timestamp>,
     pub client_key: String,
     pub selfie: Vec<u8>,
+}
+
+/// Where a punch was made, when that is a kiosk shared by the people of a site.
+#[derive(Clone, Debug)]
+pub struct AtKiosk {
+    pub kiosk_id: u64,
+    /// Which site, and only that one, the person may be clocking in at.
+    pub site_id: u64,
+    /// The kiosk says nothing of the direction: it follows from whether the person is in.
+    pub auto_direction: bool,
+    pub face: FaceEvidence,
 }
 
 /// What someone says the times of a day were, as the clocks at their site show them.
@@ -51,4 +65,12 @@ pub struct CorrectionCommand {
 pub struct Evidence {
     pub name: String,
     pub contents: Vec<u8>,
+}
+
+/// How a machine is to send on its own, as typed. No serial means it does not.
+#[derive(Clone, Debug, Default)]
+pub struct MachineSettings {
+    pub serial: String,
+    pub networks: String,
+    pub reads_status: bool,
 }

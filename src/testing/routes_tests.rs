@@ -23,6 +23,8 @@ const PUBLIC: [&str; 12] = [
     "/{fallback}",
 ];
 /// For someone signed in who has not chosen a tenant yet.
+/// What a kiosk calls, admitted by its own token before anything is read.
+const KIOSK: [&str; 2] = ["/api/v1/hrms/kiosk", "/api/v1/hrms/kiosk/punches"];
 const BEFORE_A_TENANT: [&str; 2] = ["/workspaces", "/workspace"];
 
 #[laravel::test(app = create)]
@@ -46,7 +48,11 @@ async fn every_data_route_resolves_the_tenant_behind_a_verified_sign_in(app: App
             .collect();
         let has = |name: &str| through.iter().any(|middleware| middleware.contains(name));
         // The API has no session: the token stands for the sign-in, and is throttled.
-        let needed: &[&str] = if uri.starts_with("/api/v1/hrms/") {
+        // Nor has a machine that sends on its own: its serial number admits it, and it is throttled.
+        // Nor has a kiosk: its own token admits it, and it is throttled.
+        let needed: &[&str] = if uri.starts_with("/iclock/") || KIOSK.contains(&uri) {
+            &["Throttle"]
+        } else if uri.starts_with("/api/v1/hrms/") {
             &["resolve_bearer_workspace", "Throttle"]
         } else if BEFORE_A_TENANT.contains(&uri) {
             &["Authenticate", "Verify", "CacheHeaders"]

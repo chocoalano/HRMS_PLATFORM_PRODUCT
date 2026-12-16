@@ -12,6 +12,7 @@ use crate::domains::employees::domain::{
 };
 use crate::domains::organization::{Ports as _, StructureRepository};
 use crate::shared::auth::User;
+use crate::shared::tenancy;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
 /// Saves what HR changed. A new email may link an account; leaving or a corrected email takes login
@@ -143,7 +144,7 @@ pub async fn contact(
         ports.journal().audit(tenant, Some(actor), entry).await?;
         let note = Note {
             reason: "Diperbarui sendiri".to_owned(),
-            effective_date: laravel::now().date(),
+            effective_date: tenancy::today(),
             source: HistorySource::Profile,
         };
         let changes = FieldChange::between(Some(&before), &employee.snapshot(), &fields);

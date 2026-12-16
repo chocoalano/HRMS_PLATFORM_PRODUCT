@@ -20,6 +20,7 @@ import { formatDate } from '@/shared/lib/format';
 import { attendanceRoutes } from '../api/routes';
 import { useSites } from '../composables/useSites';
 import { zoneLabels } from '../schemas/labels';
+import NetworkFields from './NetworkFields.vue';
 import type { Assignment, BranchChoice, PersonChoice, Site } from '../types';
 
 const props = defineProps<{
@@ -28,6 +29,7 @@ const props = defineProps<{
     people: PersonChoice[];
     assignments: Assignment[];
     branches: BranchChoice[];
+    yourIp: string;
 }>();
 
 const {
@@ -175,6 +177,14 @@ const refused = computed(() => (removal.errors as Record<string, string | undefi
                             />
                         </FormField>
                     </div>
+                    <NetworkFields
+                        id="site"
+                        v-model:addresses="siteForm.allowed_networks"
+                        v-model:wifi="siteForm.wifi"
+                        v-model:rule="siteForm.network_rule"
+                        :errors="siteForm.errors"
+                        :your-ip="yourIp"
+                    />
                     <div class="flex flex-wrap gap-2">
                         <Button type="submit" :disabled="siteForm.processing">
                             {{ siteForm.processing ? 'Menyimpan…' : 'Simpan lokasi' }}
@@ -205,6 +215,14 @@ const refused = computed(() => (removal.errors as Record<string, string | undefi
                             <p class="text-sm text-muted-foreground">
                                 Radius {{ one.radius_m }} m · {{ zoneLabels[one.zone] }} ·
                                 {{ assignedTo(one.id).length }} orang
+                            </p>
+                            <p v-if="one.allowed_networks || one.wifi.length" class="text-sm text-muted-foreground">
+                                Jaringan dibatasi ·
+                                {{
+                                    one.network_rule === 'block'
+                                        ? 'di luar jaringan ditolak'
+                                        : 'di luar jaringan ditinjau'
+                                }}
                             </p>
                         </div>
                         <div class="flex gap-1">

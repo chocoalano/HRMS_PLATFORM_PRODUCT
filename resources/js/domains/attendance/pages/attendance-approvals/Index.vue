@@ -1,9 +1,7 @@
 <script setup lang="ts">
 import { ClipboardCheckIcon, PaperclipIcon, UserRoundIcon } from '@lucide/vue';
-import { computed } from 'vue';
 
 import DecisionBar from '@/shared/components/feedback/DecisionBar.vue';
-import Notice from '@/shared/components/feedback/Notice.vue';
 import PageHeader from '@/shared/components/layout/PageHeader.vue';
 import { Badge } from '@/shared/components/ui/badge';
 import { Button } from '@/shared/components/ui/button';
@@ -17,12 +15,7 @@ import type { Correction, FlaggedPunch, Swap } from '../../types';
 
 const props = defineProps<{ tenant: string; corrections: Correction[]; punches: FlaggedPunch[]; swaps: Swap[] }>();
 
-const { form, deciding, notes, decide } = useDecision(props.tenant);
-const refused = computed(() => {
-    const errors = form.errors as Record<string, string | undefined>;
-
-    return errors.decision ?? errors.note;
-});
+const { deciding, notes, decide, refusalFor } = useDecision(props.tenant);
 
 const guide = {
     id: 'persetujuan-absensi',
@@ -51,7 +44,7 @@ const guide = {
     steps: [
         'Di sini muncul permintaan dari orang yang Anda setujui. Permintaan Anda sendiri diputuskan orang lain.',
         'Koreksi yang disetujui menjadi jam yang dipakai; absen asli tetap tersimpan.',
-        'Absen di luar lokasi, di luar jadwal, berakurasi buruk, atau berlokasi palsu perlu ditinjau; yang ditolak tidak dihitung.',
+        'Absen di luar lokasi, di luar jaringan kantor, di luar jadwal, berakurasi buruk, atau berlokasi palsu perlu ditinjau; yang ditolak tidak dihitung.',
         'Menolak wajib disertai alasan. Karyawan diberi tahu hasilnya.',
     ],
 };
@@ -61,7 +54,9 @@ const flags = (punch: FlaggedPunch) =>
         punch.outside ? `Di luar radius (${punch.distance_m} m)` : null,
         punch.unscheduled ? 'Di luar jadwal' : null,
         punch.low_accuracy ? 'GPS kurang akurat' : null,
+        punch.off_network ? 'Di luar jaringan kantor' : null,
         punch.mocked ? 'Lokasi palsu' : null,
+        punch.face && punch.face.status !== 'matched' && punch.face.status !== 'not_checked' ? punch.face.words : null,
     ].filter((flag) => flag !== null);
 </script>
 
@@ -71,8 +66,6 @@ const flags = (punch: FlaggedPunch) =>
         title="Persetujuan absensi"
         description="Koreksi, absen, dan tukar shift yang menunggu keputusan Anda."
     />
-
-    <Notice v-if="refused" tone="danger" class="mb-6">{{ refused }}</Notice>
 
     <Empty data-tour="antrean" v-if="!corrections.length && !punches.length && !swaps.length">
         <EmptyHeader>
@@ -108,6 +101,7 @@ const flags = (punch: FlaggedPunch) =>
                         placeholder="Catatan (wajib bila menolak)"
                         v-model:note="notes[attendanceRoutes.correction(one.id)]"
                         :busy="deciding === attendanceRoutes.correction(one.id)"
+                        :error="refusalFor(attendanceRoutes.correction(one.id))"
                         @decide="decide(attendanceRoutes.correction(one.id), $event)"
                     />
                 </article>
@@ -126,6 +120,7 @@ const flags = (punch: FlaggedPunch) =>
                         placeholder="Catatan (wajib bila menolak)"
                         v-model:note="notes[attendanceRoutes.swapDecision(one.id)]"
                         :busy="deciding === attendanceRoutes.swapDecision(one.id)"
+                        :error="refusalFor(attendanceRoutes.swapDecision(one.id))"
                         @decide="decide(attendanceRoutes.swapDecision(one.id), $event)"
                     />
                 </article>
@@ -148,6 +143,9 @@ const flags = (punch: FlaggedPunch) =>
                     <div class="flex flex-wrap gap-2">
                         <Badge v-for="flag in flags(one)" :key="flag" variant="outline">{{ flag }}</Badge>
                     </div>
+                    <p v-if="one.ip || one.wifi" class="text-sm text-muted-foreground">
+                        Jaringan: {{ [one.ip, one.wifi].filter(Boolean).join(' · ') }}
+                    </p>
                     <p v-if="one.offline_sent" class="text-sm text-muted-foreground">
                         Dibuat tanpa sambungan, diterima {{ one.offline_sent }}. Jamnya dari perangkat karyawan.
                     </p>
@@ -163,6 +161,7 @@ const flags = (punch: FlaggedPunch) =>
                         placeholder="Catatan (wajib bila menolak)"
                         v-model:note="notes[attendanceRoutes.punchReview(one.id)]"
                         :busy="deciding === attendanceRoutes.punchReview(one.id)"
+                        :error="refusalFor(attendanceRoutes.punchReview(one.id))"
                         @decide="decide(attendanceRoutes.punchReview(one.id), $event)"
                     />
                 </article>

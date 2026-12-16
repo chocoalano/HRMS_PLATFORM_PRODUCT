@@ -1,14 +1,17 @@
 //! An employee's identity and pay numbers. Seeing them in full and changing them are both recorded,
 //! by name and never by value.
 
+use std::collections::HashMap;
+
 use laravel::db;
+use laravel::time::civil::Date;
 use serde_json::json;
 
 use crate::domains::employees::application::ports::{Journal, Ports};
-use crate::domains::employees::domain::repositories::{HistoryRepository, IdentityRepository};
+use crate::domains::employees::domain::repositories::{EmployeeRepository, HistoryRepository, IdentityRepository};
 use crate::domains::employees::domain::{
-    AuditAction, AuditEntry, Conflict, Employee, EmployeeEvent, EmployeeIdentity, EventName, FieldChange, Note,
-    nik_taken,
+    AuditAction, AuditEntry, Conflict, Employee, EmployeeEvent, EmployeeIdentity, EventName, FieldChange,
+    HistorySource, Note, nik_taken,
 };
 use crate::shared::auth::User;
 use crate::shared::tenancy::{Tenant, TenantScope};
@@ -95,4 +98,64 @@ pub async fn update(
         Ok(Ok(()))
     })
     .await
+}
+
+/// What the tax of a person is figured from. No `Debug`: the numbers stay out of logs.
+#[derive(Clone, Default)]
+pub struct TaxProfile {
+    pub ptkp_status: Option<String>,
+    pub nik: Option<String>,
+    pub npwp: Option<String>,
+}
+
+/// The tax numbers of every employee that has any, by employee.
+pub async fn tax_profiles(ports: &impl Ports, scope: TenantScope) -> laravel::Result<HashMap<u64, TaxProfile>> {
+    Ok(ports
+        .identities()
+        .all(scope)
+        .await?
+        .into_iter()
+        .map(|(id, identity)| {
+            (
+                id,
+                TaxProfile {
+                    ptkp_status: identity.ptkp_status,
+                    nik: identity.nik,
+                    npwp: identity.npwp,
+                },
+            )
+        })
+        .collect())
+}
+
+/// Sets the tax status of one employee and leaves the other numbers as they are. `false` when
+/// there is no such employee, or a NIK already held by another conflicts.
+pub async fn set_tax_status(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    actor: &User,
+    employee_id: u64,
+    status: Option<&str>,
+    today: Date,
+) -> laravel::Result<bool> {
+    let scope = TenantScope::of(tenant);
+    let Some(employee) = ports.employees().find(scope, employee_id).await? else {
+        return Ok(false);
+    };
+    let held = ports
+        .identities()
+        .of_employee(scope, employee.id)
+        .await?
+        .unwrap_or_default();
+    let identity = EmployeeIdentity {
+        ptkp_status: status.map(str::to_owned),
+        ..held
+    };
+    let note = Note {
+        reason: "Status PTKP diatur dari pengaturan pajak".to_owned(),
+        effective_date: today,
+        source: HistorySource::Form,
+    };
+
+    Ok(update(ports, tenant, actor, &employee, identity, note).await?.is_ok())
 }

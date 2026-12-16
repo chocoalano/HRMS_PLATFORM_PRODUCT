@@ -1,5 +1,5 @@
-//! Routes for other systems, which call with an access token from the platform. The platform's
-//! events arrive through the routes `sso-sas` registers itself.
+//! Routes for other systems, which call with an access token from the platform, and for attendance
+//! machines. The platform's events arrive through the routes `sso-sas` registers itself.
 
 use laravel::http::middleware::Throttle;
 use laravel::routing::Router;
@@ -7,8 +7,12 @@ use laravel::routing::Router;
 use crate::domains::approvals::delivery::http::handlers::api_approvals;
 use crate::domains::attendance::delivery::http::handlers::{
     api_attendance, api_attendance_approvals, api_clock_ins, api_clock_outs, api_correction_decisions,
-    api_correction_withdrawals, api_corrections, api_machine_punches, api_punch_reviews, api_swap_answers,
-    api_swap_decisions, api_swaps, correction_evidence, punch_selfies,
+    api_correction_withdrawals, api_corrections, api_kiosk, api_kiosk_codes, api_kiosk_punches, api_machine_punches,
+    api_punch_reviews, api_swap_answers, api_swap_decisions, api_swaps, correction_evidence,
+    devices as attendance_devices, punch_selfies,
+};
+use crate::domains::earned_wage::delivery::http::handlers::{
+    api_earned_wage, api_earned_wage_consents, api_earned_wage_withdrawals,
 };
 use crate::domains::employees::delivery::http::handlers::{
     api_employee_app_access, api_employee_app_access_revocations, api_employee_exports, api_employee_imports,
@@ -22,10 +26,30 @@ use crate::domains::organization::delivery::http::handlers::{
     announcement_attachments, api_announcement_reads, api_announcement_votes, api_announcements, api_reporting_lines,
 };
 use crate::domains::overtime::delivery::http::handlers::{api_overtime_decisions, api_overtime_requests};
+use crate::domains::payroll::delivery::http::handlers::api_payroll_acknowledgements;
+use crate::domains::reimbursement::delivery::http::handlers::api_receipt_readings;
 use crate::shared::errors::api_errors;
 use crate::shared::notifications::handlers::{api_notification_preferences, api_notification_reads, api_notifications};
 use crate::shared::tenancy::handlers::contexts;
 use crate::shared::tenancy::middleware::resolve_bearer_workspace;
+
+/// The addresses a machine that sends on its own calls. It fixes them itself, so they have no
+/// prefix, and it has neither session nor token: each call is admitted by its serial number.
+pub fn devices(route: &mut Router) {
+    route
+        .middleware(Throttle::per_minute(1200).bucket("iclock"))
+        .group(|route| {
+            route.get("/iclock/cdata", attendance_devices::greeting);
+            route.post("/iclock/cdata", attendance_devices::table);
+            route.get("/iclock/getrequest", attendance_devices::poll);
+            route.post("/iclock/devicecmd", attendance_devices::result);
+            // Some firmware asks for the same pages with `.aspx`.
+            route.get("/iclock/cdata.aspx", attendance_devices::greeting);
+            route.post("/iclock/cdata.aspx", attendance_devices::table);
+            route.get("/iclock/getrequest.aspx", attendance_devices::poll);
+            route.post("/iclock/devicecmd.aspx", attendance_devices::result);
+        });
+}
 
 pub fn routes(route: &mut Router) {
     // The signature provider has no token: what it signs is checked instead.
@@ -43,6 +67,13 @@ pub fn routes(route: &mut Router) {
                 api_machine_punches::store,
             );
         });
+    // Nor has a kiosk an account: its own token is checked before anything is read.
+    route
+        .middleware((api_errors, Throttle::per_minute(600).bucket("kiosk")))
+        .group(|route| {
+            route.get("/v1/hrms/kiosk", api_kiosk::show);
+            route.post("/v1/hrms/kiosk/punches", api_kiosk_punches::store);
+        });
     route
         .middleware((
             api_errors,
@@ -51,6 +82,7 @@ pub fn routes(route: &mut Router) {
         ))
         .group(|route| {
             route.get("/v1/hrms/context", contexts::show);
+            route.get("/v1/hrms/attendance/kiosk-code", api_kiosk_codes::show);
             route.post("/v1/hrms/attendance/clock-in", api_clock_ins::store);
             route.post("/v1/hrms/attendance/clock-out", api_clock_outs::store);
             route.post("/v1/hrms/attendance/corrections", api_corrections::store);
@@ -117,6 +149,19 @@ pub fn routes(route: &mut Router) {
                 "/v1/hrms/overtime/requests/{id}/decision",
                 api_overtime_decisions::update,
             );
+            route.post(
+                "/v1/hrms/payroll/exports/{key}/acknowledgement",
+                api_payroll_acknowledgements::store,
+            );
+            route.get("/v1/hrms/earned-wage", api_earned_wage::show);
+            route.post("/v1/hrms/earned-wage/consents", api_earned_wage_consents::store);
+            route.get("/v1/hrms/earned-wage/withdrawals", api_earned_wage_withdrawals::index);
+            route.post("/v1/hrms/earned-wage/withdrawals", api_earned_wage_withdrawals::store);
+            route.get(
+                "/v1/hrms/earned-wage/withdrawals/{id}",
+                api_earned_wage_withdrawals::show,
+            );
+            route.post("/v1/hrms/reimbursements/receipt-readings", api_receipt_readings::store);
             route.post("/v1/hrms/organization/reporting-lines", api_reporting_lines::store);
             route.post(
                 "/v1/hrms/employees/{employee}/employment-changes",

@@ -17,6 +17,7 @@ use crate::domains::organization::{
     People as _, Person, Ports as _, manage_delegations, manage_reporting, manage_structure,
 };
 use crate::shared::auth::User;
+use crate::shared::tenancy;
 use crate::shared::tenancy::branch_access;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
@@ -29,6 +30,7 @@ const LAPSED: &str = "Disetujui otomatis karena melewati batas waktu.";
 /// How a kind of request is answered: one turn without a limit, unless the tenant says otherwise.
 pub async fn rule(ports: &impl Ports, scope: TenantScope, subject: Subject) -> laravel::Result<Rule> {
     let rules = ports.requests().rules(scope).await?;
+    let subject = subject.ruled_by();
 
     Ok(rules
         .into_iter()
@@ -84,11 +86,16 @@ pub async fn submit(
 ) -> laravel::Result<Request> {
     let scope = TenantScope::of(tenant);
     let now = laravel::now();
-    let route = manage_reporting::route_for(ports.organization(), scope, submission.employee_id, now.date()).await?;
+    let route =
+        manage_reporting::route_for(ports.organization(), scope, submission.employee_id, tenancy::today()).await?;
     let people = people(ports, scope).await?;
+    // Whoever sends it may not answer it. Where that is not who it is about, their turn would wait
+    // for ever, so it is HR's.
+    let sender = (submission.subject == Subject::Offer).then_some(actor.id);
     let with_account: HashSet<u64> = people
         .iter()
         .filter(|person| person.user_id.is_some() && !person.has_left)
+        .filter(|person| sender.is_none() || person.user_id != sender)
         .map(|person| person.id)
         .collect();
     let rule = rule(ports, scope, submission.subject).await?;
@@ -230,7 +237,14 @@ pub async fn escalate(ports: &impl Ports, tenant: &Tenant, request: &Request) ->
     let title = format!("Lewat batas waktu: {}", request.title);
     ports
         .bell()
-        .tell_hr(tenant, request.subject, &except, &format!("{key}:overdue"), &title)
+        .tell_hr(
+            tenant,
+            request.subject,
+            request.employee_id,
+            &except,
+            &format!("{key}:overdue"),
+            &title,
+        )
         .await?;
 
     ports.requests().mark_overdue(scope, request.id, turn.level).await
@@ -266,7 +280,7 @@ async fn remind_turn(ports: &impl Ports, tenant: &Tenant, request: &Request, peo
     let key = format!("{}:reminder", turn_key(request.id, turn.level));
     let title = format!("Pengingat: {} menunggu persetujuan Anda", request.title);
     let except: Vec<u64> = account_of(people, request.employee_id).into_iter().collect();
-    tell_turn(ports, tenant, request.subject, turn, people, &except, &key, &title).await?;
+    tell_turn(ports, tenant, request, turn, people, &except, &key, &title).await?;
 
     ports
         .requests()
@@ -366,14 +380,14 @@ async fn settle_turn(ports: &impl Ports, tenant: &Tenant, id: u64, level: u8) ->
     Ok(())
 }
 
-/// The people of the company, without the account of anyone who may not sign in now: what waits
-/// for them goes to HR.
+/// The people of the company, without the account of anyone who may not sign in to it now: what
+/// waits for them goes to HR.
 pub(super) async fn people(ports: &impl Ports, scope: TenantScope) -> laravel::Result<Vec<Person>> {
     let mut people = ports.organization().people().all(scope).await?;
     let accounts = people.iter().filter_map(|person| person.user_id).collect();
-    let suspended = ports.bell().suspended(accounts).await?;
+    let shut_out = ports.bell().shut_out(scope, accounts).await?;
     for person in &mut people {
-        person.user_id = person.user_id.filter(|id| !suspended.contains(id));
+        person.user_id = person.user_id.filter(|id| !shut_out.contains(id));
     }
 
     Ok(people)
@@ -441,6 +455,54 @@ pub async fn close(ports: &impl Ports, tenant: &Tenant, subject: Subject, subjec
         state: State::Cancelled,
         ..found
     }))
+}
+
+/// Takes back what waits because the owning domain no longer asks for it, on behalf of whoever did
+/// that there. Nothing waiting is not an error.
+pub async fn retract(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    user: &User,
+    subject: Subject,
+    subject_id: u64,
+) -> laravel::Result<()> {
+    let scope = TenantScope::of(tenant);
+    let found = ports.requests().of(scope, subject, &[subject_id]).await?;
+    let Some(found) = found.into_iter().next() else {
+        return Ok(());
+    };
+    let turn = found.current().map(|turn| turn.level);
+    if !ports.requests().settle(scope, found.id, State::Cancelled).await? {
+        return Ok(());
+    }
+    if let Some(level) = turn {
+        settle_turn(ports, tenant, found.id, level).await?;
+    }
+    let entry = AuditEntry {
+        action: AuditAction::Cancelled,
+        subject: format!("approval:{}", found.id),
+        meta: json!({ "subject": subject.as_str(), "subject_id": subject_id }),
+    };
+
+    ports.journal().audit(tenant, Some(user), entry).await
+}
+
+/// Tells whoever asked that HR has taken back what was approved.
+pub async fn voided(ports: &impl Ports, tenant: &Tenant, subject: Subject, subject_id: u64) -> laravel::Result<()> {
+    let found = ports
+        .requests()
+        .of(TenantScope::of(tenant), subject, &[subject_id])
+        .await?;
+    let Some(request) = found.into_iter().next() else {
+        return Ok(());
+    };
+    let key = format!("approval:{}:voided", request.id);
+    let title = format!("{} dibatalkan oleh HR.", request.title);
+
+    ports
+        .bell()
+        .tell_asker(tenant, &request.requested_by_sub, &key, &title)
+        .await
 }
 
 /// The requests of one kind that still wait.
@@ -577,7 +639,7 @@ pub async fn remind(ports: &impl Ports, tenant: &Tenant) -> laravel::Result<()> 
     let scope = TenantScope::of(tenant);
     let people = people(ports, scope).await?;
     let delegations = manage_delegations::all(ports.organization(), scope).await?;
-    let today = laravel::now().date();
+    let today = tenancy::today();
     for request in ports.requests().pending(scope).await? {
         ask_next(ports, tenant, &request, &people, None).await?;
         let Some(turn) = request.current() else { continue };
@@ -612,7 +674,7 @@ async fn stands_for(ports: &impl Ports, scope: TenantScope, actor: &Actor) -> la
     let Some(me) = actor.employee_id else {
         return Ok(Vec::new());
     };
-    let today = laravel::now().date();
+    let today = tenancy::today();
 
     Ok(manage_delegations::all(ports.organization(), scope)
         .await?
@@ -651,7 +713,7 @@ async fn ask_next(
         .chain(account_of(people, request.employee_id))
         .collect();
 
-    tell_turn(ports, tenant, request.subject, turn, people, &except, &key, &title).await
+    tell_turn(ports, tenant, request, turn, people, &except, &key, &title).await
 }
 
 /// Whoever can answer this turn: its approver, or the group it is for.
@@ -659,19 +721,23 @@ async fn ask_next(
 async fn tell_turn(
     ports: &impl Ports,
     tenant: &Tenant,
-    subject: Subject,
+    request: &Request,
     turn: &Step,
     people: &[Person],
     except: &[u64],
     key: &str,
     title: &str,
 ) -> laravel::Result<()> {
+    let (subject, about) = (request.subject, request.employee_id);
     match turn.approver_id.and_then(|approver| account_of(people, approver)) {
         Some(user_id) => ports.bell().tell(tenant, user_id, key, title).await,
         None if turn.pool == Some(Pool::Finance) => {
-            ports.bell().tell_finance(tenant, subject, except, key, title).await
+            ports
+                .bell()
+                .tell_finance(tenant, subject, about, except, key, title)
+                .await
         }
-        None => ports.bell().tell_hr(tenant, subject, except, key, title).await,
+        None => ports.bell().tell_hr(tenant, subject, about, except, key, title).await,
     }
 }
 

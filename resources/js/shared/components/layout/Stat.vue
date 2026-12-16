@@ -39,7 +39,9 @@ const tones = {
                 )
             "
         >
-            <CardHeader class="gap-1.5 px-4 sm:px-5">
+            <CardHeader
+                class="gap-1.5 px-4 has-data-[slot=card-action]:grid-cols-1 sm:px-5 sm:has-data-[slot=card-action]:grid-cols-[1fr_auto]"
+            >
                 <CardDescription>{{ label }}</CardDescription>
                 <CardTitle
                     class="text-xl font-semibold tracking-tight tabular-nums @[200px]/card:text-2xl @[240px]/card:text-3xl"

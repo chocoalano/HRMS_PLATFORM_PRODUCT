@@ -16,6 +16,7 @@ use crate::domains::employees::domain::{
 };
 use crate::domains::organization::{People as _, Ports as _, manage_reporting, manager_on};
 use crate::shared::auth::access::permission;
+use crate::shared::tenancy;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
 const CONTRACT: &str = "contract";
@@ -33,48 +34,63 @@ struct Ending {
 
 /// Sends what has come due since the last run to those who may change records, in the last week of
 /// an agreement or a paper also to those who manage access, and an agreement's end to the manager
-/// who has an account. Nothing is noted as sent while nobody who may act is there to tell. Says how
+/// who may still sign in. Nothing is noted as sent while nobody who may act is there to tell. Says how
 /// many things were told.
 pub async fn run(ports: &impl Ports, tenant: &Tenant) -> laravel::Result<usize> {
     let scope = TenantScope::of(tenant);
-    let due = due(ports, scope, laravel::now().date()).await?;
+    let due = due(ports, scope, tenancy::today()).await?;
     if due.is_empty() {
         return Ok(0);
     }
     let permissions = ports.permissions();
-    let editors = permissions.holding(tenant, permission::EMPLOYEES_UPDATE).await?;
+    let editors = permissions
+        .holding_anywhere(tenant, permission::EMPLOYEES_UPDATE)
+        .await?;
     let managers = permissions.holding(tenant, permission::PERMISSIONS_MANAGE).await?;
-    let mut recipients = editors.clone();
-    recipients.extend(
-        managers
-            .iter()
-            .filter(|manager| !editors.iter().any(|editor| editor.sub == manager.sub))
-            .cloned(),
-    );
+    let viewers = permissions.holding(tenant, permission::EMPLOYEES_VIEW).await?;
+    let manages = |sub: &str| managers.iter().any(|manager| manager.sub == sub);
+
+    // Who gets what: an editor what they may see, a manager of access what has grown urgent.
+    let mut recipients: Vec<(&Account, Vec<usize>, bool)> = Vec::new();
+    for (person, sees) in &editors {
+        let mine = (0..due.len()).filter(|at| {
+            let within = sees.as_ref().is_none_or(|sees| sees.contains(&due[*at].1.employee_id));
+
+            within || (manages(&person.sub) && escalated(&due[*at].0))
+        });
+        recipients.push((person, mine.collect(), true));
+    }
+    for manager in &managers {
+        if editors.iter().all(|(editor, _)| editor.sub != manager.sub) {
+            let mine = (0..due.len()).filter(|at| escalated(&due[*at].0));
+            let opens = viewers.iter().any(|viewer| viewer.sub == manager.sub);
+            recipients.push((manager, mine.collect(), opens));
+        }
+    }
 
     let mut told = HashSet::new();
-    for person in &recipients {
-        let edits = editors.iter().any(|editor| editor.sub == person.sub);
-        let manages = managers.iter().any(|manager| manager.sub == person.sub);
-        let mine: Vec<usize> = (0..due.len())
-            .filter(|at| edits || (manages && escalated(&due[*at].0)))
+    for (person, mine, opens) in &recipients {
+        // No way in to a record for one who could not open it.
+        let mine: Vec<(usize, Option<String>)> = mine
+            .iter()
+            .map(|at| (*at, opens.then(|| format!("/employees/{}", due[*at].1.employee_id))))
             .collect();
-        tell(ports, tenant, person, &due, &mine, None).await?;
-        told.extend(mine);
+        tell(ports, tenant, person, &due, &mine).await?;
+        told.extend(mine.iter().map(|(at, _)| *at));
     }
     for (manager, theirs) in managers_of(ports, scope, &due, &told).await? {
-        // One who may change records has had it already.
-        let mine: Vec<usize> = theirs
+        // One who has had it already is not written to twice.
+        let mine: Vec<(usize, Option<String>)> = theirs
             .into_iter()
             .filter(|at| {
-                !recipients.iter().any(|person| {
-                    person.sub == manager.sub
-                        && (editors.iter().any(|editor| editor.sub == person.sub) || escalated(&due[*at].0))
-                })
+                !recipients
+                    .iter()
+                    .any(|(person, mine, _)| person.sub == manager.sub && mine.contains(at))
             })
+            // Their team page, since the record itself may be closed to them.
+            .map(|at| (at, Some("/team".to_owned())))
             .collect();
-        // Their team page, since the record itself may be closed to them.
-        tell(ports, tenant, &manager, &due, &mine, Some("/team")).await?;
+        tell(ports, tenant, &manager, &due, &mine).await?;
     }
     for at in &told {
         ports.reminders().mark_sent(scope, &due[*at].0).await?;
@@ -83,30 +99,29 @@ pub async fn run(ports: &impl Ports, tenant: &Tenant) -> laravel::Result<usize> 
     Ok(told.len())
 }
 
-/// One email with these lines, and each of them in the person's bell. Nothing when there are none.
+/// One email with these lines, and each of them in the person's bell with its link. Nothing when
+/// there are none.
 async fn tell(
     ports: &impl Ports,
     tenant: &Tenant,
     person: &Account,
     due: &[(Reminder, ReminderLine)],
-    mine: &[usize],
-    link: Option<&str>,
+    mine: &[(usize, Option<String>)],
 ) -> laravel::Result<()> {
     if mine.is_empty() {
         return Ok(());
     }
-    let lines: Vec<ReminderLine> = mine.iter().map(|at| due[*at].1.clone()).collect();
-    ports.notices().reminder_digest(&tenant.name, person, &lines).await?;
-    for at in mine {
+    let lines: Vec<ReminderLine> = mine.iter().map(|(at, _)| due[*at].1.clone()).collect();
+    ports.notices().reminder_digest(tenant, person, &lines).await?;
+    for (at, link) in mine {
         let (reminder, line) = &due[*at];
         let key = format!(
             "{}:{}:{}:{}",
             reminder.kind, reminder.subject_id, reminder.due_on, reminder.step
         );
-        let record = format!("/employees/{}", line.employee_id);
         ports
             .notices()
-            .in_app(tenant, &person.sub, &key, &line.sentence, link.unwrap_or(&record))
+            .in_app(tenant, &person.sub, &key, &line.sentence, link.as_deref())
             .await?;
     }
 
@@ -129,7 +144,7 @@ async fn managers_of(
     let organization = ports.organization();
     let lines = manage_reporting::lines(organization, scope).await?;
     let people = organization.people().all(scope).await?;
-    let today = laravel::now().date();
+    let today = tenancy::today();
 
     let mut by_account: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
     for at in agreements {
@@ -143,7 +158,7 @@ async fn managers_of(
 
     let mut managers = Vec::new();
     for (user_id, theirs) in by_account {
-        if ports.accounts().is_member(scope, user_id).await?
+        if ports.accounts().may_be_told(scope, user_id).await?
             && let Some(account) = ports.accounts().find(user_id).await?
         {
             managers.push((account, theirs));

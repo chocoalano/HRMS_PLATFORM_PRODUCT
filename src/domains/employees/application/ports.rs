@@ -10,6 +10,8 @@ use crate::domains::employees::domain::repositories::{
 use crate::domains::employees::domain::{Account, AuditEntry, EmployeeEvent, ReminderLine};
 use crate::domains::organization::{OrganizationPorts, manage_structure};
 use crate::shared::auth::User;
+use crate::shared::notifications::Aside;
+use crate::shared::notifications::deadlines::Again;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
 /// What the platform made of a request.
@@ -53,10 +55,11 @@ pub trait Journal: Send + Sync {
 
 /// How people are told of things that need them.
 pub trait Notices: Send + Sync {
-    /// One message to one person, listing what is about to run out in the tenant.
+    /// One message to one person, listing what is about to run out in the tenant, unless they
+    /// turned email off.
     fn reminder_digest(
         &self,
-        tenant: &str,
+        tenant: &Tenant,
         to: &Account,
         lines: &[ReminderLine],
     ) -> impl Future<Output = laravel::Result<()>> + Send;
@@ -68,30 +71,40 @@ pub trait Notices: Send + Sync {
         to_sub: &str,
         key: &str,
         title: &str,
-        link: &str,
+        link: Option<&str>,
     ) -> impl Future<Output = laravel::Result<()>> + Send;
 
-    /// Tells everyone who may decide what now waits, but for the accounts in `except`.
+    /// Tells those who may decide a change of this employee's work that one waits, but for
+    /// `aside`. With nobody left, whoever manages access is told.
     fn waiting(
         &self,
         tenant: &Tenant,
+        employee_id: u64,
         key: &str,
         title: &str,
-        except: &[u64],
+        aside: Aside<'_>,
     ) -> impl Future<Output = laravel::Result<()>> + Send;
 
-    /// Tells those who may decide a change of profile that one waits, but for the accounts in
-    /// `except`. When that leaves nobody, those who give permissions are told to name someone.
+    /// The same, of a change of this employee's profile.
     fn profile_waiting(
         &self,
         tenant: &Tenant,
+        employee_id: u64,
         key: &str,
         title: &str,
-        except: &[u64],
+        aside: Aside<'_>,
     ) -> impl Future<Output = laravel::Result<()>> + Send;
 
-    /// Tells again those told under `key`, when the queue has a limit that says so.
-    fn chase(&self, tenant: &Tenant, queue: &str, key: &str) -> impl Future<Output = laravel::Result<()>> + Send;
+    /// Tells whoever manages access that nobody may act on this.
+    fn stuck(&self, tenant: &Tenant, key: &str, title: &str) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// Whether it is time to say again what was told under `key`, when the queue has a limit.
+    fn due(
+        &self,
+        tenant: &Tenant,
+        queue: &str,
+        key: &str,
+    ) -> impl Future<Output = laravel::Result<Option<Again>>> + Send;
 
     /// What waited under this key has been dealt with.
     fn settled(&self, tenant: &Tenant, key: &str) -> impl Future<Output = laravel::Result<()>> + Send;

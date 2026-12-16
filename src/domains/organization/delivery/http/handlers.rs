@@ -166,6 +166,60 @@ pub mod organization {
     }
 }
 
+pub mod time_zones {
+    use laravel::inertia::{self, Page, props};
+    use laravel::prelude::*;
+    use laravel::validation::invalid;
+    use serde_json::json;
+
+    use crate::domains::organization::delivery::http::requests::TimeZoneForm;
+    use crate::domains::organization::{ZoneRefusal, manage_time_zone, ports};
+    use crate::shared::auth::access::permission;
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn show(workspace: Workspace) -> laravel::Result<Page> {
+        workspace.authorize_company_wide(permission::PERMISSIONS_MANAGE).await?;
+        let overview = manage_time_zone::overview(&ports(), workspace.scope()).await?;
+        let now = laravel::now().timestamp();
+
+        Ok(inertia::render(
+            "organization/TimeZone",
+            props! {
+                tenant => workspace.tenant.sso_tenant_id.clone(),
+                time_zone => json!({ "name": overview.zone.name(), "label": overview.zone.label(now) }),
+                choices => overview.choices,
+                fixed_periods => overview.fixed_periods,
+                // What the clock says at this moment in each of the two readings, to see the difference.
+                now => now.to_string(),
+            },
+        ))
+    }
+
+    pub async fn update(workspace: Workspace, Valid(form): Valid<TimeZoneForm>) -> laravel::Result<Redirect> {
+        let changed = manage_time_zone::change(
+            &ports(),
+            &workspace.tenant,
+            &workspace.user,
+            form.time_zone.trim(),
+            form.knows.unwrap_or(false),
+        )
+        .await?;
+        match changed {
+            Err(ZoneRefusal::Unknown) => invalid!(time_zone => "Zona waktu ini tidak dikenal. Pilih dari daftar."),
+            Err(ZoneRefusal::PeriodsFixed(count)) => invalid!(
+                knows => format!(
+                    "{count} periode payroll masih terkunci atau diserahkan dan belum diakui Finance. Centang pernyataan di bawah untuk tetap mengubah zona."
+                )
+            ),
+            Ok(()) => {
+                inertia::flash("toast", "Zona waktu disimpan.")?;
+
+                Ok(Redirect::to("/organization/time-zone").status(303))
+            }
+        }
+    }
+}
+
 pub mod departments {
     use laravel::inertia;
     use laravel::prelude::*;
@@ -403,7 +457,7 @@ pub mod charts {
 
     pub async fn index(workspace: Workspace, Query(asked): Query<AsOf>) -> laravel::Result<Page> {
         workspace.authorize(permission::EMPLOYEES_VIEW).await?;
-        let day = asked.date.unwrap_or_else(|| laravel::now().date());
+        let day = asked.date.unwrap_or_else(crate::shared::tenancy::today);
         let chart = report_organization::chart(&ports(), workspace.scope(), day).await?;
         let people: Vec<PlacedView> = chart
             .people
@@ -447,7 +501,7 @@ pub mod reports {
 
     pub async fn index(workspace: Workspace, Query(asked): Query<AsOf>) -> laravel::Result<Page> {
         workspace.authorize(permission::EMPLOYEES_VIEW).await?;
-        let day = asked.date.unwrap_or_else(|| laravel::now().date());
+        let day = asked.date.unwrap_or_else(crate::shared::tenancy::today);
         let report = report_organization::reports(&ports(), workspace.scope(), day, asked.employee).await?;
         let spans: Vec<SpanView> = report
             .spans
@@ -497,7 +551,7 @@ pub mod team {
 
     pub async fn index(workspace: Workspace) -> laravel::Result<Page> {
         workspace.authorize(permission::SELF_VIEW).await?;
-        let day = laravel::now().date();
+        let day = crate::shared::tenancy::today();
         let team = report_organization::team(&ports(), workspace.scope(), workspace.user.id, day).await?;
         let members: Vec<MemberView> = team
             .members

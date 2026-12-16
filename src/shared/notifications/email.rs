@@ -12,8 +12,8 @@ use serde::Serialize;
 use super::record::{Delivery, InAppNotification};
 use super::settings::{self, Company, kind_of};
 use super::templates::{self, Template};
-use crate::shared::auth::User;
-use crate::shared::tenancy::{self, Tenant};
+use crate::shared::auth::{User, access};
+use crate::shared::tenancy::{self, Tenant, TenantScope};
 
 /// Deliveries looked at for one tenant in one run.
 const BATCH: u64 = 100;
@@ -158,9 +158,13 @@ async fn send(
         return Ok(Outcome::Held("Jenis ini tidak diemailkan."));
     }
     let user = User::first_where(User::sub.eq(notice.user_sub.as_str())).await?;
-    let Some(user) = user.filter(|user| !user.suspended && user.deleted_at.is_none() && !user.email.is_empty()) else {
+    let Some(user) = user.filter(|user| !user.email.is_empty()) else {
         return Ok(Outcome::Held("Akun tidak aktif atau tanpa email."));
     };
+    let shut_out = access::shut_out(TenantScope::of(tenant), vec![user.id]).await?;
+    if shut_out.contains(&user.id) {
+        return Ok(Outcome::Held("Akun tidak aktif atau tanpa email."));
+    }
     if !settings::wants_email(tenant, &notice.user_sub).await? {
         return Ok(Outcome::Held("Dimatikan oleh penerima."));
     }

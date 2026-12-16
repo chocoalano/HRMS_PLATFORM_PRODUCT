@@ -88,30 +88,33 @@ impl Workspace {
         let (tenant, user) = (&self.tenant, &self.user);
         let here = TenantUser::tenant_id.eq(tenant.id) & TenantUser::user_id.eq(user.id);
         if TenantUser::query().filter(here.clone()).exists().await? {
-            return Self::touch(tenant, user).await;
+            return self.touch().await;
         }
 
         access::ensure_tenant(tenant).await?;
         access::once_more_on_race(|| access::grant_default_role(tenant, user)).await?;
         let listed = create!(TenantUser {
             tenant_id: tenant.id,
-            user_id: user.id
+            user_id: user.id,
+            is_admin: self.is_admin
         })
         .await;
 
         match listed {
             // Another request of the same person got there first.
-            Err(error) if db::is_unique_violation(&error) => Self::touch(tenant, user).await,
+            Err(error) if db::is_unique_violation(&error) => self.touch().await,
             other => other.map(|_| ()),
         }
     }
 
-    async fn touch(tenant: &Tenant, user: &User) -> laravel::Result<()> {
+    async fn touch(&self) -> laravel::Result<()> {
+        let (tenant, user) = (&self.tenant, &self.user);
         // The platform let the person in on this very request, so whatever marked them as having
         // left no longer holds.
         update!(TenantUser::query().filter(TenantUser::tenant_id.eq(tenant.id) & TenantUser::user_id.eq(user.id)) {
             last_seen_at: laravel::now().timestamp(),
             revoked_at: None::<Timestamp>,
+            is_admin: self.is_admin,
         })
         .await?;
 
@@ -150,17 +153,9 @@ impl Workspace {
     /// `employees.invite` and nothing else: whatever else they do with people's data is granted to
     /// them like to anyone.
     pub async fn can(&self, permission: &str) -> laravel::Result<bool> {
-        use access::permission::{
-            EMPLOYEES_EXPORT, EMPLOYEES_IMPORT, EMPLOYEES_INVITE, PAYROLL_MANAGE, PERMISSIONS_MANAGE,
-        };
+        use access::permission::{EMPLOYEES_INVITE, PERMISSIONS_MANAGE};
 
-        // These reach every record of the company.
-        if self.restricted
-            && matches!(
-                permission,
-                PERMISSIONS_MANAGE | PAYROLL_MANAGE | EMPLOYEES_IMPORT | EMPLOYEES_EXPORT | EMPLOYEES_INVITE
-            )
-        {
+        if self.restricted && access::company_wide(permission) {
             return Ok(false);
         }
         if permission == EMPLOYEES_INVITE && !self.console {

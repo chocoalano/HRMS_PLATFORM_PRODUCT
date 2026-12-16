@@ -5,7 +5,6 @@ use laravel::storage;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
 use serde_json::{Value, json};
-use sso_sas::testing::FakePlatform;
 
 use crate::shared::auth::access::permission;
 use crate::shared::notifications::{self, InAppNotification, Notice};

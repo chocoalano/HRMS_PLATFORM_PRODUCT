@@ -1,2 +1,2 @@
-/** Reimbursement. Not built yet. */
-export {};
+/** Reimbursement's public contract. */
+export { reimbursementRoutes } from './api/routes';

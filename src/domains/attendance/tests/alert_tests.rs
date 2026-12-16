@@ -44,7 +44,8 @@ async fn someone_missing_past_tolerance_is_told_once_with_their_manager(app: App
     // Thirty minutes past the tolerance of ten, and not a minute sooner.
     app.travel_to(at(MONDAY, "08:39"));
     app.command("attendance:alert").await.assert_successful();
-    assert!(told().await.is_empty());
+    let early = told().await;
+    assert!(early.is_empty(), "{early:?}");
 
     app.travel_to(at(MONDAY, "08:40"));
     app.command("attendance:alert").await.assert_successful();

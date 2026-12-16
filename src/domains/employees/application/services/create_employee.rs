@@ -11,6 +11,7 @@ use crate::domains::employees::domain::{
 };
 use crate::domains::organization::{Approval, Ports as _, StructureRepository, manage_structure};
 use crate::shared::auth::User;
+use crate::shared::tenancy;
 use crate::shared::tenancy::branch_access;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
@@ -47,7 +48,7 @@ pub async fn run(
                 .await?;
         }
         linking::link_new(ports, tenant, &mut employee).await?;
-        let today = laravel::now().date();
+        let today = tenancy::today();
         let note = Note {
             reason: starting.reason.clone().unwrap_or_else(|| FIRST.to_owned()),
             effective_date: starting.effective_date.or(employee.hire_date).unwrap_or(today),

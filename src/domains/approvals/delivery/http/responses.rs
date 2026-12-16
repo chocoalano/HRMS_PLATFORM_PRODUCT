@@ -61,6 +61,8 @@ pub struct WaitingView {
     pub overdue: bool,
     pub evidence_url: Option<String>,
     pub checks: Vec<Check>,
+    /// The most the answer may agree to, when it may agree to less than was asked.
+    pub adjustable: Option<i64>,
     /// Which saving of the rule it was asked under; 0 for the default.
     pub rule_version: u32,
     pub history: Vec<Said>,
@@ -76,6 +78,10 @@ impl From<Waiting> for WaitingView {
         let decide_url = match request.subject {
             Subject::Leave => format!("/time-off/request-decisions/{}", request.subject_id),
             Subject::Overtime => format!("/overtime/request-decisions/{}", request.subject_id),
+            Subject::Reimbursement => format!("/reimbursements/request-decisions/{}", request.subject_id),
+            Subject::CashAdvance => format!("/cash-advances/request-decisions/{}", request.subject_id),
+            Subject::Requisition => format!("/ats/requisition-decisions/{}", request.subject_id),
+            Subject::Offer => format!("/ats/offer-decisions/{}", request.subject_id),
         };
 
         Self {
@@ -91,6 +97,7 @@ impl From<Waiting> for WaitingView {
             overdue,
             evidence_url: request.evidence_url,
             checks: request.checks,
+            adjustable: request.adjustable,
             rule_version: request.terms.version,
             history: waiting.history,
             decide_url,
@@ -126,7 +133,11 @@ impl From<Waiting> for ApiWaitingView {
                 .evidence_url
                 .is_some()
                 .then(|| format!("/api/v1/hrms/time-off/requests/{}/attachment", request.subject_id)),
-            Subject::Overtime => None,
+            Subject::Overtime
+            | Subject::Reimbursement
+            | Subject::CashAdvance
+            | Subject::Requisition
+            | Subject::Offer => None,
         };
         let (due_at, overdue) = deadline(&request);
 

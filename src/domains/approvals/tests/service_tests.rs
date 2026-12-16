@@ -78,6 +78,7 @@ fn request(steps: Vec<Step>, state: State) -> Request {
         detail: String::new(),
         evidence_url: None,
         checks: Vec::new(),
+        adjustable: None,
         state,
         terms: Terms::default(),
         steps,
@@ -150,4 +151,19 @@ fn a_turn_is_late_after_its_hours_and_reminded_at_half() {
     assert_eq!(late, at(7200));
     assert!(!half_gone(at(3599), late, 2).unwrap());
     assert!(half_gone(at(3600), late, 2).unwrap());
+}
+
+#[test]
+fn reimbursement_cash_advances_requisitions_and_offers_are_kinds_of_request_too() {
+    assert_eq!(Subject::parse("reimbursement"), Some(Subject::Reimbursement));
+    assert_eq!(Subject::parse("cash_advance"), Some(Subject::CashAdvance));
+    assert_eq!(Subject::parse("requisition"), Some(Subject::Requisition));
+    assert_eq!(Subject::parse("offer"), Some(Subject::Offer));
+    assert_eq!(Subject::ALL.len(), 6);
+    // Pay above a requisition's budget is answered by the rule requisitions have.
+    assert_eq!(Subject::Offer.ruled_by(), Subject::Requisition);
+    assert_eq!(Subject::Leave.ruled_by(), Subject::Leave);
+    for subject in Subject::ALL {
+        assert_eq!(Subject::parse(subject.as_str()), Some(subject));
+    }
 }

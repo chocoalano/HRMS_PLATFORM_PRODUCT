@@ -5,11 +5,19 @@ use laravel::time::civil::Date;
 
 use super::DocumentKind;
 
-/// What a template may ask to have filled in, each written `{{name}}`. Pay is not here: there is
-/// no payroll to take it from.
-pub const PLACEHOLDERS: [&str; 5] = ["full_name", "nik", "job_title", "start_date", "end_date"];
+/// What a template may ask to have filled in, each written `{{name}}`. The last two are of an offer
+/// to a candidate; an employee's letter has no value for them.
+pub const PLACEHOLDERS: [&str; 7] = [
+    "full_name",
+    "nik",
+    "job_title",
+    "start_date",
+    "end_date",
+    "salary",
+    "offer_expires_on",
+];
 
-/// The values of one employee. One that is missing stops a letter that asks for it.
+/// The values of one person. One that is missing stops a letter that asks for it.
 #[derive(Clone, Default)]
 pub struct LetterValues {
     pub full_name: Option<String>,
@@ -17,6 +25,9 @@ pub struct LetterValues {
     pub job_title: Option<String>,
     pub start_date: Option<Date>,
     pub end_date: Option<Date>,
+    /// Written out as it is to be read, such as `Rp 5.000.000`.
+    pub salary: Option<String>,
+    pub offer_expires_on: Option<Date>,
 }
 
 impl LetterValues {
@@ -28,6 +39,8 @@ impl LetterValues {
             "job_title" => self.job_title.clone(),
             "start_date" => self.start_date.map(day),
             "end_date" => self.end_date.map(day),
+            "salary" => self.salary.clone(),
+            "offer_expires_on" => self.offer_expires_on.map(day),
             _ => None,
         }
     }

@@ -1,10 +1,18 @@
 use crate::testing::fixtures as common;
 
+/// The one that adds recruitment permissions.
+#[allow(clippy::duplicate_mod)]
+#[path = "../../../../database/tenant/2026_12_16_140100_grant_ats_permissions.rs"]
+mod grant_ats_permissions;
 /// The migration that tops up roles made before attendance, leave, overtime and payroll.
 // Also in the harness's `migrations!`, which gives no way to run one migration by itself.
 #[allow(clippy::duplicate_mod)]
 #[path = "../../../../database/tenant/2026_12_14_280000_grant_new_permissions_to_default_roles.rs"]
 mod grant_new_permissions;
+/// The one that adds reimbursement and cash advance permissions.
+#[allow(clippy::duplicate_mod)]
+#[path = "../../../../database/tenant/2026_12_15_990200_grant_task_007_permissions.rs"]
+mod grant_task_007_permissions;
 
 use crate::shared::audit;
 use crate::shared::audit::AuditEvent;
@@ -86,6 +94,8 @@ async fn default_roles_hold_the_documented_permissions(_app: Application) -> lar
             holds(&tenant, "hr_officer").await?,
             [
                 "announcements.manage",
+                "ats.recruit",
+                "ats.request",
                 "attendance.manage",
                 "attendance.view",
                 "employees.create",
@@ -96,15 +106,20 @@ async fn default_roles_hold_the_documented_permissions(_app: Application) -> lar
                 "leave.manage",
                 "notifications.manage",
                 "overtime.manage",
+                "reimbursement.manage",
             ]
         );
         assert_eq!(
             holds(&tenant, "hr_manager").await?,
             [
                 "announcements.manage",
+                "ats.manage",
+                "ats.recruit",
+                "ats.request",
                 "attendance.approve",
                 "attendance.manage",
                 "attendance.view",
+                "cash_advance.manage",
                 "employees.create",
                 "employees.delete",
                 "employees.export",
@@ -115,6 +130,8 @@ async fn default_roles_hold_the_documented_permissions(_app: Application) -> lar
                 "notifications.manage",
                 "overtime.manage",
                 "payroll.manage",
+                "reimbursement.manage",
+                "statutory.manage",
             ]
         );
         assert_eq!(role_count(&tenant).await?, 3);
@@ -381,11 +398,11 @@ async fn ensure_tenant_is_idempotent(_app: Application) -> laravel::Result<()> {
 
         assert_eq!(role_count(&tenant).await?, 3);
         assert_eq!(role_count(&other).await?, 3);
-        assert_eq!(holds(&tenant, "hr_manager").await?.len(), 14);
-        assert_eq!(holds(&other, "hr_manager").await?.len(), 14);
+        assert_eq!(holds(&tenant, "hr_manager").await?.len(), 20);
+        assert_eq!(holds(&other, "hr_manager").await?.len(), 20);
 
         let permissions = spatie_permission::Permission::query().count().await?;
-        assert_eq!(permissions, 19);
+        assert_eq!(permissions, 31);
 
         Ok(())
     })
@@ -531,8 +548,8 @@ async fn ensure_tenant_completes_the_permissions_a_role_already_partly_holds(_ap
 
         access::ensure_tenant(&tenant).await?;
 
-        assert_eq!(holds(&tenant, "hr_manager").await?.len(), 14);
-        assert_eq!(holds(&tenant, "hr_officer").await?.len(), 11);
+        assert_eq!(holds(&tenant, "hr_manager").await?.len(), 20);
+        assert_eq!(holds(&tenant, "hr_officer").await?.len(), 14);
         assert_eq!(holds(&tenant, "employee").await?, ["self.update", "self.view"]);
         assert_eq!(role_count(&tenant).await?, 3);
 
@@ -629,8 +646,9 @@ async fn roles_made_earlier_are_given_the_newer_permissions_by_migration(_app: A
         laravel::db::query!("DELETE FROM permissions WHERE name ~ '^(attendance|leave|overtime|payroll)[.]'")
             .statement()
             .await?;
-        // `announcements.manage` and `notifications.manage` stay: later migrations grant them.
-        assert_eq!(holds(&tenant, "hr_manager").await?.len(), 8);
+        // `announcements.manage`, `notifications.manage`, `statutory.manage` and the three `ats.*`
+        // stay: later migrations grant them.
+        assert_eq!(holds(&tenant, "hr_manager").await?.len(), 14);
 
         // Twice, for a migration must not mind what is already there.
         let mut tx = laravel::db::begin().await?;
@@ -655,6 +673,66 @@ async fn the_migration_adds_nothing_to_a_tenant_without_roles(_app: Application)
         tx.commit().await?;
 
         assert_eq!(spatie_permission::Permission::query().count().await?, 0);
+
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test(app = create)]
+async fn roles_made_earlier_are_given_reimbursement_and_cash_advance_by_migration(
+    _app: Application,
+) -> laravel::Result<()> {
+    common::in_tenant("maju-jaya", async || -> laravel::Result<()> {
+        let tenant = tenant(tenant_id("maju-jaya")).await?;
+        access::ensure_tenant(&tenant).await?;
+        let officer = holds(&tenant, "hr_officer").await?;
+        let manager = holds(&tenant, "hr_manager").await?;
+        laravel::db::query!("DELETE FROM permissions WHERE name IN ('reimbursement.manage', 'cash_advance.manage')")
+            .statement()
+            .await?;
+        assert_eq!(holds(&tenant, "hr_officer").await?.len(), officer.len() - 1);
+
+        let mut tx = laravel::db::begin().await?;
+        grant_task_007_permissions::migrate(&mut tx).await?;
+        grant_task_007_permissions::migrate(&mut tx).await?;
+        tx.commit().await?;
+
+        assert_eq!(holds(&tenant, "hr_officer").await?, officer);
+        assert_eq!(holds(&tenant, "hr_manager").await?, manager);
+        for role in role::ALL {
+            let held = holds(&tenant, role).await?;
+            assert!(!held.contains(&"payroll.lock".to_owned()) && !held.contains(&"payroll.reopen".to_owned()));
+        }
+
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test(app = create)]
+async fn roles_made_earlier_are_given_recruitment_by_migration(_app: Application) -> laravel::Result<()> {
+    common::in_tenant("maju-jaya", async || -> laravel::Result<()> {
+        let tenant = tenant(tenant_id("maju-jaya")).await?;
+        access::ensure_tenant(&tenant).await?;
+        let officer = holds(&tenant, "hr_officer").await?;
+        let manager = holds(&tenant, "hr_manager").await?;
+        laravel::db::query!("DELETE FROM permissions WHERE name LIKE 'ats.%'")
+            .statement()
+            .await?;
+        assert_eq!(holds(&tenant, "hr_officer").await?.len(), officer.len() - 2);
+
+        let mut tx = laravel::db::begin().await?;
+        grant_ats_permissions::migrate(&mut tx).await?;
+        grant_ats_permissions::migrate(&mut tx).await?;
+        tx.commit().await?;
+
+        assert_eq!(holds(&tenant, "hr_officer").await?, officer);
+        assert_eq!(holds(&tenant, "hr_manager").await?, manager);
+        for role in role::ALL {
+            let held = holds(&tenant, role).await?;
+            assert!(!held.contains(&"ats.evaluate".to_owned()) && !held.contains(&"onboarding.work".to_owned()));
+        }
 
         Ok(())
     })

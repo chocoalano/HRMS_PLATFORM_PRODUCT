@@ -17,6 +17,7 @@ use crate::domains::attendance::domain::{
 };
 use crate::domains::organization::{People as _, Person, Ports as _, manage_reporting, manager_on};
 use crate::shared::auth::User;
+use crate::shared::tenancy;
 use crate::shared::tenancy::branch_access;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
@@ -61,7 +62,7 @@ pub async fn viewer(ports: &impl Ports, scope: TenantScope, actor: &User, all: b
     let mut team = HashSet::new();
     if let Some(me) = me {
         let lines = manage_reporting::lines(ports.organization(), scope).await?;
-        let today = laravel::now().date();
+        let today = tenancy::today();
         team.extend(
             people
                 .iter()

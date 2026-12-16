@@ -14,6 +14,7 @@ use crate::domains::employees::{
 };
 use crate::shared::auth::access::permission;
 pub use crate::shared::pagination::Paging;
+use crate::shared::tenancy;
 use crate::shared::tenancy::workspace::Workspace;
 
 impl ValidatesRequest for EmployeeForm {
@@ -889,7 +890,7 @@ pub async fn employee_form(
         .map(|kind| (kind, contract_end))
         .filter(|asked| held != Some(*asked));
     if let Some((kind, end)) = asked {
-        let today = laravel::now().date();
+        let today = tenancy::today();
         let starts = effective_date
             .or(current.is_none().then_some(hire_date).flatten())
             .unwrap_or(today);
@@ -906,7 +907,7 @@ pub async fn employee_form(
         if form.reason.is_none() {
             wrong(&mut fields, "reason", "Tulis alasan perubahan.");
         }
-        if effective_date.is_some_and(|date| date > laravel::now().date()) {
+        if effective_date.is_some_and(|date| date > tenancy::today()) {
             wrong(
                 &mut fields,
                 "effective_date",

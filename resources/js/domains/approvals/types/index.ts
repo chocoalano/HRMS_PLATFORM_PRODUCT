@@ -1,4 +1,4 @@
-export type Subject = 'leave' | 'overtime';
+export type Subject = 'leave' | 'overtime' | 'reimbursement' | 'cash_advance' | 'requisition' | 'offer';
 
 /** One thing about a request as it stood when asked; `ok` is false where it deserves a look. */
 export type Check = { label: string; value: string; ok: boolean };
@@ -21,6 +21,8 @@ export type Waiting = {
     overdue: boolean;
     evidence_url: string | null;
     checks: Check[];
+    /** The most an answer may agree to, when the approver may agree to less than was asked. */
+    adjustable: number | null;
     /** 0 while the tenant has saved no rule. */
     rule_version: number;
     history: Said[];

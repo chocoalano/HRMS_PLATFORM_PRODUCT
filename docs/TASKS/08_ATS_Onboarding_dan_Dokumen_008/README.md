@@ -1,9 +1,121 @@
 # Task 008 — ATS, Onboarding, dan Dokumen HR
 
-**Status:** `PLANNED`  
+**Status:** `PARTIAL_RUNTIME` (Fase A1: permintaan tenaga kerja; Fase A2a: kandidat, persetujuan data, CV, impor; Fase A2b: pipeline, wawancara, scorecard, talent pool; Fase A3: offer)  
 **Fase:** P3  
 **Owner:** Recruiter + HR + IT/GA  
 **Dependensi:** 002, 003, 006
+
+## Yang sudah ada (Fase A1, 2026-12-16)
+
+Permintaan tenaga kerja (`/ats/requisitions`):
+
+- Draf berisi judul, departemen (opsional, yang belum diarsipkan), posisi, jumlah orang (1–1000), alasan, rentang gaji kotor per bulan per orang, dan tanggal target. Nomor `REQ-<tahun>-<urut>` per tenant. Kiriman ganda formulir menghasilkan satu draf.
+- Persetujuan lewat Kotak persetujuan yang sama dengan cuti dan klaim (`approvals`): atasan pengaju menurut struktur, atau pemegang `ats.manage`. Pengaju tidak bisa memutuskan permintaannya sendiri. Aturan rantai dan batas waktu diatur di Kotak persetujuan.
+- Status `draf → menunggu → disetujui/ditolak`, lalu `dibuka ↔ ditahan`, `ditutup` (dengan alasan), `terpenuhi` (otomatis saat jumlah dipekerjakan tercapai), dan `dibatalkan` (oleh pengaju selama draf atau menunggu).
+- Kendali jumlah: sesudah disetujui, jumlah hanya bisa dikurangi, tidak di bawah yang sudah dipekerjakan. Tambahan orang memerlukan permintaan baru.
+- Izin: `ats.request` (mengajukan, melihat dan mengubah miliknya), `ats.recruit` (melihat semua, membuka/menahan/menutup), `ats.manage` (memutuskan dan mengurangi jumlah). Bawaan: Staf HR mendapat `ats.request` dan `ats.recruit`; Manajer HR mendapat keduanya dan `ats.manage`; karyawan tidak mendapat apa pun (manajer lini diberi `ats.request` di halaman Izin).
+- Setiap perubahan tercatat di audit (`ats.requisition_*`) dan outbox (`hrms.ats.requisition_*.v1`, tanpa angka gaji).
+
+## Yang sudah ada (Fase A2a, 2026-12-16)
+
+Kandidat (`/ats/candidates`, halaman rincian, dan `/ats/candidate-imports`), hanya untuk pemegang `ats.recruit`:
+
+- Data: nama, email, nomor telepon (minimal salah satu), tanggal lahir, sumber, dan catatan sumber. Nomor `0812…`, `+62 812-…`, dan `62812…` dianggap sama; email tidak peka huruf besar/kecil.
+- Email dan telepon disimpan terenkripsi (`APP_KEY`) dan dicari lewat HMAC berkunci yang berbeda di tiap tenant. Daftar tidak membawa kontak; membuka halaman rincian tercatat.
+- Persetujuan data wajib saat kandidat dibuat: cara (tertulis, surel, lisan, formulir diunggah), tanggal, versi teks (`kandidat-v1`), dan bukti (wajib untuk formulir diunggah; PDF, PNG, atau JPG). Berlaku 12 bulan; yang baru dicatat dari halaman kandidat.
+- CV PDF atau DOCX paling besar 5 MB, isinya diperiksa (DOCX bermakro ditolak), disimpan terenkripsi, mengunggah lagi menggantikan yang lama, dan tiap unduhan tercatat.
+- Duplikat (email, telepon, atau nama + tanggal lahir) ditolak dengan tautan ke catatan yang ada; recruiter boleh menyimpan terpisah dengan menegaskannya, lalu menggabungkan dari halaman kandidat. Penggabungan memindahkan persetujuan, mengisi yang kosong, lalu mengosongkan catatan yang dilebur.
+- Talent pool (tanda), daftar berhalaman dengan saringan sumber, status, dan talent pool; cari nama (sebagian) atau email/telepon (persis).
+- Impor CSV/XLSX: template, pratinjau (baru, duplikat, galat) lalu konfirmasi; satu cara dan tanggal persetujuan untuk seluruh berkas; duplikat dilewati; satu galat membatalkan semuanya.
+- Audit `ats.candidate_*` (tanpa data orang, hanya id dan nama field) dan outbox `hrms.ats.candidate_*.v1`. Pembukaan data, unduhan CV, dan unduhan bukti muncul di **Akses data rahasia** (halaman itu memerlukan izin `employees.sensitive`, yang tidak otomatis dimiliki Manajer HR).
+
+## Yang sudah ada (Fase A2b, 2026-12-16)
+
+- **Papan pipeline** per permintaan yang pernah dibuka (tombol **Papan pipeline** di halaman permintaan), untuk `ats.recruit`. Tahap bawaan: Applied, Screening, HR Interview, User Interview, Technical Test, Offering, Hired, Rejected; bisa diganti nama, ditambah, diurutkan, dan dihapus bila kosong. Kartu dipindahkan lewat menu yang bisa dipakai dengan papan ketik. Menolak wajib alasan; mundur boleh tanpa alasan. Tahap Hired dibatasi jumlah orang yang diminta. Kartu yang sudah dipindahkan orang lain tidak ditimpa.
+- **Lamaran**: dari papan, halaman kandidat, atau talent pool. Butuh persetujuan data yang berlaku dan permintaan berstatus dibuka. Halaman lamaran berisi tahap, riwayat, wawancara, dan penilaian.
+- **Wawancara**: tanggal, jam (zona perusahaan), tempat, catatan, kriteria berbobot, 1 sampai 10 pewawancara; lonceng ke pewawancara; undangan `.ics`.
+- **Penilaian**: skor 1 sampai 5 per kriteria, total dari 100, dikirim sekali. Pewawancara tidak melihat skor orang lain sebelum mengirim miliknya.
+- **Wawancara saya** (`ats.evaluate`): hanya lamaran yang ditugaskan, tanpa kontak kandidat.
+- **Talent pool**: daftar kandidat bertanda, dengan lamarannya dan tombol **Lamarkan**.
+- Status kandidat menjadi `Ditolak` atau `Mundur` saat seluruh lamarannya berakhir (awal jam retensi) dan kembali `Aktif` saat dilamarkan lagi.
+- Audit `ats.application_*`, `ats.stage*`, `ats.interview_*`, `ats.scorecard_submitted` dan outbox `hrms.ats.*.v1`, hanya berisi id.
+
+## Yang sudah ada (Fase A3, 2026-12-16)
+
+- **Offer** di halaman lamaran, untuk `ats.recruit` dan `ats.manage`: templat surat, jabatan, gaji kotor per bulan, tanggal mulai, batas jawaban. Riwayat versi; hanya satu versi yang berlaku.
+- **Di atas maksimum permintaan**: harus diajukan dan disetujui di Kotak persetujuan oleh orang lain sebelum bisa dikirim. Gaji sama dengan maksimum tidak perlu.
+- **Kirim** membekukan isi surat; **Unduh PDF** lalu teruskan sendiri (HRMS tidak mengirim surel ke kandidat). Setiap unduhan tercatat di Akses data rahasia. Penyedia tanda tangan masih simulasi.
+- **Jawaban** dicatat staf: diterima, ditolak (wajib alasan), atau tidak dijawab (wajib alasan). Yang diterima menghabiskan satu kursi.
+- **Kedaluwarsa** otomatis setelah hari terakhir menurut zona perusahaan, dengan pengingat lonceng ke pengirim 2 hari sebelumnya (`ats:offers-due`, butuh `schedule:work` atau cron `schedule:run`).
+- Templat dokumen mendapat isian `{{salary}}` (gaji) dan `{{offer_expires_on}}` (batas jawaban offer).
+- Audit `ats.offer_*` dan outbox `hrms.ats.offer_*.v1`, tanpa nama dan gaji.
+
+## Belum ada
+
+- Pencabutan persetujuan atau permintaan penghapusan data oleh kandidat: belum ada tindakannya (hingga A5, hapus/anonimkan hanya lewat penggabungan).
+- Pengiriman offer ke kandidat oleh HRMS, tanda tangan elektronik tersertifikasi, dan penarikan offer otomatis saat permintaan ditutup.
+- Konversi menjadi karyawan dan checklist onboarding (A4); izin `onboarding.work` sudah terdaftar tetapi belum dipakai. Tahap Hired baru berarti "terpilih"; angka "dipekerjakan" terisi setelah A4.
+- Pipeline: seret-lepas, ubah jadwal wawancara (batalkan lalu buat baru), akses CV untuk pewawancara, pengingat scorecard, dan penutupan otomatis lamaran saat permintaan ditutup.
+- Laporan rekrutmen dan retensi data kandidat (A5): belum ada job yang menghapus atau menganonimkan setelah masa simpan, dan kedaluwarsa persetujuan hanya ditandai.
+- Halaman karier publik, bursa kerja, sinkronisasi kalender, tiket IT/GA, tanda tangan tersertifikasi (di luar cakupan).
+- API bearer dan aplikasi mobile untuk permintaan tenaga kerja: permintaan sengaja tidak muncul di `GET /api/v1/hrms/approvals`.
+
+## Panduan Fase A3
+
+### HR (templat)
+
+1. Buka **Templat dokumen**, buat surat penawaran, sisipkan isian nama lengkap, jabatan, gaji, tanggal mulai, dan batas jawaban. Jangan memakai NIK atau tanggal berakhir: kandidat belum punya keduanya.
+
+### Recruiter (`ats.recruit`)
+
+1. Buka halaman lamaran, kartu **Offer**, **Buat offer**, simpan draf, periksa **Lihat surat**.
+2. Bila gaji di atas maksimum permintaan, **Ajukan persetujuan** dan tunggu. Selain itu langsung **Kirim offer**.
+3. **Unduh PDF**, teruskan sendiri ke kandidat, lalu **Catat diterima**, **Catat ditolak**, atau **Tidak ada jawaban**.
+4. **Ubah** membuat versi baru bila yang lama sudah diajukan atau dikirim; **Tarik** membatalkannya.
+
+### Penyetuju
+
+1. Buka **Kotak persetujuan**, periksa selisih di atas maksimum, **Setujui** atau **Tolak** dengan alasan.
+
+## Panduan Fase A2b
+
+### Recruiter (`ats.recruit`)
+
+1. Buka permintaan yang **Dibuka**, lalu **Papan pipeline**. **Masukkan kandidat**, atau dari halaman kandidat **Lamarkan ke lowongan**.
+2. Pindahkan lewat tombol tiga titik pada kartu (bisa dengan papan ketik). **Atur tahap** untuk mengganti nama, menambah, mengurutkan, atau menghapus.
+3. Buka nama kandidat, **Jadwalkan wawancara**, pilih pewawancara. Bila muncul peringatan "belum bisa mengisi penilaian", beri orang itu akun dan izin `ats.evaluate` di halaman **Izin**.
+4. Setelah permintaan terpenuhi atau ditutup, **Tolak** atau **Catat mundur** lamaran yang masih berjalan agar masa simpan datanya mulai dihitung.
+
+### Pewawancara (`ats.evaluate`)
+
+1. Buka **Rekrutmen → Wawancara saya** (atau tautan di lonceng), unduh **Undangan .ics** bila perlu.
+2. **Isi penilaian**, periksa sekali lagi, lalu kirim. Skor orang lain tampil setelahnya.
+
+## Panduan Fase A2a
+
+### Recruiter (`ats.recruit`)
+
+1. Buka **Rekrutmen → Kandidat**. **Tambah kandidat**: isi data, pilih sumber, lalu cara dan tanggal persetujuan setelah kandidat benar-benar menyetujui kalimat yang tampil.
+2. Bila muncul peringatan duplikat, buka catatan yang ada. Simpan terpisah hanya bila memang orang lain.
+3. Di halaman kandidat: unggah CV, catat persetujuan baru, masukkan ke talent pool, dan **Gabungkan** bila muncul Kemungkinan duplikat.
+4. Banyak sekaligus: **Impor berkas** → unduh template → pilih berkas, cara, dan tanggal persetujuan → **Periksa berkas** → perbaiki galat → **Impor**. Kelompokkan berkas menurut cara dan tanggal persetujuannya.
+
+## Panduan Fase A1
+
+### Manajer lini (`ats.request`)
+
+1. Buka **Rekrutmen → Permintaan tenaga kerja**, pilih **Buat permintaan**, simpan draf.
+2. Buka draf itu, periksa, lalu **Ajukan**. Setelah diajukan isinya tetap; **Batalkan** bila keliru selama masih menunggu.
+
+### Atasan pengaju / HR (`ats.manage`)
+
+1. Buka **Kotak persetujuan** (atau halaman permintaannya), pilih **Setujui** atau **Tolak** dengan alasan.
+2. **Ubah jumlah** hanya untuk mengurangi.
+
+### Recruiter (`ats.recruit`)
+
+1. Buka permintaan yang disetujui lalu **Buka rekrutmen**.
+2. **Tahan**, **Lanjutkan**, atau **Tutup** (dengan alasan) sesuai keadaan.
 
 ## Architecture placement
 

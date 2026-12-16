@@ -11,8 +11,9 @@ use crate::domains::attendance::domain::repositories::{
     CorrectionRepository, PunchRepository, RosterRepository, SiteRepository,
 };
 use crate::domains::attendance::domain::{
-    AuditAction, AuditEntry, CLOCKED_IN, CLOCKED_OUT, Direction, EXCEPTION, LOW_ACCURACY_M, Punch, PunchRefusal,
-    Punched, Review, Source, Target, clock_of, corrected, judge, kept_time, still_open, target_for_in,
+    AuditAction, AuditEntry, CLOCKED_IN, CLOCKED_OUT, Direction, EXCEPTION, LOW_ACCURACY_M, NetworkRule, Punch,
+    PunchRefusal, Punched, Review, Source, Target, clock_of, corrected, judge, kept_time, on_network, still_open,
+    target_for_in,
 };
 use crate::domains::organization::{Person, manage_delegations};
 use crate::shared::auth::User;
@@ -25,6 +26,21 @@ pub async fn clock(ports: &impl Ports, tenant: &Tenant, actor: &User, command: C
     let Some(person) = manage_delegations::person_of(ports.organization(), scope, actor.id).await? else {
         return Ok(Err(PunchRefusal::NotEmployee));
     };
+
+    record(ports, tenant, Some(actor), &person, command).await
+}
+
+/// Keeps a punch for someone, whoever made it: they at a browser or phone, or a kiosk for them.
+pub(super) async fn record(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    actor: Option<&User>,
+    person: &Person,
+    command: ClockCommand,
+) -> Outcome {
+    let scope = TenantScope::of(tenant);
+    let kiosk = command.kiosk.clone();
+    let auto = kiosk.as_ref().is_some_and(|kiosk| kiosk.auto_direction);
 
     db::transaction(async |_| {
         ports.punches().lock(scope, person.id).await?;
@@ -46,11 +62,17 @@ pub async fn clock(ports: &impl Ports, tenant: &Tenant, actor: &User, command: C
             .await?
             .into_iter()
             .filter(|one| one.employee_id == person.id)
+            .filter(|one| kiosk.as_ref().is_none_or(|kiosk| kiosk.site_id == one.site_id))
             .filter_map(|one| {
                 let site = sites.iter().find(|site| site.id == one.site_id && !site.archived)?;
+                let day = site.details.zone.date(at);
+                let serves = if auto {
+                    one.serves(Direction::In, day) || one.serves(Direction::Out, day)
+                } else {
+                    one.serves(command.direction, day)
+                };
 
-                one.serves(command.direction, site.details.zone.date(at))
-                    .then_some((site, one.flexible))
+                serves.then_some((site, one.flexible))
             })
             .collect();
         let Some(judged) = judge(&places, command.point) else {
@@ -61,12 +83,36 @@ pub async fn clock(ports: &impl Ports, tenant: &Tenant, actor: &User, command: C
             .as_deref()
             .map(str::trim)
             .filter(|reason| !reason.is_empty());
+        // Where one kept offline was sent from says nothing of where it was made.
+        let network = &judged.site.details.network;
+        let on_network = if offline || judged.flexible {
+            None
+        } else {
+            let company = ports.sites().company_networks(scope).await?;
+
+            on_network(&company, network, &command.connection)
+        };
+        let off_network = on_network == Some(false);
+        let blocked = off_network && network.rule == NetworkRule::Block;
+        let refused = || PunchRefusal::OffNetwork {
+            site: judged.site.details.name.clone(),
+            blocked,
+        };
+        // No reason helps at a blocking site, so say that before asking for one.
+        if blocked {
+            return Ok(Err(refused()));
+        }
         if judged.outside && reason.is_none() && !offline {
             return Ok(Err(PunchRefusal::Outside {
                 site: judged.site.details.name.clone(),
                 distance_m: judged.distance_m,
                 radius_m: judged.site.details.radius_m,
             }));
+        }
+
+        // A kiosk cannot ask for one: a punch there is looked at instead.
+        if off_network && reason.is_none() && kiosk.is_none() {
+            return Ok(Err(refused()));
         }
 
         let zone = judged.site.details.zone;
@@ -83,7 +129,12 @@ pub async fn clock(ports: &impl Ports, tenant: &Tenant, actor: &User, command: C
         let punched = corrected(punched, &ports.corrections().of(scope, person.id, from, to).await?);
         let until: Vec<Punched> = punched.iter().filter(|one| one.at <= at).copied().collect();
         let open = still_open(&until, &entries, at, zone)?;
-        let (entry_id, work_date) = match (command.direction, open) {
+        let direction = match (auto, &open) {
+            (true, Some(_)) => Direction::Out,
+            (true, None) => Direction::In,
+            _ => command.direction,
+        };
+        let (entry_id, work_date) = match (direction, open) {
             (Direction::In, Some(_)) => return Ok(Err(PunchRefusal::AlreadyIn)),
             (Direction::Out, None) => return Ok(Err(PunchRefusal::NotIn)),
             (Direction::Out, Some(opened)) => (opened.entry_id, opened.work_date),
@@ -103,12 +154,14 @@ pub async fn clock(ports: &impl Ports, tenant: &Tenant, actor: &User, command: C
 
         let unscheduled = entry_id.is_none();
         let low_accuracy = command.accuracy_m.is_some_and(|metres| metres > LOW_ACCURACY_M);
-        let waits = offline || judged.outside || unscheduled || low_accuracy || command.mocked;
+        let unsure_face = kiosk.as_ref().is_some_and(|kiosk| kiosk.face.status.needs_review());
+        let waits =
+            offline || judged.outside || off_network || unscheduled || low_accuracy || command.mocked || unsure_face;
         let selfie_path = ports.files().keep(tenant, "selfies", &command.selfie).await?;
         let punch = Punch {
             id: 0,
             employee_id: person.id,
-            direction: command.direction,
+            direction,
             source: command.source,
             received_at: at,
             arrived_at: now,
@@ -123,6 +176,10 @@ pub async fn clock(ports: &impl Ports, tenant: &Tenant, actor: &User, command: C
             unscheduled,
             low_accuracy,
             mocked: command.mocked,
+            connection: command.connection.clone(),
+            on_network,
+            kiosk_id: kiosk.as_ref().map(|kiosk| kiosk.kiosk_id),
+            face: kiosk.as_ref().map(|kiosk| kiosk.face),
             reason: reason.map(str::to_owned),
             review: if waits { Review::Pending } else { Review::None },
             selfie_path: Some(selfie_path),
@@ -130,7 +187,7 @@ pub async fn clock(ports: &impl Ports, tenant: &Tenant, actor: &User, command: C
         };
         let punch = ports.punches().add(scope, punch).await?;
 
-        announce(ports, tenant, Some(actor), &person, &punch).await?;
+        announce(ports, tenant, actor, person, &punch).await?;
 
         Ok(Ok(punch))
     })
@@ -158,6 +215,9 @@ pub(super) async fn announce(
         "unscheduled": punch.unscheduled,
         "low_accuracy": punch.low_accuracy,
         "mocked": punch.mocked,
+        "on_network": punch.on_network,
+        "kiosk_id": punch.kiosk_id,
+        "face": punch.face.map(|face| face.status),
     });
     let entry = AuditEntry {
         action,
@@ -170,14 +230,11 @@ pub(super) async fn announce(
         .publish(tenant, actor, event, &subject, payload.clone())
         .await?;
     if punch.review == Review::Pending {
-        let key = format!("attendance:punch:{}", punch.id);
-        let title = format!(
-            "Absen {} tanggal {} perlu ditinjau.",
-            person.name,
-            punch.work_date.strftime("%d/%m/%Y")
-        );
+        let (key, title) = review_requests::flagged(punch.id, &person.name, punch.work_date);
         let asked_by = actor.map_or("", |actor| actor.sub.as_str());
-        review_requests::tell_deciders(ports, tenant, person.id, None, asked_by, &key, &title).await?;
+        if !punch.awaits_departure(laravel::now().timestamp()) {
+            review_requests::tell_deciders(ports, tenant, person.id, None, asked_by, &key, &title).await?;
+        }
         ports
             .journal()
             .publish(tenant, actor, EXCEPTION, &subject, payload)

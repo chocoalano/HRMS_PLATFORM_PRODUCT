@@ -4,12 +4,15 @@ use laravel::time::Timestamp;
 use laravel::time::civil::Date;
 use serde::Serialize;
 
+use crate::domains::attendance::holder;
+use crate::domains::attendance::kiosk_punch::Tapped;
 use crate::domains::attendance::machine_punches::Taken;
 use crate::domains::attendance::report_attendance::{BranchRecap, Coverage, Line, Mine, Recap};
 use crate::domains::attendance::swap_shifts::{Listed, Offer};
 use crate::domains::attendance::{
-    Assignment, Away, Correction, CorrectionStatus, Direction, Holiday, Hours, Machine, MachinePin, Punch,
-    ReadingFault, Review, RosterEntry, Session, SessionStatus, Shift, Site, Source, SwapStatus, Zone, clock_of,
+    AccessPoint, Assignment, Away, Correction, CorrectionStatus, Direction, FaceEvidence, FacePolicy, FaceStatus,
+    Holiday, Hours, Kiosk, LogMapping, LogProfile, Machine, MachinePin, NetworkRule, Punch, ReadingFault, Review,
+    RosterEntry, Session, SessionStatus, Shift, Site, Source, StoredFace, SwapStatus, Zone, clock_of,
 };
 use crate::domains::organization::{Branch, Person};
 
@@ -22,6 +25,9 @@ pub struct SiteView {
     pub longitude: f64,
     pub radius_m: u32,
     pub zone: Zone,
+    pub allowed_networks: String,
+    pub wifi: Vec<AccessPoint>,
+    pub network_rule: NetworkRule,
 }
 
 impl From<Site> for SiteView {
@@ -34,6 +40,9 @@ impl From<Site> for SiteView {
             longitude: site.details.point.longitude,
             radius_m: site.details.radius_m,
             zone: site.details.zone,
+            allowed_networks: site.details.network.addresses,
+            wifi: site.details.network.wifi,
+            network_rule: site.details.network.rule,
         }
     }
 }
@@ -384,6 +393,13 @@ pub struct FlaggedPunchView {
     pub unscheduled: bool,
     pub low_accuracy: bool,
     pub mocked: bool,
+    /// Made at a kiosk, and what came of the face there.
+    pub at_kiosk: bool,
+    pub face: Option<FaceView>,
+    /// Sent from none of the networks listed for the site.
+    pub off_network: bool,
+    pub ip: Option<String>,
+    pub wifi: Option<String>,
     pub reason: Option<String>,
     pub selfie: bool,
     /// When one kept offline reached the server.
@@ -392,7 +408,7 @@ pub struct FlaggedPunchView {
 
 impl FlaggedPunchView {
     pub fn of(punch: Punch, employee: String, site: Option<&Site>) -> Self {
-        let zone = site.map_or(Zone::Wib, |site| site.details.zone);
+        let zone = site.map_or(Zone::fallback(), |site| site.details.zone);
 
         Self {
             id: punch.id,
@@ -405,9 +421,129 @@ impl FlaggedPunchView {
             unscheduled: punch.unscheduled,
             low_accuracy: punch.low_accuracy,
             mocked: punch.mocked,
+            at_kiosk: punch.source == Source::Kiosk,
+            face: punch.face.filter(|face| face.status.needs_review()).map(FaceView::from),
+            off_network: punch.on_network == Some(false),
+            ip: punch.connection.ip.map(|ip| ip.to_string()),
+            wifi: match (punch.connection.ssid, punch.connection.bssid) {
+                (Some(ssid), Some(bssid)) => Some(format!("{ssid} ({bssid})")),
+                (ssid, bssid) => ssid.or(bssid),
+            },
             reason: punch.reason,
             selfie: punch.selfie_path.is_some(),
             offline_sent: (punch.source == Source::Offline).then(|| stamp(punch.arrived_at, zone)),
+        }
+    }
+}
+
+/// What a punch says of the face it was made with.
+#[derive(Serialize)]
+pub struct FaceView {
+    pub status: FaceStatus,
+    pub words: &'static str,
+    pub similarity: Option<f64>,
+}
+
+impl From<FaceEvidence> for FaceView {
+    fn from(face: FaceEvidence) -> Self {
+        Self {
+            status: face.status,
+            words: face.status.words(),
+            similarity: face.similarity.map(|score| (score * 100.0).round() / 100.0),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct KioskView {
+    pub id: u64,
+    pub name: String,
+    pub site_id: u64,
+    pub face_policy: FacePolicy,
+    pub last_seen: Option<String>,
+}
+
+impl KioskView {
+    /// Those still in use. The token is never kept, so there is none to show.
+    pub fn list(kiosks: Vec<Kiosk>) -> Vec<Self> {
+        kiosks
+            .into_iter()
+            .filter(|kiosk| !kiosk.archived)
+            .map(|kiosk| Self {
+                id: kiosk.id,
+                name: kiosk.name,
+                site_id: kiosk.site_id,
+                face_policy: kiosk.face_policy,
+                last_seen: kiosk.last_seen_at.map(|at| stamp(at, Zone::fallback())),
+            })
+            .collect()
+    }
+}
+
+/// Whose face is kept, and since when. What was kept stays behind.
+#[derive(Serialize)]
+pub struct EnrolledFaceView {
+    pub employee_id: u64,
+    pub employee: String,
+    pub number: String,
+    pub provider: String,
+    pub enrolled_at: String,
+}
+
+impl EnrolledFaceView {
+    pub fn list(faces: Vec<StoredFace>, people: &[Person]) -> Vec<Self> {
+        faces
+            .into_iter()
+            .filter_map(|face| {
+                let person = people
+                    .iter()
+                    .find(|person| person.id == face.employee_id && !person.has_left)?;
+
+                Some(Self {
+                    employee_id: face.employee_id,
+                    employee: person.name.clone(),
+                    number: person.number.clone(),
+                    provider: face.provider,
+                    enrolled_at: stamp(face.enrolled_at, Zone::fallback()),
+                })
+            })
+            .collect()
+    }
+}
+
+/// What a kiosk is told after a tap.
+#[derive(Serialize)]
+pub struct KioskPunchView {
+    pub id: u64,
+    pub direction: Direction,
+    pub received_at: String,
+    pub work_date: String,
+    pub review: Review,
+    pub employee: KioskPerson,
+    pub face: Option<FaceView>,
+}
+
+#[derive(Serialize)]
+pub struct KioskPerson {
+    pub name: String,
+    pub number: String,
+}
+
+impl From<Tapped> for KioskPunchView {
+    fn from(tapped: Tapped) -> Self {
+        let Tapped { punch, person } = tapped;
+
+        Self {
+            id: punch.id,
+            direction: punch.direction,
+            received_at: punch.received_at.to_string(),
+            work_date: punch.work_date.to_string(),
+            review: punch.review,
+            employee: KioskPerson {
+                name: person.name,
+                number: person.number,
+            },
+            face: punch.face.map(FaceView::from),
         }
     }
 }
@@ -476,6 +612,8 @@ pub struct ApiPunchView {
     pub outside: bool,
     pub unscheduled: bool,
     pub low_accuracy: bool,
+    /// Null when nothing was asked of the network.
+    pub on_network: Option<bool>,
     /// `pending` until someone has looked at it, when there is something to look at.
     pub review: Review,
 }
@@ -491,6 +629,7 @@ impl From<Punch> for ApiPunchView {
             outside: punch.outside,
             unscheduled: punch.unscheduled,
             low_accuracy: punch.low_accuracy,
+            on_network: punch.on_network,
             review: punch.review,
         }
     }
@@ -596,19 +735,41 @@ pub struct MachineView {
     pub name: String,
     pub site_id: u64,
     pub last_seen: Option<String>,
+    /// Set for a machine that sends on its own.
+    pub serial_number: Option<String>,
+    pub allowed_networks: String,
+    pub reads_status: bool,
+    /// Numbers it sent that are still nobody's.
+    pub unknown_pins: Vec<String>,
 }
 
 impl MachineView {
     /// Those still in use. The secret stays behind.
-    pub fn list(machines: Vec<Machine>) -> Vec<Self> {
+    pub fn list(machines: Vec<Machine>, pins: &[MachinePin]) -> Vec<Self> {
         machines
             .into_iter()
             .filter(|machine| !machine.archived)
-            .map(|machine| Self {
-                id: machine.id,
-                name: machine.name,
-                site_id: machine.site_id,
-                last_seen: machine.last_seen_at.map(|at| stamp(at, Zone::Wib)),
+            .map(|machine| {
+                let push = machine.push;
+                let unknown = push
+                    .as_ref()
+                    .map(|push| push.unknown_pins.as_slice())
+                    .unwrap_or_default();
+
+                Self {
+                    id: machine.id,
+                    name: machine.name,
+                    site_id: machine.site_id,
+                    last_seen: machine.last_seen_at.map(|at| stamp(at, Zone::fallback())),
+                    unknown_pins: unknown
+                        .iter()
+                        .filter(|pin| holder(pins, pin).is_none())
+                        .cloned()
+                        .collect(),
+                    allowed_networks: push.as_ref().map(|push| push.networks.clone()).unwrap_or_default(),
+                    reads_status: push.as_ref().is_some_and(|push| push.reads_status),
+                    serial_number: push.map(|push| push.serial),
+                }
             })
             .collect()
     }
@@ -638,6 +799,23 @@ impl PinView {
 }
 
 #[derive(Serialize)]
+pub struct LogProfileView {
+    pub id: u64,
+    pub name: String,
+    pub mapping: LogMapping,
+}
+
+impl From<LogProfile> for LogProfileView {
+    fn from(profile: LogProfile) -> Self {
+        Self {
+            id: profile.id,
+            name: profile.name,
+            mapping: profile.mapping,
+        }
+    }
+}
+
+#[derive(Serialize)]
 pub struct RejectedLine {
     pub line: usize,
     pub reason: &'static str,
@@ -648,6 +826,7 @@ pub struct RejectedLine {
 pub struct TakenView {
     pub accepted: u32,
     pub duplicate: u32,
+    pub ignored: u32,
     pub rejected: Vec<RejectedLine>,
 }
 
@@ -656,6 +835,7 @@ impl From<Taken> for TakenView {
         Self {
             accepted: taken.accepted,
             duplicate: taken.duplicate,
+            ignored: taken.ignored,
             rejected: taken
                 .rejected
                 .into_iter()

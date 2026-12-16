@@ -1,7 +1,6 @@
 use std::sync::Arc;
 
 use laravel::Application;
-use laravel::config::Section;
 use laravel::config::cache::StoreConfig;
 use laravel::config::queue::{ConnectionConfig, FailedJobs};
 use laravel::foundation::ApplicationBuilder;
@@ -9,26 +8,23 @@ use laravel::inertia;
 use laravel::model;
 use spatie_permission::{PermissionConfig, TeamRole, service_provider};
 
-use crate::domains::attendance::TimeOff;
+use crate::domains::attendance::{BiometricsConfig, TimeOff};
+use crate::domains::cash_advance::Wages;
+use crate::domains::earned_wage::Accrual;
+
 use crate::domains::employees::{ESignWebhook, OrgPeople};
+use crate::domains::integrations::Outcomes;
 use crate::domains::leave::LeaveTimeOff;
 use crate::domains::organization::{BranchAudience, PayCalendar, People};
-use crate::domains::payroll::PayrollCalendar;
+use crate::domains::payroll::{PayrollAccrual, PayrollCalendar, PayrollOutcomes, PayrollWages};
 use crate::routes;
 use crate::shared::auth::User;
+use crate::shared::auth::client::Proxies;
 use crate::shared::auth::inertia::HandleInertiaRequests;
 use crate::shared::database::start_on_central;
 use crate::shared::events::{Webhook, correlate};
 use crate::shared::tenancy::branch_access::Audience;
 use crate::shared::tenancy::{CENTRAL, Tenancy};
-
-/// The load balancers in front of the application, as addresses or networks separated by commas.
-/// Without them every visitor looks like the load balancer, and the addresses it makes are `http`.
-#[derive(Clone, Section)]
-pub struct Proxies {
-    #[env("TRUSTED_PROXIES")]
-    pub trusted: Option<String>,
-}
 
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
@@ -43,6 +39,11 @@ pub fn configure() -> ApplicationBuilder {
             app.instance_as::<dyn Audience>(Arc::new(BranchAudience));
             app.instance_as::<dyn TimeOff>(Arc::new(LeaveTimeOff));
             app.instance_as::<dyn PayCalendar>(Arc::new(PayrollCalendar));
+            app.instance_as::<dyn Wages>(Arc::new(PayrollWages));
+            // Earned wage asks where someone's pay stands without knowing who figures it.
+            app.instance_as::<dyn Accrual>(Arc::new(PayrollAccrual));
+            // Integrations tells payroll how a delivery ended without knowing what a period is.
+            app.instance_as::<dyn Outcomes>(Arc::new(PayrollOutcomes));
         })
         // A role is held within one tenant, and `tenants.id` is the team id. Permissions are exact
         // names: `PERMISSION_WILDCARD` in the environment must not make a grant cover others.
@@ -74,12 +75,15 @@ pub fn configure() -> ApplicationBuilder {
         // Old input goes to the session, in the central database and in the clear.
         .with_errors(|errors, _| {
             errors.dont_flash(crate::domains::employees::IDENTITY_FIELDS);
+            errors.dont_flash(crate::domains::integrations::SECRET_FIELDS);
+            errors.dont_flash(crate::domains::ats::CANDIDATE_FIELDS);
         })
         .booted(|_| async {
             let config = laravel::config();
             config.section::<Tenancy>().check_for(&config.app.env)?;
             config.section::<Webhook>().check_for(&config.app.env)?;
             config.section::<ESignWebhook>().check()?;
+            config.section::<BiometricsConfig>().check_for(&config.app.env)?;
             laravel::Result::Ok(())
         })
         .with_auth(|auth, _| {
@@ -88,7 +92,11 @@ pub fn configure() -> ApplicationBuilder {
         .with_migrations(laravel::db::migrations!("database/migrations"))
         .with_schema(laravel::db::schema!("database/schema"))
         .with_routing(|routing, _| {
-            routing.web(routes::web::routes).api(routes::api::routes).health("/up");
+            routing
+                .web(routes::web::routes)
+                .api(routes::api::routes)
+                .routes(routes::api::devices)
+                .health("/up");
         })
         .with_middleware(|middleware, config| {
             if let Some(proxies) = &config.section::<Proxies>().trusted {
@@ -142,14 +150,22 @@ mod account {
 
             // Only the tenants the platform lets this person into, and only those already known here.
             let platform_ids: Vec<&str> = identity.tenants.iter().map(|tenant| tenant.id.as_str()).collect();
-            let tenant_ids: Vec<u64> = Tenant::query()
+            let known = Tenant::query()
                 .filter(Tenant::sso_tenant_id.is_in(platform_ids))
                 .get()
-                .await?
-                .into_iter()
+                .await?;
+            let admin_of: Vec<u64> = known
+                .iter()
+                .filter(|tenant| {
+                    identity
+                        .tenants
+                        .iter()
+                        .any(|one| one.id == tenant.sso_tenant_id && one.is_admin())
+                })
                 .map(|tenant| tenant.id)
                 .collect();
-            keep_memberships_in_step(&user, &tenant_ids).await?;
+            let tenant_ids: Vec<u64> = known.into_iter().map(|tenant| tenant.id).collect();
+            keep_memberships_in_step(&user, &tenant_ids, &admin_of).await?;
             link_account::link_by_email(&ports(), &user, &tenant_ids).await?;
 
             Ok(user)

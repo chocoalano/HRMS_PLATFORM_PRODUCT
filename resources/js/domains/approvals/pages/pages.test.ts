@@ -3,7 +3,7 @@ import { describe, expect, it, vi } from 'vite-plus/test';
 import { type Component, createSSRApp, h } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 
-import { describeProgress } from '../schemas/labels';
+import { describeProgress, overdueChoicesFor } from '../schemas/labels';
 import InboxPage from './approval-inbox/Index.vue';
 import ReportPage from './approval-reports/Index.vue';
 
@@ -64,7 +64,26 @@ const rule = {
     version: 0,
 };
 
+async function markup(props: Record<string, unknown>) {
+    const html = await renderToString(createSSRApp({ render: () => h(InboxPage as Component, props) }));
+
+    return html.replace(/\u00a0/g, ' ');
+}
+
 describe('the approval inbox', () => {
+    it('lets the approver of a sum agree to less, up to what was asked, and no one else', async () => {
+        const claim = { ...turn, subject: 'reimbursement', decide_url: '/reimbursements/request-decisions/1' };
+        const sum = await markup({ tenant: 't', waiting: [{ ...claim, adjustable: 400000 }], rules: [] });
+
+        expect(sum).toContain('aria-label="Jumlah yang disetujui (Rp)"');
+        expect(sum).toContain('placeholder="Jumlah (maks Rp 400.000)"');
+        expect(sum).toContain('wajib bila menolak atau menyetujui lebih kecil');
+
+        const leave = await markup({ tenant: 't', waiting: [{ ...turn, adjustable: null }], rules: [] });
+        expect(leave).not.toContain('Jumlah yang disetujui');
+        expect(leave).toContain('placeholder="Catatan (wajib bila menolak)"');
+    });
+
     it('says by when a turn is to be answered, and which are late', async () => {
         const due = await read({ tenant: 't', waiting: [turn], rules: [] });
         expect(due).toContain('Batas 15 Des 2026');
@@ -191,6 +210,19 @@ async function reported(props: Record<string, unknown>) {
         .replace(/<[^>]+>/g, ' ')
         .replace(/\s+/g, ' ');
 }
+
+describe('what may happen when a turn runs out of time', () => {
+    it('never promises an automatic yes that nothing carries out', () => {
+        expect(overdueChoicesFor('requisition').map((one) => one.value)).toEqual(['escalate']);
+        expect(overdueChoicesFor('leave').map((one) => one.value)).toEqual(['escalate', 'approve']);
+    });
+
+    it('is said of recruitment requests too, on the page that lists what waits', async () => {
+        const page = await read({ tenant: 't', waiting: [], rules: [] });
+
+        expect(page).toContain('kasbon, permintaan tenaga kerja, dan offer yang menunggu keputusan Anda');
+    });
+});
 
 describe('the approval report', () => {
     it('says who holds what and how long answers took', async () => {

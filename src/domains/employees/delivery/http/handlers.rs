@@ -616,10 +616,15 @@ pub mod employee_reports {
     pub async fn index(workspace: Workspace) -> laravel::Result<Page> {
         workspace.authorize(permission::EMPLOYEES_VIEW).await?;
         let update = workspace.can(permission::EMPLOYEES_UPDATE).await?;
-        let attention = report_attention::run(&ports(), workspace.scope(), laravel::now().date()).await?;
+        let attention = report_attention::run(&ports(), workspace.scope(), crate::shared::tenancy::today()).await?;
         let export = workspace.can(permission::EMPLOYEES_EXPORT).await?
             && workspace.can(permission::EMPLOYEES_SENSITIVE).await?;
-        let turnover = report_turnover::run(ports().organization(), workspace.scope(), laravel::now().date()).await?;
+        let turnover = report_turnover::run(
+            ports().organization(),
+            workspace.scope(),
+            crate::shared::tenancy::today(),
+        )
+        .await?;
         let contracts: Vec<_> = attention
             .contracts
             .into_iter()
@@ -714,7 +719,6 @@ pub mod employee_retention {
 pub mod employee_exports {
     use laravel::http::Download;
     use laravel::prelude::*;
-    use laravel::time::Dates;
 
     use crate::domains::employees::delivery::http::requests::ExportOptions;
     use crate::domains::employees::export_employees::{self, Format};
@@ -786,7 +790,7 @@ pub mod employee_exports {
 
         format!(
             "{stem}-{tenant}-{}.{}",
-            laravel::now().format("%Y%m%d"),
+            crate::shared::tenancy::today().strftime("%Y%m%d"),
             format.extension()
         )
     }
@@ -1290,7 +1294,7 @@ pub mod employees {
     /// Why a kept record changes, and from which day. It cannot be dated ahead: what takes effect
     /// later is recorded as an employment change.
     pub(super) fn note(reason: Option<String>, effective_date: Option<Date>) -> laravel::Result<Note> {
-        let today: Date = laravel::now().date();
+        let today: Date = crate::shared::tenancy::today();
         let Some(reason) = reason else {
             invalid!(reason => "Tulis alasan perubahan.");
         };
@@ -1312,7 +1316,7 @@ pub mod employees {
         let starts = form
             .effective_date
             .or(form.hire_date)
-            .unwrap_or_else(|| laravel::now().date());
+            .unwrap_or_else(crate::shared::tenancy::today);
         let employment = match (employment_type, form.contract_end) {
             (None, None) => None,
             (None, Some(_)) => invalid!(employment_type => "Pilih jenis hubungan kerja."),
@@ -1703,7 +1707,7 @@ pub mod employee_reconciliations {
 
     pub async fn index(workspace: Workspace) -> laravel::Result<Page> {
         workspace.authorize_company_wide(permission::EMPLOYEES_VIEW).await?;
-        let (ports, scope, today) = (ports(), workspace.scope(), laravel::now().date());
+        let (ports, scope, today) = (ports(), workspace.scope(), crate::shared::tenancy::today());
         let checks = reconcile::checks(&ports, scope, today).await?;
         let duplicates: Vec<_> = checks
             .duplicates
@@ -1958,7 +1962,7 @@ pub mod api_employees {
             };
             let note = Note {
                 reason: form.reason.clone().unwrap_or_default(),
-                effective_date: form.effective_date.unwrap_or_else(|| laravel::now().date()),
+                effective_date: form.effective_date.unwrap_or_else(crate::shared::tenancy::today),
                 source: HistorySource::Form,
             };
             let (reason, effective_date) = (note.reason.clone(), note.effective_date);
@@ -2517,6 +2521,8 @@ pub mod signature_requests {
             "start_date" => "Tanggal mulai",
             "end_date" => "Tanggal berakhir",
             "full_name" => "Nama lengkap",
+            "salary" => "Gaji",
+            "offer_expires_on" => "Batas jawaban offer",
             other => other,
         }
     }

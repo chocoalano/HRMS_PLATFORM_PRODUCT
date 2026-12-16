@@ -55,6 +55,18 @@ fn a_notice_opens_the_screen_that_acts_on_it() {
         // The result is worth opening too: the reason for a refusal is there.
         ("profile-change:6:done", "/profile", Some("profile")),
         ("profile-change:6", "/profile-changes", None),
+        // The person's own withdrawal opens the phone's screen; finance's queue is for the web.
+        (
+            "earned_wage:7:paid:self",
+            "/earned-wage/withdrawals/7",
+            Some("earned_wage"),
+        ),
+        (
+            "earned_wage:7:failed:self",
+            "/earned-wage/withdrawals/7",
+            Some("earned_wage"),
+        ),
+        ("earned_wage:7:failed", "/earned-wage/exceptions", None),
     ] {
         assert_eq!(opens(key, Some(link)), screen, "{key}");
     }

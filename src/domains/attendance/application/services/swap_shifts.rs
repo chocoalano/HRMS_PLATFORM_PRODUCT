@@ -16,6 +16,7 @@ use crate::domains::attendance::domain::{
 };
 use crate::domains::organization::{People as _, Person, Ports as _, manage_delegations, manage_reporting};
 use crate::shared::auth::User;
+use crate::shared::tenancy;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
 /// How far ahead a shift may be offered or asked for.
@@ -262,9 +263,9 @@ pub async fn ask(
         };
         let swap = ports.swaps().add(scope, swap).await?;
         if let Some(user_id) = colleague.user_id
-            && let Some(sub) = ports.outreach().sub_of(user_id).await?
+            && let Some(sub) = ports.outreach().sub_of(tenant, user_id).await?
         {
-            let key = format!("attendance:swap:{}:asked", swap.id);
+            let key = asked_key(swap.id);
             let title = format!(
                 "{} mengajak Anda bertukar shift {} dengan {}.",
                 me.name,
@@ -318,16 +319,10 @@ pub async fn answer(ports: &impl Ports, tenant: &Tenant, actor: &User, id: u64, 
         {
             return Ok(Err(SwapRefusal::NotWaiting));
         }
+        ports.outreach().settled(tenant, &asked_key(id)).await?;
         if agree {
             let people = ports.organization().people().all(scope).await?;
-            let asker = people.iter().find(|one| one.id == swap.requester.employee_id);
-            let title = format!(
-                "{} dan {} ingin bertukar shift {} dan {}.",
-                asker.map_or("Seorang karyawan", |one| one.name.as_str()),
-                me.name,
-                day(swap.requester.date),
-                day(swap.colleague.date)
-            );
+            let title = agreed_title(&people, &swap);
             tell_deciders(
                 ports,
                 tenant,
@@ -375,23 +370,57 @@ pub async fn cancel(ports: &impl Ports, tenant: &Tenant, actor: &User, id: u64) 
             return Ok(Err(SwapRefusal::NotWaiting));
         }
         record(ports, tenant, Some(actor), AuditAction::SwapCancelled, &swap).await?;
+        ports.outreach().settled(tenant, &asked_key(id)).await?;
         ports.outreach().settled(tenant, &waiting_key(id)).await?;
+        let people = ports.organization().people().all(scope).await?;
+        let why = format!("oleh {}.", me.name);
+        off(ports, tenant, &people, &swap, swap.colleague.employee_id, &why).await?;
 
         Ok(Ok(()))
     })
     .await
 }
 
-/// Whether either of the two may no longer work the shift they would take over or give away.
-async fn departed(ports: &impl Ports, scope: TenantScope, swap: &Swap) -> laravel::Result<bool> {
-    let today = laravel::now().date();
+/// Those of the two who may no longer work the shift they would take over or give away.
+fn departed<'a>(people: &'a [Person], swap: &Swap) -> Vec<&'a Person> {
+    let today = tenancy::today();
     let latest = swap.requester.date.max(swap.colleague.date);
-    let people = ports.organization().people().all(scope).await?;
 
-    Ok(people.iter().any(|person| {
-        [swap.requester.employee_id, swap.colleague.employee_id].contains(&person.id)
-            && person.stopped_on(today).is_some_and(|from| latest >= from)
-    }))
+    people
+        .iter()
+        .filter(|person| {
+            [swap.requester.employee_id, swap.colleague.employee_id].contains(&person.id)
+                && person.stopped_on(today).is_some_and(|from| latest >= from)
+        })
+        .collect()
+}
+
+/// Tells one side of a swap that it is off.
+async fn off(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    people: &[Person],
+    swap: &Swap,
+    who: u64,
+    why: &str,
+) -> laravel::Result<()> {
+    let account = people.iter().find(|one| one.id == who).and_then(|one| one.user_id);
+    if let Some(user_id) = account
+        && let Some(sub) = ports.outreach().sub_of(tenant, user_id).await?
+    {
+        let key = format!("attendance:swap:{}:off", swap.id);
+        let title = format!(
+            "Pertukaran shift {} dan {} dibatalkan {why}",
+            day(swap.requester.date),
+            day(swap.colleague.date)
+        );
+        ports
+            .outreach()
+            .notify(tenant, &sub, &key, &title, "/attendance/swaps")
+            .await?;
+    }
+
+    Ok(())
 }
 
 /// Closes open swaps that someone who has left, or may not sign in, is part of. Returns how many.
@@ -400,9 +429,11 @@ pub async fn close_departed(ports: &impl Ports, tenant: &Tenant) -> laravel::Res
 
     db::transaction(async |_| {
         ports.sites().lock(scope).await?;
+        let people = ports.organization().people().all(scope).await?;
         let mut closed = 0;
         for swap in ports.swaps().open(scope).await? {
-            if !departed(ports, scope, &swap).await?
+            let gone = departed(&people, &swap);
+            if gone.is_empty()
                 || !ports
                     .swaps()
                     .settle(scope, swap.id, swap.status, SwapStatus::Cancelled, "system", None)
@@ -411,7 +442,15 @@ pub async fn close_departed(ports: &impl Ports, tenant: &Tenant) -> laravel::Res
                 continue;
             }
             record(ports, tenant, None, AuditAction::SwapCancelled, &swap).await?;
+            ports.outreach().settled(tenant, &asked_key(swap.id)).await?;
             ports.outreach().settled(tenant, &waiting_key(swap.id)).await?;
+            let names: Vec<&str> = gone.iter().map(|one| one.name.as_str()).collect();
+            let why = format!("karena {} tidak lagi bertugas.", names.join(" dan "));
+            for who in [swap.requester.employee_id, swap.colleague.employee_id] {
+                if gone.iter().all(|one| one.id != who) {
+                    off(ports, tenant, &people, &swap, who, &why).await?;
+                }
+            }
             closed += 1;
         }
 
@@ -420,18 +459,51 @@ pub async fn close_departed(ports: &impl Ports, tenant: &Tenant) -> laravel::Res
     .await
 }
 
+fn agreed_title(people: &[Person], swap: &Swap) -> String {
+    let name = |id: u64| {
+        people
+            .iter()
+            .find(|one| one.id == id)
+            .map_or("Seorang karyawan", |one| one.name.as_str())
+    };
+
+    format!(
+        "{} dan {} ingin bertukar shift {} dan {}.",
+        name(swap.requester.employee_id),
+        name(swap.colleague.employee_id),
+        day(swap.requester.date),
+        day(swap.colleague.date)
+    )
+}
+
+/// Where the invitation of the colleague is kept.
+fn asked_key(id: u64) -> String {
+    format!("attendance:swap:{id}:asked")
+}
+
 /// Where the notice of an agreed swap that waits for a decision is kept.
 fn waiting_key(id: u64) -> String {
     format!("attendance:swap:{id}:agreed")
 }
 
-/// Brings up again what has waited past the queue's limit, while the shifts can still change hands.
+/// Asks whoever may decide only since it was agreed, and brings up again what has waited past
+/// the queue's limit, while the shifts can still change hands.
 pub async fn chase(ports: &impl Ports, tenant: &Tenant) -> laravel::Result<()> {
     let scope = TenantScope::of(tenant);
     let clocks = Clocks::read(ports, scope).await?;
+    let people = ports.organization().people().all(scope).await?;
     for swap in ports.swaps().open(scope).await? {
-        if swap.status == SwapStatus::Agreed && !lapsed(ports, scope, &clocks, &swap).await? {
-            ports.outreach().chase(tenant, "swap", &waiting_key(swap.id)).await?;
+        if swap.status != SwapStatus::Agreed || lapsed(ports, scope, &clocks, &swap).await? {
+            continue;
+        }
+        let key = waiting_key(swap.id);
+        let title = agreed_title(&people, &swap);
+        let (asker, colleague) = (swap.requester.employee_id, Some(swap.colleague.employee_id));
+        let asked_by = &swap.requested_by_sub;
+        tell_deciders(ports, tenant, asker, colleague, asked_by, &key, &title).await?;
+        if let Some(again) = ports.outreach().due(tenant, "swap", &key).await? {
+            let title = again.title(&title);
+            tell_deciders(ports, tenant, asker, colleague, asked_by, &again.key, &title).await?;
         }
     }
 
@@ -440,7 +512,7 @@ pub async fn chase(ports: &impl Ports, tenant: &Tenant) -> laravel::Result<()> {
 
 /// Never one of the two who exchange, whatever they may approve otherwise.
 async fn decides(ports: &impl Ports, scope: TenantScope, reviewer: &Reviewer, swap: &Swap) -> laravel::Result<bool> {
-    let today = laravel::now().date();
+    let today = tenancy::today();
     let asker = swap.requester.employee_id;
     let route = manage_reporting::route_for(ports.organization(), scope, asker, today).await?;
 
@@ -474,7 +546,8 @@ pub async fn decide(
         if !approved && note.is_none() {
             return Ok(Err(SwapRefusal::ReasonRequired));
         }
-        if approved && departed(ports, scope, &swap).await? {
+        let people = ports.organization().people().all(scope).await?;
+        if approved && !departed(&people, &swap).is_empty() {
             return Ok(Err(SwapRefusal::Departed));
         }
         let shifts = if approved {
@@ -504,7 +577,6 @@ pub async fn decide(
         record(ports, tenant, Some(actor), action, &swap).await?;
         ports.outreach().settled(tenant, &waiting_key(id)).await?;
 
-        let people = ports.organization().people().all(scope).await?;
         let outcome = match (approved, note) {
             (true, _) => "disetujui.".to_owned(),
             (false, note) => format!("ditolak: {}", note.unwrap_or_default()),
@@ -517,7 +589,7 @@ pub async fn decide(
         for who in [swap.requester.employee_id, swap.colleague.employee_id] {
             let account = people.iter().find(|one| one.id == who).and_then(|one| one.user_id);
             if let Some(user_id) = account
-                && let Some(sub) = ports.outreach().sub_of(user_id).await?
+                && let Some(sub) = ports.outreach().sub_of(tenant, user_id).await?
             {
                 let key = format!("attendance:swap:{id}:done");
                 ports
@@ -583,7 +655,7 @@ pub async fn board(ports: &impl Ports, scope: TenantScope, actor: &User) -> lara
     };
     let clocks = Clocks::read(ports, scope).await?;
     let people = ports.organization().people().all(scope).await?;
-    let today = laravel::now().date();
+    let today = tenancy::today();
     let mut board = Board {
         shifts: ports.rosters().shifts(scope).await?,
         can_ask: me.department.is_some(),

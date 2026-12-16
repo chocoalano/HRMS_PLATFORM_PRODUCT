@@ -27,6 +27,9 @@ use crate::domains::employees::{
 };
 use crate::domains::organization::{Approval, OrganizationPorts};
 use crate::shared::auth::User;
+use crate::shared::notifications::Aside;
+use crate::shared::notifications::deadlines::Again;
+use crate::shared::tenancy::branch_access::Seen;
 use crate::shared::tenancy::{Tenant, TenantScope};
 use crate::testing::create as app;
 use laravel::model::create;
@@ -211,24 +214,28 @@ impl ReminderRepository for NoReminders {
 struct NoNotices;
 
 impl Notices for NoNotices {
-    async fn chase(&self, _tenant: &Tenant, _queue: &str, _key: &str) -> laravel::Result<()> {
-        Ok(())
-    }
-
-    async fn reminder_digest(&self, _: &str, _: &Account, _: &[ReminderLine]) -> laravel::Result<()> {
+    async fn reminder_digest(&self, _: &Tenant, _: &Account, _: &[ReminderLine]) -> laravel::Result<()> {
         unimplemented!()
     }
 
-    async fn in_app(&self, _: &Tenant, _: &str, _: &str, _: &str, _: &str) -> laravel::Result<()> {
+    async fn in_app(&self, _: &Tenant, _: &str, _: &str, _: &str, _: Option<&str>) -> laravel::Result<()> {
         unimplemented!("no notice goes out in these use cases")
     }
 
-    async fn waiting(&self, _: &Tenant, _: &str, _: &str, _: &[u64]) -> laravel::Result<()> {
+    async fn waiting(&self, _: &Tenant, _: u64, _: &str, _: &str, _: Aside<'_>) -> laravel::Result<()> {
         unimplemented!("nothing waits for a decision in these use cases")
     }
 
-    async fn profile_waiting(&self, _: &Tenant, _: &str, _: &str, _: &[u64]) -> laravel::Result<()> {
+    async fn profile_waiting(&self, _: &Tenant, _: u64, _: &str, _: &str, _: Aside<'_>) -> laravel::Result<()> {
         unimplemented!("nothing waits for a decision in these use cases")
+    }
+
+    async fn stuck(&self, _: &Tenant, _: &str, _: &str) -> laravel::Result<()> {
+        unimplemented!("nothing waits for a decision in these use cases")
+    }
+
+    async fn due(&self, _: &Tenant, _: &str, _: &str) -> laravel::Result<Option<Again>> {
+        Ok(None)
     }
 
     async fn settled(&self, _: &Tenant, _: &str) -> laravel::Result<()> {
@@ -482,6 +489,10 @@ struct FakePermissions {
 
 impl PermissionRepository for FakePermissions {
     async fn holding(&self, _: &Tenant, _: &str) -> laravel::Result<Vec<Account>> {
+        unimplemented!()
+    }
+
+    async fn holding_anywhere(&self, _: &Tenant, _: &str) -> laravel::Result<Vec<(Account, Seen)>> {
         unimplemented!()
     }
 
@@ -793,6 +804,10 @@ impl AccountDirectory for NoAccounts {
 
     async fn verified_with_email(&self, _: &str) -> laravel::Result<Vec<Account>> {
         Ok(Vec::new())
+    }
+
+    async fn may_be_told(&self, _: TenantScope, _: u64) -> laravel::Result<bool> {
+        unimplemented!()
     }
 
     async fn is_member(&self, _: TenantScope, _: u64) -> laravel::Result<bool> {
@@ -1237,6 +1252,10 @@ impl ExportRequestRepository for NoExportRequests {
     }
 
     async fn recent(&self, _: TenantScope, _: u64) -> laravel::Result<Vec<IdentityRequest>> {
+        unimplemented!("not used by these use cases")
+    }
+
+    async fn pending(&self, _: TenantScope) -> laravel::Result<Vec<IdentityRequest>> {
         unimplemented!("not used by these use cases")
     }
 

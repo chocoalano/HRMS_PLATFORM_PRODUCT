@@ -2,6 +2,8 @@
 //! which is the spatie team. The platform decides who may open HRMS and who administers it; this
 //! module holds the rest.
 
+use std::collections::HashSet;
+
 use laravel::container::Inject;
 use laravel::db;
 use laravel::model::Model;
@@ -38,12 +40,41 @@ pub mod permission {
     pub const OVERTIME_MANAGE: &str = "overtime.manage";
     /// Keep salaries and grades, and run the payroll simulation.
     pub const PAYROLL_MANAGE: &str = "payroll.manage";
+    /// Keep the reimbursement categories, and decide anyone's claim or mark it paid.
+    pub const REIMBURSEMENT_MANAGE: &str = "reimbursement.manage";
+    /// Keep the cash advance policy, and decide, pay out and settle anyone's advance.
+    pub const CASH_ADVANCE_MANAGE: &str = "cash_advance.manage";
+    /// Lock a payroll period, which someone else prepared.
+    pub const PAYROLL_LOCK: &str = "payroll.lock";
+    /// Open a locked payroll period again, with a reason.
+    pub const PAYROLL_REOPEN: &str = "payroll.reopen";
     /// Write, publish and withdraw the company's announcements.
     pub const ANNOUNCEMENTS_MANAGE: &str = "announcements.manage";
     /// Choose what is emailed and send again what failed.
     pub const NOTIFICATIONS_MANAGE: &str = "notifications.manage";
+    /// Set where payroll is sent for the accounting system and the secret that signs it, and send
+    /// again what failed. It is in no role: what it sets up sends salaries out of the application.
+    pub const INTEGRATIONS_MANAGE: &str = "integrations.manage";
+    /// Keep the rates of BPJS and PPh 21 and who is left out of which contribution, the holidays THR
+    /// is paid for, and every employee's tax status.
+    pub const STATUTORY_MANAGE: &str = "statutory.manage";
+    /// Switch on earned wage access, set its terms and the provider it pays through, work the queue
+    /// of withdrawals that failed or are not known, and read the company's exposure. It is in no
+    /// role: switching it on says the company holds the licence and the provider agreement, and it
+    /// sets where money is paid out.
+    pub const EARNED_WAGE_MANAGE: &str = "earned_wage.manage";
+    /// Ask for people to be hired, and see and change what one asked for.
+    pub const ATS_REQUEST: &str = "ats.request";
+    /// Recruit: see every requisition, open, hold and close them, and keep candidates.
+    pub const ATS_RECRUIT: &str = "ats.recruit";
+    /// Score the candidates one is assigned to.
+    pub const ATS_EVALUATE: &str = "ats.evaluate";
+    /// Keep recruitment for HR: decide anyone's requisition and change how many it is for.
+    pub const ATS_MANAGE: &str = "ats.manage";
+    /// Work the onboarding tasks one is given.
+    pub const ONBOARDING_WORK: &str = "onboarding.work";
 
-    pub const ALL: [&str; 19] = [
+    pub const ALL: [&str; 31] = [
         EMPLOYEES_VIEW,
         EMPLOYEES_CREATE,
         EMPLOYEES_UPDATE,
@@ -61,8 +92,20 @@ pub mod permission {
         LEAVE_MANAGE,
         OVERTIME_MANAGE,
         PAYROLL_MANAGE,
+        REIMBURSEMENT_MANAGE,
+        CASH_ADVANCE_MANAGE,
+        PAYROLL_LOCK,
+        PAYROLL_REOPEN,
         ANNOUNCEMENTS_MANAGE,
         NOTIFICATIONS_MANAGE,
+        INTEGRATIONS_MANAGE,
+        STATUTORY_MANAGE,
+        EARNED_WAGE_MANAGE,
+        ATS_REQUEST,
+        ATS_RECRUIT,
+        ATS_EVALUATE,
+        ATS_MANAGE,
+        ONBOARDING_WORK,
     ];
 }
 
@@ -91,8 +134,11 @@ const DEFAULT_ROLES: [(&str, &[&str]); 3] = [
             permission::ATTENDANCE_MANAGE,
             permission::LEAVE_MANAGE,
             permission::OVERTIME_MANAGE,
+            permission::REIMBURSEMENT_MANAGE,
             permission::ANNOUNCEMENTS_MANAGE,
             permission::NOTIFICATIONS_MANAGE,
+            permission::ATS_REQUEST,
+            permission::ATS_RECRUIT,
         ],
     ),
     (
@@ -110,8 +156,14 @@ const DEFAULT_ROLES: [(&str, &[&str]); 3] = [
             permission::LEAVE_MANAGE,
             permission::OVERTIME_MANAGE,
             permission::PAYROLL_MANAGE,
+            permission::REIMBURSEMENT_MANAGE,
+            permission::CASH_ADVANCE_MANAGE,
+            permission::STATUTORY_MANAGE,
             permission::ANNOUNCEMENTS_MANAGE,
             permission::NOTIFICATIONS_MANAGE,
+            permission::ATS_REQUEST,
+            permission::ATS_RECRUIT,
+            permission::ATS_MANAGE,
         ],
     ),
 ];
@@ -173,25 +225,120 @@ pub async fn can(user: &User, tenant: &Tenant, permission: &str) -> laravel::Res
         .await
 }
 
+/// What reaches every record of the company, so that someone limited to branches never holds it.
+pub fn company_wide(permission: &str) -> bool {
+    use permission::{
+        ATS_MANAGE, ATS_RECRUIT, EARNED_WAGE_MANAGE, EMPLOYEES_EXPORT, EMPLOYEES_IMPORT, EMPLOYEES_INVITE,
+        INTEGRATIONS_MANAGE, PAYROLL_LOCK, PAYROLL_MANAGE, PAYROLL_REOPEN, PERMISSIONS_MANAGE, STATUTORY_MANAGE,
+    };
+
+    matches!(
+        permission,
+        PERMISSIONS_MANAGE
+            | PAYROLL_MANAGE
+            | PAYROLL_LOCK
+            | PAYROLL_REOPEN
+            | INTEGRATIONS_MANAGE
+            | EARNED_WAGE_MANAGE
+            | STATUTORY_MANAGE
+            | ATS_MANAGE
+            | ATS_RECRUIT
+            | EMPLOYEES_IMPORT
+            | EMPLOYEES_EXPORT
+            | EMPLOYEES_INVITE
+    )
+}
+
+/// Someone who holds a permission, with the employees they see when that is not everyone.
+pub struct Holder {
+    pub user: User,
+    pub sees: branch_access::Seen,
+}
+
 /// Everyone who holds the permission in the tenant, among those the platform lets in: not left, not
-/// deleted, not suspended and not limited to some branches, since what is addressed to holders
-/// concerns the whole company. Asks for each person in turn. Call it inside `tenancy::run`.
-pub async fn holders(tenant: &Tenant, permission: &str) -> laravel::Result<Vec<User>> {
+/// deleted and not suspended, with those limited to some branches. Asks for each person in turn.
+/// Call it inside `tenancy::run`.
+pub async fn holders_anywhere(tenant: &Tenant, permission: &str) -> laravel::Result<Vec<Holder>> {
+    let scope = TenantScope::of(tenant);
     let members = User::query()
         .filter(User::deleted_at.is_null() & User::id.is_in(TenantUser::members(tenant.id)))
         .filter(User::suspended.eq(false))
         .order_by(User::id.asc())
         .get()
         .await?;
-    let restricted = branch_access::restricted_users(TenantScope::of(tenant)).await?;
+    let admins: HashSet<u64> = TenantUser::query()
+        .filter(TenantUser::tenant_id.eq(tenant.id) & TenantUser::is_admin.eq(true))
+        .get()
+        .await?
+        .into_iter()
+        .map(|member| member.user_id)
+        .collect();
+    let restricted = branch_access::restricted_users(scope).await?;
     let mut holders = Vec::new();
     for user in members {
-        if !restricted.contains(&user.id) && can(&user, tenant, permission).await? {
-            holders.push(user);
+        // As `Workspace::can` has it: administering HRMS gives the permissions, and is never
+        // limited to branches.
+        let admin = admins.contains(&user.id);
+        if !(admin && permission == permission::PERMISSIONS_MANAGE) && !can(&user, tenant, permission).await? {
+            continue;
         }
+        let sees = if admin || !restricted.contains(&user.id) {
+            None
+        } else if company_wide(permission) {
+            continue;
+        } else {
+            branch_access::seen_by(scope, user.id).await?
+        };
+        holders.push(Holder { user, sees });
     }
 
     Ok(holders)
+}
+
+/// Those who hold the permission over the whole company, for what concerns all of it.
+pub async fn holders(tenant: &Tenant, permission: &str) -> laravel::Result<Vec<User>> {
+    let anywhere = holders_anywhere(tenant, permission).await?;
+
+    Ok(anywhere
+        .into_iter()
+        .filter(|one| one.sees.is_none())
+        .map(|one| one.user)
+        .collect())
+}
+
+/// Those who hold the permission over this employee: also whoever is limited to branches that
+/// include them.
+pub async fn holders_over(tenant: &Tenant, permission: &str, employee_id: u64) -> laravel::Result<Vec<User>> {
+    let anywhere = holders_anywhere(tenant, permission).await?;
+
+    Ok(anywhere
+        .into_iter()
+        .filter(|one| one.sees.as_ref().is_none_or(|sees| sees.contains(&employee_id)))
+        .map(|one| one.user)
+        .collect())
+}
+
+/// Those of these accounts who may not be told anything of the tenant now: suspended, deleted, or
+/// no longer let into it.
+pub async fn shut_out(scope: TenantScope, user_ids: Vec<u64>) -> laravel::Result<HashSet<u64>> {
+    if user_ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let stopped = User::query()
+        .filter(User::id.is_in(user_ids.clone()) & (User::suspended.eq(true) | !User::deleted_at.is_null()))
+        .get()
+        .await?;
+    let revoked = TenantUser::query()
+        .filter(TenantUser::tenant_id.eq(scope.id()) & TenantUser::user_id.is_in(user_ids))
+        .filter(!TenantUser::revoked_at.is_null())
+        .get()
+        .await?;
+
+    Ok(stopped
+        .into_iter()
+        .map(|user| user.id)
+        .chain(revoked.into_iter().map(|member| member.user_id))
+        .collect())
 }
 
 /// The names of the roles a person has in the tenant, sorted.

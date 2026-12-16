@@ -8,7 +8,16 @@ export type Site = {
     longitude: number;
     radius_m: number;
     zone: Zone;
+    allowed_networks: string;
+    wifi: WifiRow[];
+    network_rule: NetworkRule;
 };
+
+/** One Wi-Fi of a site; with a BSSID that access point, otherwise any of that name. */
+export type WifiRow = { ssid: string | null; bssid: string | null };
+
+/** What follows a punch made off the networks: asked to be reviewed, or refused. */
+export type NetworkRule = 'review' | 'block';
 
 export type PersonChoice = { id: number; number: string; name: string };
 
@@ -86,6 +95,10 @@ export type Correction = {
     note: string | null;
 };
 
+export type FaceStatus = 'not_checked' | 'matched' | 'mismatch' | 'spoof' | 'no_reference' | 'unavailable';
+
+export type FaceResult = { status: FaceStatus; words: string; similarity: number | null };
+
 export type FlaggedPunch = {
     id: number;
     employee: string;
@@ -97,6 +110,12 @@ export type FlaggedPunch = {
     unscheduled: boolean;
     low_accuracy: boolean;
     mocked: boolean;
+    off_network: boolean;
+    /** Made at a kiosk, with what came of the face there. */
+    at_kiosk: boolean;
+    face: FaceResult | null;
+    ip: string | null;
+    wifi: string | null;
     reason: string | null;
     selfie: boolean;
     offline_sent: string | null;
@@ -146,9 +165,51 @@ export type Swap = {
     can_cancel: boolean;
 };
 
-export type Machine = { id: number; name: string; site_id: number; last_seen: string | null };
+export type Machine = {
+    id: number;
+    name: string;
+    site_id: number;
+    last_seen: string | null;
+    /** Set for a machine that sends on its own. */
+    serial_number: string | null;
+    allowed_networks: string;
+    reads_status: boolean;
+    unknown_pins: string[];
+};
 
 export type MachinePin = { employee_id: number; employee: string; pin: string };
+
+/** A tablet shared by a site's people. Its token is never kept, so none is here. */
+export type Kiosk = {
+    id: number;
+    name: string;
+    site_id: number;
+    face_policy: 'photo' | 'verify';
+    last_seen: string | null;
+};
+
+/** Whose face is kept, and since when. What was kept stays behind. */
+export type EnrolledFace = {
+    employee_id: number;
+    employee: string;
+    number: string;
+    provider: string;
+    enrolled_at: string;
+};
+
+/** A column by its place, counted from 0, or by the name over it. */
+export type ColumnRef = number | string;
+
+export type LogMapping = {
+    header_row: boolean;
+    pin: ColumnRef;
+    time: { date: ColumnRef; clock?: ColumnRef | null; order: 'ymd' | 'dmy' | 'mdy' };
+    zone?: Zone | null;
+    status?: { column: ColumnRef; in: string[]; out: string[] } | null;
+    direction?: 'column' | 'auto';
+};
+
+export type LogProfile = { id: number; name: string; mapping: LogMapping };
 
 /** How far the roster covers the team on one day. */
 export type Coverage = { date: string; people: number; scheduled: number; off: number; unscheduled: number };

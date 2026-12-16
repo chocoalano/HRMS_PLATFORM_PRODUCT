@@ -18,13 +18,13 @@ const open = useStorage(`panduan:${props.id}`, true);
 </script>
 
 <template>
-    <Collapsible v-model:open="open" class="mb-6 rounded-lg border bg-muted/40">
+    <Collapsible v-model:open="open" class="mb-6 rounded-lg border bg-muted/40 print:hidden">
         <div class="flex flex-wrap items-center gap-x-2" data-tour="panduan">
             <CollapsibleTrigger as-child>
                 <Button
                     type="button"
                     variant="ghost"
-                    class="h-auto min-w-0 flex-1 justify-start gap-2 px-4 py-3 aria-expanded:bg-transparent aria-expanded:hover:bg-muted"
+                    class="h-auto min-w-max flex-1 justify-start gap-2 px-4 py-3 aria-expanded:bg-transparent aria-expanded:hover:bg-muted"
                 >
                     <InfoIcon aria-hidden="true" class="text-primary" />
                     Cara menggunakan halaman ini
@@ -35,7 +35,14 @@ const open = useStorage(`panduan:${props.id}`, true);
                     />
                 </Button>
             </CollapsibleTrigger>
-            <Button v-if="tour" type="button" variant="outline" size="sm" class="mr-2" @click="$emit('tour')">
+            <Button
+                v-if="tour"
+                type="button"
+                variant="outline"
+                size="sm"
+                class="mr-2 ml-2 sm:ml-0"
+                @click="$emit('tour')"
+            >
                 <RouteIcon aria-hidden="true" />
                 Tur halaman ini
             </Button>

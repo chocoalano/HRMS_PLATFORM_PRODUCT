@@ -23,6 +23,7 @@ use crate::domains::employees::domain::{movement_only, movement_only_message};
 use crate::domains::organization::{Approval, Ports as _, StructureRepository};
 use crate::shared::auth::User;
 use crate::shared::files::spreadsheet::SheetRow;
+use crate::shared::tenancy;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
 pub use crate::shared::files::spreadsheet::MAX_ROWS;
@@ -97,7 +98,7 @@ async fn judge(
     // Anything ever asked about them, refused ones too.
     let asked: HashSet<u64> = kept.iter().map(|change| change.employee_id).collect();
     let agreements = agreements(kept);
-    let today = laravel::now().date();
+    let today = tenancy::today();
     let structured = ports.keeps_structure(scope).await?;
 
     let mut errors = Vec::new();
@@ -246,7 +247,7 @@ async fn save(ports: &impl Ports, tenant: &Tenant, actor: &User, mut changes: Ch
     let (mut records_before, mut records_after) = (Vec::new(), Vec::new());
     let note = Note {
         reason: "Impor file".to_owned(),
-        effective_date: laravel::now().date(),
+        effective_date: tenancy::today(),
         source: HistorySource::Import,
     };
     let saved = db::transaction(async |_| {
@@ -630,7 +631,7 @@ async fn employ(
         .add(scope, employee_id, terms, &actor.sub, approval)
         .await?;
     // One dated ahead is applied on its day, as any other.
-    if approval == Approval::Approved && terms.effective_date <= laravel::now().date() {
+    if approval == Approval::Approved && terms.effective_date <= tenancy::today() {
         ports.employments().mark_applied(scope, change.id).await?;
     }
 

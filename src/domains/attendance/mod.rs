@@ -20,8 +20,13 @@ mod application {
     pub mod ports;
 
     pub mod services {
+        pub mod device_push;
+        pub mod import_machine_log;
+        pub mod kiosk_punch;
         pub mod machine_punches;
         pub mod manage_calendar;
+        pub mod manage_faces;
+        pub mod manage_kiosks;
         pub mod manage_roster;
         pub mod manage_shifts;
         pub mod manage_sites;
@@ -36,29 +41,52 @@ mod application {
 }
 
 mod domain {
+    mod biometric;
     mod calendar;
     mod correction;
     mod day;
     pub mod errors;
     mod events;
+    mod kiosk;
+    mod log_mapping;
     mod machine;
+    mod network;
+    mod pairing;
     pub mod policies;
+    mod protocol;
     mod punch;
     pub mod repositories;
     mod shift;
     mod site;
     mod swap;
 
+    pub use biometric::{
+        BiometricVerificationProvider, FaceCheck, FaceEvidence, FaceFault, FacePolicy, FaceReference, FaceStatus,
+        Liveness, MATCH_AT, assess,
+    };
     pub use calendar::{DayKind, Holiday, WEEK_DAYS, WorkCalendar, day_kind};
     pub use correction::{CORRECTION_DAYS, Correction, CorrectionStatus, corrected, correction_times};
     pub use day::{Away, Punched, Session, SessionStatus, Target, evaluate, excuse, still_open, target_for_in};
     pub use errors::{
-        CalendarRefusal, CorrectionRefusal, DecisionRefusal, MachineRefusal, PunchRefusal, RosterRefusal, ShiftRefusal,
-        SiteRefusal, SwapRefusal,
+        CalendarRefusal, CorrectionRefusal, DecisionRefusal, FaceRefusal, KioskRefusal, LogRefusal, MachineRefusal,
+        PunchRefusal, RosterRefusal, ShiftRefusal, SiteRefusal, SwapRefusal, TapRefusal,
     };
     pub use events::{AuditAction, AuditEntry, CLOCKED_IN, CLOCKED_OUT, CORRECTION_APPROVED, EXCEPTION};
-    pub use machine::{LOG_DAYS, Machine, MachinePin, Reading, ReadingFault, direction_of, parse_log};
+    pub use kiosk::{CODE_SECONDS, Identifier, Kiosk, StoredFace};
+    pub use log_mapping::{
+        Cell, Column, DateOrder, DirectionMode, LogMapping, LogRow, MappingFault, StatusColumn, TimeColumns,
+    };
+    pub use machine::{
+        LOG_DAYS, LogProfile, MAX_LOG_ROWS, Machine, MachinePin, Push, Reading, ReadingFault, Readings, direction_of,
+        holder, is_serial, parse_log, remember_pins,
+    };
+    pub use network::{
+        AccessPoint, Connection, NetworkFault, NetworkRule, SiteNetwork, access_point, admits, networks, on_network,
+        wifi_name,
+    };
+    pub use pairing::{Placed, Tap, Verdict, place, reviews as machine_reviews};
     pub use policies::{Reviewer, may_decide, reviews};
+    pub use protocol::{MachineCommand, MachineProtocolAdapter, Upload};
     pub use punch::{Direction, LOW_ACCURACY_M, Punch, Review, Source, judge, kept_time};
     pub use shift::{Hours, RosterEntry, Shift, ShiftDetails, clock_of, minute_of};
     pub use site::{Assignment, Point, Site, SiteDetails, Zone, distance_m};
@@ -66,10 +94,14 @@ mod domain {
 }
 
 mod infrastructure {
+    pub mod biometrics;
     pub mod mappers;
     pub mod platform_outreach;
     pub mod postgres_calendar_repository;
     pub mod postgres_correction_repository;
+    pub mod postgres_device_directory;
+    pub mod postgres_kiosk_directory;
+    pub mod postgres_kiosk_repository;
     pub mod postgres_machine_repository;
     pub mod postgres_punch_repository;
     pub mod postgres_roster_repository;
@@ -78,12 +110,18 @@ mod infrastructure {
     pub mod private_files;
     pub mod records;
     pub mod registered_time_off;
+    pub mod sealed_codes;
     pub mod tenant_journal;
+    pub mod zk_push;
 }
 
+use infrastructure::biometrics::ConfiguredBiometrics;
 use infrastructure::platform_outreach::PlatformOutreach;
 use infrastructure::postgres_calendar_repository::PostgresCalendarRepository;
 use infrastructure::postgres_correction_repository::PostgresCorrectionRepository;
+use infrastructure::postgres_device_directory::PostgresDeviceDirectory;
+use infrastructure::postgres_kiosk_directory::PostgresKioskDirectory;
+use infrastructure::postgres_kiosk_repository::PostgresKioskRepository;
 use infrastructure::postgres_machine_repository::PostgresMachineRepository;
 use infrastructure::postgres_punch_repository::PostgresPunchRepository;
 use infrastructure::postgres_roster_repository::PostgresRosterRepository;
@@ -91,19 +129,25 @@ use infrastructure::postgres_site_repository::PostgresSiteRepository;
 use infrastructure::postgres_swap_repository::PostgresSwapRepository;
 use infrastructure::private_files::SealedFiles;
 use infrastructure::registered_time_off::RegisteredTimeOff;
+use infrastructure::sealed_codes::SealedCodes;
 use infrastructure::tenant_journal::TenantJournal;
+use infrastructure::zk_push::ZkPush;
 
 use crate::domains::organization::OrganizationPorts;
 
-pub use application::commands::{ClockCommand, CorrectionCommand, Evidence, FillRoster};
-pub use application::ports::{Journal, Outreach, Ports, PrivateFiles, TimeOff};
+pub use application::commands::{AtKiosk, ClockCommand, CorrectionCommand, Evidence, FillRoster, MachineSettings};
+pub use application::ports::{Directory, Journal, KioskCodes, KioskDirectory, Outreach, Ports, PrivateFiles, TimeOff};
 pub use application::services::{
-    machine_punches, manage_calendar, manage_roster, manage_shifts, manage_sites, purge_old, record_punch,
-    report_attendance, review_requests, swap_shifts,
+    device_push, import_machine_log, kiosk_punch, machine_punches, manage_calendar, manage_faces, manage_kiosks,
+    manage_roster, manage_shifts, manage_sites, purge_old, record_punch, report_attendance, review_requests,
+    swap_shifts,
 };
 pub use domain::repositories::{
-    CalendarRepository, CorrectionRepository, MachineRepository, PunchRepository, RosterRepository, SiteRepository,
-    SwapRepository,
+    CalendarRepository, CorrectionRepository, FaceRepository, KioskRepository, MachineRepository, PunchRepository,
+    RosterRepository, SiteRepository, SwapRepository,
+};
+pub use domain::{
+    AccessPoint, Connection, NetworkFault, NetworkRule, SiteNetwork, access_point, on_network, wifi_name,
 };
 pub use domain::{
     Assignment, Away, Correction, CorrectionRefusal, CorrectionStatus, DecisionRefusal, Direction, Hours, Point, Punch,
@@ -111,8 +155,18 @@ pub use domain::{
     ShiftRefusal, Site, SiteDetails, SiteRefusal, Source, Swap, SwapRefusal, SwapSide, SwapStatus, Zone, clock_of,
     distance_m, evaluate, excuse, minute_of,
 };
+pub use domain::{
+    BiometricVerificationProvider, CODE_SECONDS, FaceCheck, FaceEvidence, FaceFault, FacePolicy, FaceReference,
+    FaceRefusal, FaceStatus, Identifier, Kiosk, KioskRefusal, Liveness, MATCH_AT, StoredFace, TapRefusal, assess,
+};
 pub use domain::{CalendarRefusal, DayKind, Holiday, WEEK_DAYS, WorkCalendar, day_kind};
+pub use domain::{Cell, LogRow, Placed, Tap, Verdict, holder, machine_reviews, place};
+pub use domain::{
+    Column, DateOrder, DirectionMode, LogMapping, LogProfile, LogRefusal, MappingFault, StatusColumn, TimeColumns,
+};
 pub use domain::{Machine, MachinePin, MachineRefusal, Reading, ReadingFault, direction_of, parse_log};
+pub use domain::{MachineCommand, MachineProtocolAdapter, Push, Upload, admits, is_serial, networks};
+pub use infrastructure::biometrics::{BiometricsConfig, BiometricsError};
 
 /// The tables, for tests that set rows up. The application goes through the repositories.
 #[cfg(test)]
@@ -131,6 +185,13 @@ pub fn ports() -> impl Ports {
         corrections: PostgresCorrectionRepository,
         swaps: PostgresSwapRepository,
         machines: PostgresMachineRepository,
+        directory: PostgresDeviceDirectory,
+        protocol: ZkPush,
+        kiosks: PostgresKioskRepository,
+        faces: PostgresKioskRepository,
+        kiosk_directory: PostgresKioskDirectory,
+        kiosk_codes: SealedCodes,
+        biometrics: ConfiguredBiometrics,
         files: SealedFiles,
         outreach: PlatformOutreach,
         journal: TenantJournal,
@@ -147,6 +208,13 @@ struct Wired {
     corrections: PostgresCorrectionRepository,
     swaps: PostgresSwapRepository,
     machines: PostgresMachineRepository,
+    directory: PostgresDeviceDirectory,
+    protocol: ZkPush,
+    kiosks: PostgresKioskRepository,
+    faces: PostgresKioskRepository,
+    kiosk_directory: PostgresKioskDirectory,
+    kiosk_codes: SealedCodes,
+    biometrics: ConfiguredBiometrics,
     files: SealedFiles,
     outreach: PlatformOutreach,
     journal: TenantJournal,
@@ -162,6 +230,13 @@ impl Ports for Wired {
     type Corrections = PostgresCorrectionRepository;
     type Swaps = PostgresSwapRepository;
     type Machines = PostgresMachineRepository;
+    type Directory = PostgresDeviceDirectory;
+    type Protocol = ZkPush;
+    type Kiosks = PostgresKioskRepository;
+    type Faces = PostgresKioskRepository;
+    type KioskDirectory = PostgresKioskDirectory;
+    type KioskCodes = SealedCodes;
+    type Biometrics = ConfiguredBiometrics;
     type Files = SealedFiles;
     type Outreach = PlatformOutreach;
     type Journal = TenantJournal;
@@ -186,6 +261,34 @@ impl Ports for Wired {
 
     fn machines(&self) -> &Self::Machines {
         &self.machines
+    }
+
+    fn directory(&self) -> &Self::Directory {
+        &self.directory
+    }
+
+    fn protocol(&self) -> &Self::Protocol {
+        &self.protocol
+    }
+
+    fn kiosks(&self) -> &Self::Kiosks {
+        &self.kiosks
+    }
+
+    fn faces(&self) -> &Self::Faces {
+        &self.faces
+    }
+
+    fn kiosk_directory(&self) -> &Self::KioskDirectory {
+        &self.kiosk_directory
+    }
+
+    fn kiosk_codes(&self) -> &Self::KioskCodes {
+        &self.kiosk_codes
+    }
+
+    fn biometrics(&self) -> &Self::Biometrics {
+        &self.biometrics
     }
 
     fn swaps(&self) -> &Self::Swaps {
@@ -221,13 +324,20 @@ impl Ports for Wired {
 mod tests {
     mod alert_tests;
     mod api_tests;
+    mod biometric_tests;
     mod calendar_tests;
     mod clock_tests;
     mod common;
     mod correction_tests;
     mod day_tests;
+    mod device_tests;
+    mod import_tests;
+    mod kiosk_tests;
     mod machine_tests;
+    mod network_rules_tests;
+    mod network_tests;
     mod offline_tests;
+    mod pairing_tests;
     mod report_tests;
     mod repository_tests;
     mod retention_tests;

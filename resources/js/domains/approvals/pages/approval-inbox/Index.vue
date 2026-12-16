@@ -4,7 +4,6 @@ import { InboxIcon, PaperclipIcon } from '@lucide/vue';
 import { computed } from 'vue';
 
 import DecisionBar from '@/shared/components/feedback/DecisionBar.vue';
-import Notice from '@/shared/components/feedback/Notice.vue';
 import PageHeader from '@/shared/components/layout/PageHeader.vue';
 import { Badge } from '@/shared/components/ui/badge';
 import { Button } from '@/shared/components/ui/button';
@@ -23,12 +22,7 @@ const props = withDefaults(defineProps<{ tenant: string; waiting: Waiting[]; rul
     limits: () => [],
 });
 
-const { form, deciding, notes, decide } = useDecision(props.tenant);
-const refused = computed(() => {
-    const errors = form.errors as Record<string, string | undefined>;
-
-    return errors.decision ?? errors.note;
-});
+const { deciding, notes, amounts, decide, refusalFor } = useDecision(props.tenant);
 
 const guide = computed(() => ({
     id: 'kotak-persetujuan',
@@ -36,7 +30,7 @@ const guide = computed(() => ({
         {
             target: 'antrean',
             title: 'Yang menunggu Anda',
-            text: 'Pengajuan cuti dan lembur yang saat ini giliran Anda. Yang paling lama menunggu ada di atas.',
+            text: 'Pengajuan cuti, lembur, reimbursement, kasbon, permintaan tenaga kerja, dan offer di atas anggaran yang saat ini giliran Anda. Yang paling lama menunggu ada di atas.',
         },
         {
             target: 'aturan',
@@ -53,6 +47,7 @@ const guide = computed(() => ({
         'Pengajuan muncul di sini saat giliran Anda memutuskan. Pengajuan Anda sendiri diputuskan orang lain.',
         'Baca pemeriksaan dan riwayat sebelum memutuskan. Yang bertanda Perlu dicek bukan berarti ditolak.',
         'Menolak wajib disertai alasan; pengaju membacanya.',
+        'Pada klaim reimbursement Anda boleh menyetujui jumlah yang lebih kecil: isi jumlahnya dan tulis alasannya. Dikosongkan, klaim disetujui sebesar yang diajukan.',
         ...(props.rules.length
             ? [
                   'Atur tingkat, penyetuju tambahan, dan batas waktu per jenis. Berlaku untuk pengajuan yang dibuat sesudahnya.',
@@ -69,7 +64,7 @@ const guide = computed(() => ({
     <PageHeader
         :guide="guide"
         title="Kotak persetujuan"
-        description="Pengajuan cuti dan lembur yang menunggu keputusan Anda."
+        description="Pengajuan cuti, lembur, reimbursement, kasbon, permintaan tenaga kerja, dan offer yang menunggu keputusan Anda."
     >
         <template v-if="rules.length" #actions>
             <Button as-child variant="outline">
@@ -77,8 +72,6 @@ const guide = computed(() => ({
             </Button>
         </template>
     </PageHeader>
-
-    <Notice v-if="refused" tone="danger" class="mb-6">{{ refused }}</Notice>
 
     <div class="grid items-start gap-6 xl:grid-cols-[minmax(0,2fr)_minmax(0,1fr)]">
         <div data-tour="antrean" class="min-w-0">
@@ -120,8 +113,15 @@ const guide = computed(() => ({
                         <DecisionBar
                             :id="`approval-note-${one.id}`"
                             v-model:note="notes[one.decide_url]"
-                            placeholder="Catatan (wajib bila menolak)"
+                            v-model:amount="amounts[one.decide_url]"
+                            :adjustable="one.adjustable"
+                            :placeholder="
+                                one.adjustable
+                                    ? 'Catatan (wajib bila menolak atau menyetujui lebih kecil)'
+                                    : 'Catatan (wajib bila menolak)'
+                            "
                             :busy="deciding === one.decide_url"
+                            :error="refusalFor(one.decide_url)"
                             @decide="decide(one.decide_url, $event, one.level)"
                         />
                     </article>

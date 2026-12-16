@@ -3,10 +3,12 @@
 use std::pin::Pin;
 
 use crate::domains::organization::domain::repositories::{
-    AnnouncementRepository, PlaceRepository, ReportingRepository, StructureRepository,
+    AnnouncementRepository, PlaceRepository, ReportingRepository, StructureRepository, TimeZoneRepository,
 };
 use crate::domains::organization::domain::{AuditEntry, Field, Person};
 use crate::shared::auth::User;
+use crate::shared::notifications::Aside;
+use crate::shared::notifications::deadlines::Again;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
 /// A future behind `dyn`, which `async fn` in a trait can't be.
@@ -28,6 +30,10 @@ pub trait People: Send + Sync {
 pub trait PayCalendar: Send + Sync {
     /// The last day of a period, or `None` when periods are calendar months.
     fn cutoff_day(&self, scope: TenantScope) -> Answering<'_, Option<u8>>;
+
+    /// How many periods have their figures fixed, by locking or by handing them to finance, and are
+    /// not yet acknowledged.
+    fn fixed_periods(&self, scope: TenantScope) -> Answering<'_, usize>;
 }
 
 /// What is kept about a change, in the tenant's database. Call it in the transaction that makes the
@@ -53,17 +59,33 @@ pub trait Journal: Send + Sync {
 
 /// How people are told of what waits for them, or was announced.
 pub trait Notices: Send + Sync {
-    /// Tells everyone who may decide, but for the accounts in `except`.
+    /// Tells those who may decide for this employee that something waits, but for `aside`. With
+    /// nobody left, whoever manages access is told.
     fn waiting(
         &self,
         tenant: &Tenant,
+        employee_id: u64,
         key: &str,
         title: &str,
-        except: &[u64],
+        aside: Aside<'_>,
     ) -> impl Future<Output = laravel::Result<()>> + Send;
 
-    /// Tells again those told under `key`, when the queue has a limit that says so.
-    fn chase(&self, tenant: &Tenant, queue: &str, key: &str) -> impl Future<Output = laravel::Result<()>> + Send;
+    /// Tells whoever proposed something what became of it.
+    fn answered(
+        &self,
+        tenant: &Tenant,
+        to_sub: &str,
+        key: &str,
+        title: &str,
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// Whether it is time to say again what was told under `key`, when the queue has a limit.
+    fn due(
+        &self,
+        tenant: &Tenant,
+        queue: &str,
+        key: &str,
+    ) -> impl Future<Output = laravel::Result<Option<Again>>> + Send;
 
     /// What waited under this key has been dealt with.
     fn settled(&self, tenant: &Tenant, key: &str) -> impl Future<Output = laravel::Result<()>> + Send;
@@ -101,6 +123,7 @@ pub trait Directory: Send + Sync {
 pub trait Ports: Send + Sync {
     type Places: PlaceRepository;
     type Structure: StructureRepository;
+    type Zones: TimeZoneRepository;
     type Reporting: ReportingRepository;
     type People: People;
     type Pay: PayCalendar;
@@ -112,6 +135,7 @@ pub trait Ports: Send + Sync {
 
     fn places(&self) -> &Self::Places;
     fn structure(&self) -> &Self::Structure;
+    fn zones(&self) -> &Self::Zones;
     fn reporting(&self) -> &Self::Reporting;
     fn people(&self) -> &Self::People;
     fn pay(&self) -> &Self::Pay;

@@ -6,7 +6,7 @@ info:
         Canonical HRMS service contract. Identity, tenant membership, application
         activation, app access, provisioning, and database lifecycle belong to
         SSO-AUTH. The runtime serves GET /context, the /employees paths, and everything
-        under /profile, /profile-changes, /attendance, /time-off, /overtime, /approvals, /announcements and /notifications: an employee's own
+        under /profile, /profile-changes, /attendance, /time-off, /overtime, /approvals, /announcements, /notifications, /earned-wage and /reimbursements/receipt-readings: an employee's own
         records and a manager's decisions (HR's setup stays in the web application).
         Every write there takes an Idempotency-Key and answers {data, correlation_id};
         ids are integers. The rest is a target contract. Where the employee paths differ from this
@@ -41,6 +41,8 @@ tags:
     - name: Leave
     - name: Overtime
     - name: Payroll Bridge
+    - name: Earned Wage
+    - name: Receipts
     - name: Reports
     - name: Integrations
 
@@ -379,9 +381,12 @@ paths:
             description: >-
                 The server's clock says when. The place is checked against the
                 sites the person is assigned to: outside the radius a reason is
-                required and the punch waits for review. A repeat with the same
-                key and fields answers what the first call answered. Needs the
-                `self.view` permission.
+                required and the punch waits for review. Where the site lists
+                networks, the caller's address, and the Wi-Fi when sent, are
+                checked too: off them a reason is required and the punch waits for
+                review, or the call is refused when the site blocks. A repeat with
+                the same key and fields answers what the first call answered.
+                Needs the `self.view` permission.
             operationId: clockIn
             parameters:
                 - $ref: '#/components/parameters/IdempotencyKey'
@@ -409,9 +414,12 @@ paths:
             description: >-
                 The server's clock says when. The place is checked against the
                 sites the person is assigned to: outside the radius a reason is
-                required and the punch waits for review. A repeat with the same
-                key and fields answers what the first call answered. Needs the
-                `self.view` permission.
+                required and the punch waits for review. Where the site lists
+                networks, the caller's address, and the Wi-Fi when sent, are
+                checked too: off them a reason is required and the punch waits for
+                review, or the call is refused when the site blocks. A repeat with
+                the same key and fields answers what the first call answered.
+                Needs the `self.view` permission.
             operationId: clockOut
             parameters:
                 - $ref: '#/components/parameters/IdempotencyKey'
@@ -460,17 +468,221 @@ paths:
                                     maxItems: 500
                                     items:
                                         type: object
-                                        required: [pin, at, direction]
+                                        required: [pin, at]
                                         properties:
                                             pin: { type: string }
                                             at: { type: string }
-                                            direction: { type: string }
+                                            direction:
+                                                type: string
+                                                description: >-
+                                                    `in` or `out`. Left out when the machine does not say: the
+                                                    first tap of a day or shift is then the arrival and the
+                                                    last one the departure.
             responses:
                 '200':
                     description: What was taken and what was not
                 '401': { $ref: '#/components/responses/Unauthorized' }
                 '409': { $ref: '#/components/responses/Conflict' }
                 '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /kiosk:
+        get:
+            tags: [Attendance]
+            summary: Who a kiosk is, which also tells that its token still works
+            description: >-
+                A kiosk is a tablet shared by a site's people. Its token (`hkd_...`) is made
+                when HR registers it, shown once, and kept only as a hash. It is not an SSO
+                token and does nothing outside the kiosk routes. A token that is wrong,
+                replaced or of a retired kiosk gets one and the same `401`.
+            operationId: showKiosk
+            security: [KioskBearer: []]
+            responses:
+                '200':
+                    description: The kiosk
+                    content:
+                        application/json:
+                            schema: { $ref: '#/components/schemas/KioskResponse' }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /kiosk/punches:
+        post:
+            tags: [Attendance]
+            summary: A person taps at a kiosk
+            description: >-
+                Say who with exactly one of `pin` (the number their attendance machine knows
+                them by) or `code` (what `GET /attendance/kiosk-code` gave their phone, good
+                for 60 seconds), and send a photo of the face. Only people assigned to the
+                kiosk's site are taken. The server's clock says when. Without `direction` the
+                server decides: out when a session is open, else in. The site's network rules
+                judge the kiosk's own address; a punch from off the list is taken and waits
+                for review, since a kiosk has no one to ask for a reason, unless the site
+                blocks, which refuses it. A kiosk set to compare faces records the result on
+                the punch: a matching face needs nothing, while another face, a picture, a
+                person without an enrolled face or a provider that cannot be reached all
+                leave the punch waiting for review. A photo with no face is refused and
+                nothing is recorded. A wrong PIN and a wrong code are answered alike, and
+                tries are counted per kiosk and per claimed identity. A repeat with the same
+                key and fields answers what the first call answered.
+            operationId: tapAtKiosk
+            security: [KioskBearer: []]
+            parameters:
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            requestBody:
+                required: true
+                content:
+                    multipart/form-data:
+                        schema: { $ref: '#/components/schemas/KioskTap' }
+            responses:
+                '201':
+                    description: Punch recorded
+                    content:
+                        application/json:
+                            schema: { $ref: '#/components/schemas/KioskPunchResponse' }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '409': { $ref: '#/components/responses/Conflict' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /attendance/kiosk-code:
+        get:
+            tags: [Attendance]
+            summary: The code the token owner's phone shows at a kiosk
+            description: >-
+                A sealed code that says whose it is and until when, good for 60 seconds, so
+                that a phone shows a QR code instead of a PIN. No one else can make or change
+                one. Needs the `self.view` permission and a linked employee record.
+            operationId: showKioskCode
+            responses:
+                '200':
+                    description: The code
+                    content:
+                        application/json:
+                            schema: { $ref: '#/components/schemas/KioskCodeResponse' }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /iclock/cdata:
+        servers:
+            - url: http://localhost:8001
+              description: The root of the application, not the API base
+        description: >-
+            The push protocol of ZKTeco machines and those sold under other names.
+            No token and no signature: a call is admitted by the serial number and,
+            where entered, the network it comes from. The same address with `.aspx`
+            is answered too.
+        get:
+            tags: [Attendance]
+            summary: A machine asks what to send
+            operationId: greetAttendanceDevice
+            security: []
+            parameters:
+                - {
+                      name: SN,
+                      in: query,
+                      required: true,
+                      description: The serial number entered in HRMS.,
+                      schema: { type: string },
+                  }
+            responses:
+                '200':
+                    description: Plain text in the machine's protocol
+                '403':
+                    description: Unknown serial, retired machine, or a network not allowed
+                '429': { $ref: '#/components/responses/RateLimited' }
+        post:
+            tags: [Attendance]
+            summary: A machine sends a table; only ATTLOG is read
+            operationId: uploadAttendanceDeviceTable
+            security: []
+            parameters:
+                - {
+                      name: SN,
+                      in: query,
+                      required: true,
+                      description: The serial number entered in HRMS.,
+                      schema: { type: string },
+                  }
+                - { name: table, in: query, required: true, schema: { type: string } }
+                - { name: Stamp, in: query, schema: { type: string } }
+            requestBody:
+                content:
+                    text/plain:
+                        schema:
+                            {
+                                type: string,
+                                description: "Tab separated lines: PIN, time of the machine's clock, status.",
+                            }
+            responses:
+                '200':
+                    description: Plain text in the machine's protocol
+                '403':
+                    description: Unknown serial, retired machine, or a network not allowed
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /iclock/getrequest:
+        servers:
+            - url: http://localhost:8001
+              description: The root of the application, not the API base
+        description: >-
+            The push protocol of ZKTeco machines and those sold under other names.
+            No token and no signature: a call is admitted by the serial number and,
+            where entered, the network it comes from. The same address with `.aspx`
+            is answered too.
+        get:
+            tags: [Attendance]
+            summary: A machine asks for something to do
+            operationId: pollAttendanceDevice
+            security: []
+            parameters:
+                - {
+                      name: SN,
+                      in: query,
+                      required: true,
+                      description: The serial number entered in HRMS.,
+                      schema: { type: string },
+                  }
+            responses:
+                '200':
+                    description: Plain text in the machine's protocol
+                '403':
+                    description: Unknown serial, retired machine, or a network not allowed
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /iclock/devicecmd:
+        servers:
+            - url: http://localhost:8001
+              description: The root of the application, not the API base
+        description: >-
+            The push protocol of ZKTeco machines and those sold under other names.
+            No token and no signature: a call is admitted by the serial number and,
+            where entered, the network it comes from. The same address with `.aspx`
+            is answered too.
+        post:
+            tags: [Attendance]
+            summary: A machine says what came of a command
+            operationId: reportAttendanceDeviceCommand
+            security: []
+            parameters:
+                - {
+                      name: SN,
+                      in: query,
+                      required: true,
+                      description: The serial number entered in HRMS.,
+                      schema: { type: string },
+                  }
+            requestBody:
+                content:
+                    text/plain:
+                        schema: { type: string, description: 'ID, Return and CMD.' }
+            responses:
+                '200':
+                    description: Plain text in the machine's protocol
+                '403':
+                    description: Unknown serial, retired machine, or a network not allowed
                 '429': { $ref: '#/components/responses/RateLimited' }
 
     /attendance/corrections:
@@ -1481,6 +1693,9 @@ paths:
         get:
             tags: [Approvals]
             summary: Leave and overtime turns waiting for the token's owner
+            description: >-
+                Only the kinds this API can answer are listed. Reimbursement claims, cash advances and
+                job requisitions that wait for the same person are answered on the web.
             operationId: listApprovals
             responses:
                 '200':
@@ -1495,6 +1710,276 @@ paths:
                                     correlation_id: { type: string, format: uuid }
                 '401': { $ref: '#/components/responses/Unauthorized' }
                 '403': { $ref: '#/components/responses/Forbidden' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /payroll/exports/{key}/acknowledgement:
+        post:
+            tags: [Payroll Bridge]
+            summary: Acknowledge a payroll hand-over from the accounting system
+            description: >-
+                The accounting system tells HRMS that it holds the hand-over of one
+                payroll period. `key` is the idempotency key of the hand-over
+                (`<tenant id>:<period>:v<version>`), as sent in the `Idempotency-Key`
+                header and in the body of the `hrms.payroll.cutoff_exported.v1`
+                delivery. The caller needs `payroll.manage`, the same permission as
+                the page. A total that differs from the snapshot opens an
+                `export_mismatch` exception and leaves the period exported. The
+                same `provider_reference` again changes nothing and answers
+                `replayed: true`. A key that is not in the caller's tenant is
+                `not_found`, whoever it belongs to.
+            operationId: acknowledgePayrollExport
+            parameters:
+                - name: key
+                  in: path
+                  required: true
+                  schema: { type: string, maxLength: 160 }
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [provider_reference, total]
+                            properties:
+                                provider_reference: { type: string, maxLength: 100, example: ACC-2026-12-001 }
+                                total: { type: integer, description: Rupiah, example: 16250000 }
+            responses:
+                '200':
+                    description: Acknowledged, or acknowledged before with the same reference
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        type: object
+                                        properties:
+                                            idempotency_key: { type: string }
+                                            period: { type: string, example: '2026-12' }
+                                            version: { type: integer }
+                                            state: { type: string, enum: [acknowledged] }
+                                            provider_reference: { type: string }
+                                            total: { type: integer }
+                                            replayed: { type: boolean }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '404': { $ref: '#/components/responses/NotFound' }
+                '409':
+                    description: >-
+                        `export_mismatch` (total differs), `export_superseded` (the period was
+                        opened again), `not_exported`, or `duplicate_acknowledgement`
+                        (another reference was given before)
+                    content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /earned-wage:
+        get:
+            tags: [Earned Wage]
+            summary: Where the token owner's own earned wage stands, with the terms in force
+            description: >-
+                What the owner has earned so far in the pay period, what they may draw now (the
+                strictest of the cap on wages earned, what is left of their net, and the deduction
+                cap), whether they agreed to the terms in force, the terms in words, and their own
+                withdrawals. The feature is off for a company until its administrator switches it
+                on: `enabled` is then `false` and `blocked.code` is `not_enabled`. `blocked.code`
+                is one of `not_enabled`, `no_record`, `not_eligible`, `no_wage`. Nothing of the
+                provider, its address or its secret is ever given. Only the owner's own data is
+                served, whatever else the owner may do in the web application.
+            operationId: getEarnedWage
+            responses:
+                '200':
+                    description: The owner's earned wage
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data: { $ref: '#/components/schemas/EarnedWagePosition' }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /earned-wage/consents:
+        post:
+            tags: [Earned Wage]
+            summary: Agree to the terms of one version
+            description: >-
+                A person agrees to the terms before the first withdrawal, and again whenever the
+                version goes up (the version goes up when the cap, the smallest or largest sum, the
+                number of withdrawals in a period, the length of service asked, the fee, who bears
+                it, or the company's own words change). A version that is not the one in force is
+                refused (`terms_version`), so nobody agrees to words that have gone. Agreeing again
+                to the same version changes nothing, so no Idempotency-Key is needed.
+            operationId: agreeToEarnedWageTerms
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [terms_version]
+                            properties:
+                                terms_version: { type: integer, minimum: 1 }
+            responses:
+                '200':
+                    description: Agreed
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        type: object
+                                        properties:
+                                            consented: { type: boolean }
+                                            terms_version: { type: integer }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /earned-wage/withdrawals:
+        get:
+            tags: [Earned Wage]
+            summary: The token owner's own withdrawals, the newest first (at most 50)
+            operationId: listEarnedWageWithdrawals
+            responses:
+                '200':
+                    description: Withdrawals
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        type: array
+                                        items: { $ref: '#/components/schemas/EarnedWageWithdrawal' }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+        post:
+            tags: [Earned Wage]
+            summary: Draw wages already earned
+            description: >-
+                Asks the company's provider to pay the owner, who must have agreed to the terms in
+                force. The call carries an `Idempotency-Key`: the same key and amount again answers
+                what the first call answered and never draws twice (`Idempotent-Replayed: true`);
+                the same key with another amount is `idempotency_conflict`. A sum over the limit is
+                refused with `422` on `amount` before anything is sent to the provider. The answer
+                is `201` whatever the provider said: read `status` (`paid`, `failed`, `unknown`).
+                `unknown` means no answer came and the money may have gone: it is asked after, never
+                sent again, and the phone must not draw the same sum again. A `failed` withdrawal is
+                not taken from pay.
+            operationId: createEarnedWageWithdrawal
+            parameters:
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            required: [amount]
+                            properties:
+                                amount: { type: integer, minimum: 1, description: Rupiah, example: 500000 }
+            responses:
+                '201':
+                    description: Made; the provider's answer is in `withdrawal.status`
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data:
+                                        type: object
+                                        properties:
+                                            withdrawal: { $ref: '#/components/schemas/EarnedWageWithdrawal' }
+                                            replayed: { type: boolean }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '409': { $ref: '#/components/responses/Conflict' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /earned-wage/withdrawals/{id}:
+        get:
+            tags: [Earned Wage]
+            summary: One of the token owner's own withdrawals
+            description: >-
+                Another person's withdrawal, or one that does not exist, is `404`: even a holder of
+                `earned_wage.manage` is given only their own through this API.
+            operationId: getEarnedWageWithdrawal
+            parameters:
+                - $ref: '#/components/parameters/Id'
+            responses:
+                '200':
+                    description: The withdrawal
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data: { $ref: '#/components/schemas/EarnedWageWithdrawal' }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '404': { $ref: '#/components/responses/NotFound' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /reimbursements/receipt-readings:
+        post:
+            tags: [Receipts]
+            summary: Have a receipt read, as a proposal only
+            description: >-
+                Sends a receipt (pdf, jpg or png, at most 5 MB) to the reader the company chose,
+                for the claim form of a phone. What comes back is a **proposal**: the merchant,
+                date and total the reader made out, and how sure it was. Nothing is written to a
+                claim; the person decides what goes into the form, and the approver later sees a
+                warning when the total read differs from the amount claimed by more than 1%.
+                `status` is `read`, or `disabled` (the company has not switched the reader on),
+                `failed` (the reader did not answer) or `nothing` (it made out nothing): the claim
+                can be made all the same. The file is sent to the provider only when the company
+                switched the reader on, and each sending is audited without its content. A repeat
+                of the same file is the same proposal, so no Idempotency-Key is needed.
+            operationId: readReceipt
+            requestBody:
+                required: true
+                content:
+                    multipart/form-data:
+                        schema:
+                            type: object
+                            required: [receipt]
+                            properties:
+                                receipt: { type: string, format: binary }
+            responses:
+                '200':
+                    description: What the reader proposed, or why nothing is proposed
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data: { $ref: '#/components/schemas/ReceiptReading' }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '422': { $ref: '#/components/responses/ValidationError' }
                 '429': { $ref: '#/components/responses/RateLimited' }
 
     /payroll-sync/{cutoff_period}/lock:
@@ -1604,6 +2089,12 @@ paths:
 
 components:
     securitySchemes:
+        KioskBearer:
+            type: http
+            scheme: bearer
+            description: >-
+                A kiosk's own token, `hkd_` and 40 characters. Only a hash of it is kept, so it
+                cannot be shown again: renewing it makes a new one and ends the old.
         SsoBearer:
             type: http
             scheme: bearer
@@ -1756,6 +2247,9 @@ components:
                 unscheduled: { type: boolean }
                 low_accuracy: { type: boolean }
                 mocked: { type: boolean }
+                off_network: { type: boolean }
+                ip: { type: string, nullable: true }
+                wifi: { type: string, nullable: true }
                 reason: { type: string, nullable: true }
                 selfie: { type: boolean }
                 offline_sent: { type: string, nullable: true }
@@ -1922,6 +2416,73 @@ components:
                 ends: { type: string, example: '19:00' }
                 reason: { type: string, maxLength: 500 }
 
+        EarnedWageWithdrawal:
+            type: object
+            description: One of the owner's own withdrawals. Nothing of the provider is in it.
+            properties:
+                id: { type: integer }
+                period: { type: string, example: '2026-12', description: The pay period that takes it back }
+                requested_on: { type: string, format: date }
+                amount: { type: integer, description: Rupiah paid out }
+                fee: { type: integer }
+                fee_bearer: { type: string, enum: [employee, company] }
+                owed:
+                    { type: integer, description: What pay takes back (amount, and the fee when the employee bears it) }
+                status: { type: string, enum: [requested, paid, failed, unknown] }
+                repayment: { type: string, enum: [open, carried, deducted, failed, waived] }
+                message:
+                    { type: string, nullable: true, description: A fixed sentence about a refusal or a missing answer }
+                settled_at: { type: string, nullable: true }
+                created_at: { type: string }
+        EarnedWageTerms:
+            type: object
+            properties:
+                version: { type: integer }
+                percent_cap: { type: integer }
+                min_amount: { type: integer }
+                max_amount: { type: integer }
+                max_per_period: { type: integer }
+                min_service_months: { type: integer }
+                fee_kind: { type: string, enum: [none, fixed, percent] }
+                fee_value: { type: integer, description: Rupiah for fixed, basis points for percent }
+                fee_bearer: { type: string, enum: [employee, company] }
+                text: { type: string, description: What the company adds }
+                lines:
+                    type: array
+                    description: The terms in words, in Indonesian, as the person reads them before agreeing
+                    items: { type: string }
+        EarnedWagePosition:
+            type: object
+            properties:
+                linked: { type: boolean }
+                enabled: { type: boolean }
+                blocked:
+                    type: object
+                    nullable: true
+                    properties:
+                        code: { type: string, enum: [not_enabled, no_record, not_eligible, no_wage, blocked] }
+                        message: { type: string }
+                period: { type: string, nullable: true }
+                earned: { type: integer }
+                installments: { type: integer }
+                statutory: { type: integer }
+                room: { type: integer }
+                available: { type: integer, description: The most to ask for now, the fee counted }
+                made_in_period: { type: integer }
+                consented: { type: boolean, description: Whether the owner agreed to the version in force }
+                terms: { $ref: '#/components/schemas/EarnedWageTerms' }
+                withdrawals:
+                    type: array
+                    items: { $ref: '#/components/schemas/EarnedWageWithdrawal' }
+        ReceiptReading:
+            type: object
+            properties:
+                status: { type: string, enum: [read, disabled, failed, nothing] }
+                proposal: { type: boolean, description: Always a proposal; true only when something was read }
+                merchant: { type: string, nullable: true }
+                date: { type: string, format: date, nullable: true }
+                total: { type: integer, nullable: true, description: Rupiah }
+                confidence: { type: number, minimum: 0, maximum: 1, nullable: true }
         OvertimeLine:
             type: object
             properties:
@@ -2044,6 +2605,14 @@ components:
                     properties:
                         public_id: { type: string, format: uuid }
                         name: { type: string }
+                        time_zone:
+                            type: string
+                            example: Asia/Jakarta
+                            description: >-
+                                The IANA zone the organization's calendar days are read by (a claim made at
+                                23:30 UTC is already the next day in `Asia/Jakarta`). Optional for the client:
+                                an older server leaves it out, and `Asia/Jakarta` applies. Moments in every
+                                response stay ISO 8601 with an offset; this says only which day they fall on.
                 company_ids:
                     {
                         type: array,
@@ -2163,6 +2732,19 @@ components:
                 selfie: { type: string, format: binary, description: JPG or PNG, at most 3 MB. }
                 reason: { type: string, maxLength: 300, description: Required outside the radius. }
                 mocked: { type: boolean, description: The device reports that its location was made up. }
+                wifi_ssid:
+                    type: string
+                    maxLength: 64
+                    description: >-
+                        The Wi-Fi the phone is on, when its system says. Quotes around the
+                        name are dropped. Not part of the idempotency check.
+                wifi_bssid:
+                    type: string
+                    maxLength: 32
+                    description: >-
+                        The access point's address, such as aa:bb:cc:dd:ee:ff; parts without
+                        a leading zero and dashes are read. The made-up 02:00:00:00:00:00
+                        some systems answer with is ignored.
                 device_at: { type: string, format: date-time, description: When the device took it. }
                 offline:
                     type: boolean
@@ -2184,7 +2766,75 @@ components:
                         outside: { type: boolean }
                         unscheduled: { type: boolean }
                         low_accuracy: { type: boolean }
+                        on_network:
+                            type: boolean
+                            nullable: true
+                            description: >-
+                                Whether the network matched what the site lists. Null when nothing
+                                was asked: no list, a flexible assignment, or a punch kept offline.
                         review: { type: string, enum: [none, pending, approved, rejected] }
+                correlation_id: { type: string, format: uuid }
+
+        KioskTap:
+            type: object
+            required: [photo]
+            properties:
+                pin: { type: string, maxLength: 32, description: One of `pin` or `code`, not both. }
+                code: { type: string, maxLength: 400, description: One of `pin` or `code`, not both. }
+                direction: { type: string, enum: [in, out], description: Left out, the server decides. }
+                photo: { type: string, format: binary, description: JPG or PNG, at most 3 MB, with the face in it. }
+
+        KioskResponse:
+            type: object
+            properties:
+                data:
+                    type: object
+                    properties:
+                        id: { type: integer }
+                        name: { type: string }
+                        site_id: { type: integer }
+                        face_policy:
+                            type: string
+                            enum: [photo, verify]
+                            description: '`photo` keeps the photo as evidence; `verify` also compares it with the enrolled face.'
+                        last_seen: { type: string, nullable: true }
+                correlation_id: { type: string, format: uuid }
+
+        KioskPunchResponse:
+            type: object
+            properties:
+                data:
+                    type: object
+                    properties:
+                        id: { type: integer }
+                        direction: { type: string, enum: [in, out] }
+                        received_at: { type: string, format: date-time }
+                        work_date: { type: string, format: date }
+                        review: { type: string, enum: [none, pending, approved, rejected] }
+                        employee:
+                            type: object
+                            properties:
+                                name: { type: string }
+                                number: { type: string }
+                        face:
+                            type: object
+                            nullable: true
+                            properties:
+                                status:
+                                    type: string
+                                    enum: [not_checked, matched, mismatch, spoof, no_reference, unavailable]
+                                words: { type: string }
+                                similarity: { type: number, nullable: true }
+                correlation_id: { type: string, format: uuid }
+
+        KioskCodeResponse:
+            type: object
+            properties:
+                data:
+                    type: object
+                    properties:
+                        code: { type: string, description: Starts with `hrk1.`. }
+                        expires_at: { type: string, format: date-time }
                 correlation_id: { type: string, format: uuid }
 
         AttendanceCorrection:
@@ -2301,6 +2951,7 @@ x-hrms-integration-contract:
         - hrms.attendance.clocked_in.v1
         - hrms.timeoff.approved.v1
         - hrms.payroll.cutoff_locked.v1
+        - hrms.payroll.cutoff_exported.v1
     delivery:
         outbox: required
         inbox: required

@@ -33,6 +33,7 @@ pub fn request(row: ApprovalRequest, steps: Vec<Step>) -> Request {
         detail: row.detail,
         evidence_url: row.evidence_url,
         checks: row.checks.map(|checks| checks.0).unwrap_or_default(),
+        adjustable: row.adjustable_amount,
         state: row.state,
         terms: Terms {
             version: u32::try_from(row.rule_version).unwrap_or_default(),

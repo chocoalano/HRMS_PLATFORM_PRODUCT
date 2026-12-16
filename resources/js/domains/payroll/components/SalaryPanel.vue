@@ -18,14 +18,32 @@ const props = defineProps<{ tenant: string; salaries: SalaryLine[] }>();
 
 const { form, choose, record } = useSalary(props.tenant);
 const people = computed(() =>
-    props.salaries.map((line) => ({ value: String(line.employee_id), label: `${line.name} (${line.number})` })),
+    props.salaries.map((line) => ({
+        value: String(line.employee_id),
+        label: `${line.name} (${line.number})`,
+    })),
 );
 const lineOf = (id: string) => props.salaries.find((line) => String(line.employee_id) === id);
 
 const amounts = [
-    { field: 'basic', label: 'Gaji pokok', hint: 'Rupiah sebulan.', required: true },
-    { field: 'fixed_allowance', label: 'Tunjangan tetap', hint: 'Dibayar sama tiap bulan.', required: false },
-    { field: 'variable_allowance', label: 'Tunjangan tidak tetap', hint: 'Bergantung kehadiran.', required: false },
+    {
+        field: 'basic',
+        label: 'Gaji pokok',
+        hint: 'Rupiah sebulan.',
+        required: true,
+    },
+    {
+        field: 'fixed_allowance',
+        label: 'Tunjangan tetap',
+        hint: 'Dibayar sama tiap bulan.',
+        required: false,
+    },
+    {
+        field: 'variable_allowance',
+        label: 'Tunjangan tidak tetap',
+        hint: 'Bergantung kehadiran.',
+        required: false,
+    },
 ] as const;
 </script>
 

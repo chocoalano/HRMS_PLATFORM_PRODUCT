@@ -2,6 +2,11 @@
 import { Link, usePage } from '@inertiajs/vue3';
 import {
     BanknoteIcon,
+    BriefcaseBusinessIcon,
+    ContactRoundIcon,
+    ReceiptIcon,
+    ReceiptTextIcon,
+    HandCoinsIcon,
     BellIcon,
     CalendarCogIcon,
     CalendarOffIcon,
@@ -19,6 +24,7 @@ import {
     InboxIcon,
     LayoutDashboardIcon,
     MapPinIcon,
+    MessagesSquareIcon,
     MegaphoneIcon,
     NetworkIcon,
     PackageIcon,
@@ -27,10 +33,25 @@ import {
     UsersIcon,
     UsersRoundIcon,
     ArrowLeftRightIcon,
+    PlugZapIcon,
+    SendIcon,
+    ScaleIcon,
+    PercentIcon,
+    GiftIcon,
+    FileSpreadsheetIcon,
+    CalculatorIcon,
+    ScanTextIcon,
+    WalletIcon,
+    TriangleAlertIcon,
+    GaugeIcon,
+    GlobeIcon,
+    SlidersHorizontalIcon,
+    StarIcon,
 } from '@lucide/vue';
-import { computed, type Component, type CSSProperties } from 'vue';
+import { computed, watch, type Component, type CSSProperties } from 'vue';
 
 import NavUser from '@/shared/components/layout/NavUser.vue';
+import { setTimeZone } from '@/shared/lib/format';
 import { Button } from '@/shared/components/ui/button';
 import SidebarAutoClose from '@/shared/components/layout/SidebarAutoClose.vue';
 import TenantSwitcher from '@/shared/components/layout/TenantSwitcher.vue';
@@ -69,7 +90,10 @@ type NavItem = {
     icon: Component;
     /** The address prefix that marks the item as the current page. */
     section: string;
-    permission?: Permission;
+    /** Other address prefixes of pages reached from it. */
+    also?: string[];
+    /** Holding it, or any one of them, offers the item. */
+    permission?: Permission | Permission[];
     /** Concerns the whole company, so someone limited to branches is not offered it. */
     companyWide?: boolean;
 };
@@ -220,6 +244,27 @@ const sections: { label?: string; items: NavItem[] }[] = [
             { href: '/time-off', label: 'Cuti', icon: CalendarOffIcon, section: '/time-off', permission: 'self.view' },
             { href: '/overtime', label: 'Lembur', icon: ClockIcon, section: '/overtime', permission: 'self.view' },
             {
+                href: '/reimbursements',
+                label: 'Reimbursement',
+                icon: ReceiptIcon,
+                section: '/reimbursements',
+                permission: 'self.view',
+            },
+            {
+                href: '/cash-advances',
+                label: 'Kasbon',
+                icon: HandCoinsIcon,
+                section: '/cash-advances',
+                permission: 'self.view',
+            },
+            {
+                href: '/earned-wage',
+                label: 'Tarik upah',
+                icon: WalletIcon,
+                section: '/earned-wage',
+                permission: 'self.view',
+            },
+            {
                 href: '/approvals',
                 label: 'Kotak persetujuan',
                 icon: InboxIcon,
@@ -244,6 +289,42 @@ const sections: { label?: string; items: NavItem[] }[] = [
         ],
     },
     {
+        label: 'Rekrutmen',
+        items: [
+            {
+                href: '/ats/requisitions',
+                label: 'Permintaan tenaga kerja',
+                icon: BriefcaseBusinessIcon,
+                section: '/ats/requisitions',
+                also: ['/ats/pipelines'],
+                permission: ['ats.request', 'ats.recruit', 'ats.manage'],
+            },
+            {
+                href: '/ats/candidates',
+                label: 'Kandidat',
+                icon: ContactRoundIcon,
+                section: '/ats/candidates',
+                also: ['/ats/applications'],
+                permission: ['ats.recruit'],
+            },
+            {
+                href: '/ats/talent-pool',
+                label: 'Talent pool',
+                icon: StarIcon,
+                section: '/ats/talent-pool',
+                permission: 'ats.recruit',
+            },
+            {
+                href: '/ats/my-interviews',
+                label: 'Wawancara saya',
+                icon: MessagesSquareIcon,
+                section: '/ats/my-interviews',
+                also: ['/ats/applications'],
+                permission: 'ats.evaluate',
+            },
+        ],
+    },
+    {
         label: 'Penggajian',
         items: [
             {
@@ -252,6 +333,83 @@ const sections: { label?: string; items: NavItem[] }[] = [
                 icon: BanknoteIcon,
                 section: '/payroll',
                 permission: 'payroll.manage',
+            },
+            {
+                href: '/payroll/reports',
+                label: 'Laporan payroll',
+                icon: ChartColumnIcon,
+                section: '/payroll/reports',
+                permission: 'payroll.manage',
+            },
+            {
+                href: '/payroll/reconciliation',
+                label: 'Selisih akuntansi',
+                icon: ScaleIcon,
+                section: '/payroll/reconciliation',
+                permission: 'payroll.manage',
+            },
+            {
+                href: '/statutory/rates',
+                label: 'Tarif dan iuran',
+                icon: PercentIcon,
+                section: '/statutory/rates',
+                permission: 'statutory.manage',
+                companyWide: true,
+            },
+            {
+                href: '/statutory/employees',
+                label: 'Pajak karyawan',
+                icon: CalculatorIcon,
+                section: '/statutory/employees',
+                permission: 'statutory.manage',
+                companyWide: true,
+            },
+            {
+                href: '/statutory/holidays',
+                label: 'Hari raya THR',
+                icon: GiftIcon,
+                section: '/statutory/holidays',
+                permission: 'statutory.manage',
+                companyWide: true,
+            },
+            {
+                href: '/payroll/withholding',
+                label: 'Data bukti potong',
+                icon: FileSpreadsheetIcon,
+                section: '/payroll/withholding',
+                permission: 'statutory.manage',
+                companyWide: true,
+            },
+            {
+                href: '/earned-wage/exceptions',
+                label: 'Antrean penarikan upah',
+                icon: TriangleAlertIcon,
+                section: '/earned-wage/exceptions',
+                permission: 'earned_wage.manage',
+                companyWide: true,
+            },
+            {
+                href: '/earned-wage/exposure',
+                label: 'Eksposur penarikan upah',
+                icon: GaugeIcon,
+                section: '/earned-wage/exposure',
+                permission: 'earned_wage.manage',
+                companyWide: true,
+            },
+            {
+                href: '/earned-wage/settings',
+                label: 'Aturan penarikan upah',
+                icon: SlidersHorizontalIcon,
+                section: '/earned-wage/settings',
+                permission: 'earned_wage.manage',
+                companyWide: true,
+            },
+            {
+                href: '/payslips',
+                label: 'Slip gaji',
+                icon: ReceiptTextIcon,
+                section: '/payslips',
+                permission: 'self.view',
             },
         ],
     },
@@ -275,6 +433,38 @@ const sections: { label?: string; items: NavItem[] }[] = [
                 companyWide: true,
             },
             {
+                href: '/integrations/accounting',
+                label: 'Titik akuntansi',
+                icon: PlugZapIcon,
+                section: '/integrations/accounting',
+                permission: 'integrations.manage',
+                companyWide: true,
+            },
+            {
+                href: '/integrations/deliveries',
+                label: 'Antrean kiriman',
+                icon: SendIcon,
+                section: '/integrations/deliveries',
+                permission: 'integrations.manage',
+                companyWide: true,
+            },
+            {
+                href: '/integrations/receipts',
+                label: 'Pembaca struk',
+                icon: ScanTextIcon,
+                section: '/integrations/receipts',
+                permission: 'integrations.manage',
+                companyWide: true,
+            },
+            {
+                href: '/organization/time-zone',
+                label: 'Zona waktu',
+                icon: GlobeIcon,
+                section: '/organization/time-zone',
+                permission: 'permissions.manage',
+                companyWide: true,
+            },
+            {
                 href: '/people',
                 label: 'Izin',
                 icon: ShieldCheckIcon,
@@ -287,15 +477,15 @@ const sections: { label?: string; items: NavItem[] }[] = [
 
 const page = usePage();
 const auth = computed(() => page.props.auth);
+// Before the page below renders, so that every time it shows is read by the company's clock.
+watch(() => auth.value?.time_zone?.name, setTimeZone, { immediate: true, flush: 'sync' });
 const { can } = useWorkspace();
+const offered = (item: NavItem) =>
+    (!item.permission || [item.permission].flat().some((one) => can(one))) &&
+    !(item.companyWide && auth.value.restricted);
 const visible = computed(() =>
     sections
-        .map((group) => ({
-            ...group,
-            items: group.items.filter(
-                (item) => (!item.permission || can(item.permission)) && !(item.companyWide && auth.value.restricted),
-            ),
-        }))
+        .map((group) => ({ ...group, items: group.items.filter(offered) }))
         .filter((group) => group.items.length > 0),
 );
 
@@ -305,15 +495,20 @@ function isUnder(section: string): boolean {
     return path === section || path.startsWith(`${section}/`);
 }
 
-/** The most particular section the address is under: `/organization/chart` is not also `/organization`. */
-const section = computed(
+/**
+ * The item with the most particular prefix the address is under: `/organization/chart` is not also
+ * `/organization`. Of two with the same one, the one the person is offered.
+ */
+const here = computed(
     () =>
         sections
             .flatMap((group) => group.items)
-            .map((item) => item.section)
-            .filter(isUnder)
-            .sort((one, other) => other.length - one.length)[0],
+            .flatMap((item) => [item.section, ...(item.also ?? [])].map((prefix) => ({ item, prefix })))
+            .filter(({ prefix }) => isUnder(prefix))
+            .sort((one, two) => two.prefix.length - one.prefix.length || +offered(two.item) - +offered(one.item))[0]
+            ?.item,
 );
+const section = computed(() => here.value?.section);
 
 /** What the breadcrumb calls the page; the profile and the bell are not in the list. */
 const current = computed(() => {
@@ -321,9 +516,7 @@ const current = computed(() => {
         return 'Profil saya';
     }
 
-    return isUnder('/notifications')
-        ? 'Notifikasi'
-        : sections.flatMap((group) => group.items).find((item) => item.section === section.value)?.label;
+    return isUnder('/notifications') ? 'Notifikasi' : here.value?.label;
 });
 
 const toast = computed(() => (typeof page.flash.toast === 'string' ? page.flash.toast : ''));

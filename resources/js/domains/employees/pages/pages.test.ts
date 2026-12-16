@@ -1106,6 +1106,17 @@ describe('what is checked after the fact', () => {
         }
     });
 
+    it('names a candidate by number, never by anything of the person', async () => {
+        const cv = { ...viewed, id: 2, action: 'ats.candidate_cv_downloaded', subject: 'ats_candidate:7' };
+        const { text } = await render(AccessLogPage, {
+            tenant: 't',
+            entries: { ...noEntries, data: [cv], total: 1, from: 1, to: 1 },
+        });
+
+        expect(text).toContain('Mengunduh CV kandidat');
+        expect(text).toContain('Kandidat #7');
+    });
+
     it('shows both sides of a difference and that it is late', async () => {
         const { text } = await render(ReconciliationPage, props);
 

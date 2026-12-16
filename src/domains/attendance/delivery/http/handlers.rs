@@ -8,8 +8,9 @@ use crate::domains::attendance::delivery::http::responses::{
     entry_label,
 };
 use crate::domains::attendance::{
-    CorrectionRefusal, DecisionRefusal, MachineRefusal, Ports as _, PunchRefusal, RosterRefusal, ShiftRefusal,
-    SiteRefusal, SwapRefusal, ports, report_attendance, review_requests, swap_shifts,
+    CorrectionRefusal, DecisionRefusal, FaceRefusal, KioskRefusal, LogRefusal, MachineRefusal, MappingFault,
+    NetworkFault, Ports as _, PunchRefusal, RosterRefusal, ShiftRefusal, SiteRefusal, SwapRefusal, ports,
+    report_attendance, review_requests, swap_shifts,
 };
 use crate::domains::organization::{People as _, Ports as _};
 use crate::shared::auth::access::permission;
@@ -25,6 +26,39 @@ fn refuse_site(refusal: SiteRefusal) -> laravel::Result<()> {
         }
         SiteRefusal::UnknownEmployee => {
             invalid!(employee_ids => "Ada karyawan yang tidak ditemukan atau sudah berhenti.")
+        }
+        SiteRefusal::Network(NetworkFault::Addresses) => {
+            invalid!(allowed_networks => "Isi alamat IP atau blok CIDR, dipisah koma atau baris.")
+        }
+        SiteRefusal::Network(NetworkFault::Bssid(row)) => {
+            invalid!(format!("wifi.{row}.bssid") => "BSSID berbentuk aa:bb:cc:dd:ee:ff.")
+        }
+        SiteRefusal::Network(NetworkFault::EmptyWifi(row)) => {
+            invalid!(format!("wifi.{row}.ssid") => "Isi nama Wi-Fi atau BSSID.")
+        }
+    }
+}
+
+fn refuse_kiosk(refusal: KioskRefusal) -> laravel::Result<()> {
+    match refusal {
+        KioskRefusal::NotFound => laravel::abort_unless(false, 404),
+        KioskRefusal::UnknownSite => invalid!(site_id => "Lokasi itu tidak ada atau sudah diarsipkan."),
+        KioskRefusal::NoProvider => invalid!(
+            face_policy => "Mencocokkan wajah perlu penyedia pengenalan wajah, dan belum ada yang dinyalakan."
+        ),
+    }
+}
+
+fn refuse_face(refusal: FaceRefusal) -> laravel::Result<()> {
+    match refusal {
+        FaceRefusal::UnknownEmployee => invalid!(employee_id => "Karyawan itu tidak ditemukan atau sudah berhenti."),
+        FaceRefusal::NoProvider => {
+            invalid!(photo => "Belum ada penyedia pengenalan wajah yang dinyalakan, jadi wajah belum bisa didaftarkan.")
+        }
+        FaceRefusal::NoConsent => invalid!(consent => "Centang bahwa karyawan sudah menyetujui wajahnya disimpan."),
+        FaceRefusal::NoFace => invalid!(photo => "Wajah tidak terbaca di foto itu. Pilih foto lain yang jelas."),
+        FaceRefusal::Unavailable => {
+            invalid!(photo => "Penyedia pengenalan wajah tidak bisa dihubungi. Coba lagi nanti.")
         }
     }
 }
@@ -87,6 +121,20 @@ fn punch_problem(refusal: PunchRefusal) -> (&'static str, String) {
                  isi alasan lalu kirim lagi; absen itu akan ditinjau."
             ),
         ),
+        PunchRefusal::OffNetwork { site, blocked: true } => (
+            "punch",
+            format!(
+                "Absen di {site} hanya bisa dari jaringan kantor yang terdaftar. Sambungkan ke Wi-Fi atau \
+                 jaringan kantor lalu coba lagi."
+            ),
+        ),
+        PunchRefusal::OffNetwork { site, blocked: false } => (
+            "reason",
+            format!(
+                "Anda tidak tersambung ke jaringan kantor yang terdaftar untuk {site}. Bila memang harus absen \
+                 dengan jaringan ini, isi alasan lalu kirim lagi; absen itu akan ditinjau."
+            ),
+        ),
         PunchRefusal::AlreadyIn => punch("Anda sudah absen masuk. Absen pulang lebih dulu."),
         PunchRefusal::NotIn => punch("Belum ada absen masuk yang bisa ditutup."),
         PunchRefusal::TooEarly { opens } => ("punch", format!("Absen masuk baru dibuka pukul {opens}.")),
@@ -140,6 +188,7 @@ async fn api_punch(
     headers: &laravel::axum::http::HeaderMap,
     form: crate::domains::attendance::delivery::http::requests::ApiPunchForm,
     direction: crate::domains::attendance::Direction,
+    ip: std::net::IpAddr,
 ) -> laravel::Result<laravel::prelude::Response> {
     use crate::domains::attendance::delivery::http::responses::ApiPunchView;
     use crate::shared::events::idempotency::{self, Answer};
@@ -149,7 +198,7 @@ async fn api_punch(
     };
     // The key itself may be longer than the column, so the punch keeps what it hashes to.
     let client_key = idempotency::fingerprint("attendance client key", key.as_bytes());
-    let command = form.command(direction, client_key).await?;
+    let command = form.command(direction, client_key, ip).await?;
     // Not the bytes of the body: a client that builds it again gets another multipart boundary.
     let asked = format!(
         "POST /attendance/clock {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
@@ -482,6 +531,30 @@ fn refuse_machine(refusal: MachineRefusal) -> laravel::Result<()> {
         MachineRefusal::UnknownSite => invalid!(site_id => "Lokasi itu tidak ada."),
         MachineRefusal::UnknownEmployee => laravel::abort_unless(false, 404),
         MachineRefusal::PinTaken => invalid!(pin => "PIN ini sudah dipakai karyawan lain."),
+        MachineRefusal::BadSerial => {
+            invalid!(serial_number => "Nomor seri berisi 4 sampai 40 huruf, angka, - atau _, tanpa spasi.")
+        }
+        MachineRefusal::SerialTaken => invalid!(serial_number => "Nomor seri ini sudah terdaftar."),
+        MachineRefusal::BadNetworks => {
+            invalid!(allowed_networks => "Isi alamat IP atau rentang CIDR, dipisah koma. Contoh: 203.0.113.0/24.")
+        }
+    }
+}
+
+fn refuse_log(refusal: LogRefusal) -> laravel::Result<()> {
+    match refusal {
+        LogRefusal::UnknownSite => invalid!(site_id => "Lokasi itu tidak ada."),
+        LogRefusal::UnknownProfile => invalid!(profile_id => "Profil pemetaan itu tidak ada."),
+        LogRefusal::Unreadable(message) => invalid!(file => message),
+        LogRefusal::TooManyRows => {
+            invalid!(file => "Satu berkas paling banyak 20.000 baris. Bagi menjadi beberapa berkas.")
+        }
+        LogRefusal::Mapping(MappingFault::NamedWithoutHeader) => {
+            invalid!(mapping => "Kolom disebut dengan nama, tetapi berkas dianggap tanpa baris judul.")
+        }
+        LogRefusal::Mapping(MappingFault::NoSuchColumn(name)) => {
+            invalid!(mapping => format!("Kolom \"{name}\" tidak ada di berkas."))
+        }
     }
 }
 
@@ -490,19 +563,54 @@ pub mod machines {
     use laravel::prelude::*;
     use serde_json::json;
 
-    use crate::domains::attendance::delivery::http::requests::{MachineForm, SetupRemoval};
-    use crate::domains::attendance::{machine_punches, ports};
+    use crate::domains::attendance::delivery::http::requests::{MachineForm, MachineSettingsForm, SetupRemoval};
+    use crate::domains::attendance::{MachineSettings, machine_punches, ports};
     use crate::shared::tenancy::workspace::Workspace;
 
     pub async fn store(workspace: Workspace, Valid(form): Valid<MachineForm>) -> laravel::Result<Redirect> {
-        let registered =
-            machine_punches::register(&ports(), &workspace.tenant, &workspace.user, &form.name, form.site_id).await?;
+        let settings = MachineSettings {
+            serial: form.serial_number.unwrap_or_default(),
+            networks: form.allowed_networks.unwrap_or_default(),
+            reads_status: form.reads_status.unwrap_or_default(),
+        };
+        let registered = machine_punches::register(
+            &ports(),
+            &workspace.tenant,
+            &workspace.user,
+            &form.name,
+            form.site_id,
+            &settings,
+        )
+        .await?;
         match registered {
+            // A machine that sends on its own signs nothing, so there is no key to copy.
+            Ok(machine) if machine.push.is_some() => inertia::flash("toast", "Mesin ditambahkan.")?,
             // Shown this once; afterwards only the machine itself has it.
-            Ok(machine) => inertia::flash("machine_secret", json!({ "id": machine.id, "secret": machine.secret }))?,
+            Ok(machine) => {
+                inertia::flash("machine_secret", json!({ "id": machine.id, "secret": machine.secret }))?;
+                inertia::flash("toast", "Mesin ditambahkan. Salin kuncinya sekarang.")?;
+            }
             Err(refusal) => super::refuse_machine(refusal)?,
         }
-        inertia::flash("toast", "Mesin ditambahkan. Salin kuncinya sekarang.")?;
+
+        Ok(Redirect::to("/attendance/setup").status(303))
+    }
+
+    pub async fn update(
+        workspace: Workspace,
+        Params(id): Params<u64>,
+        Valid(form): Valid<MachineSettingsForm>,
+    ) -> laravel::Result<Redirect> {
+        let settings = MachineSettings {
+            serial: form.serial_number.unwrap_or_default(),
+            networks: form.allowed_networks.unwrap_or_default(),
+            reads_status: form.reads_status.unwrap_or_default(),
+        };
+        match machine_punches::configure(&ports(), &workspace.tenant, &workspace.user, id, &settings).await? {
+            Ok(found) => laravel::abort_unless(found, 404)?,
+            Err(refusal) => super::refuse_machine(refusal)?,
+        }
+        inertia::flash("toast", "Pengaturan mesin disimpan.")?;
 
         Ok(Redirect::to("/attendance/setup").status(303))
     }
@@ -517,6 +625,92 @@ pub mod machines {
         inertia::flash("toast", "Mesin dicabut.")?;
 
         Ok(Redirect::to("/attendance/setup").status(303))
+    }
+}
+
+pub mod machine_resends {
+    use laravel::inertia;
+    use laravel::prelude::*;
+
+    use crate::domains::attendance::delivery::http::requests::SetupRemoval;
+    use crate::domains::attendance::{machine_punches, ports};
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn store(
+        workspace: Workspace,
+        Params(id): Params<u64>,
+        Valid(_): Valid<SetupRemoval>,
+    ) -> laravel::Result<Redirect> {
+        let asked = machine_punches::resend(&ports(), &workspace.tenant, &workspace.user, id).await?;
+        laravel::abort_unless(asked, 404)?;
+        inertia::flash("toast", "Mesin akan diminta mengirim ulang lognya.")?;
+
+        Ok(Redirect::to("/attendance/setup").status(303))
+    }
+}
+
+/// What machines that send on their own call. They have no account and sign nothing.
+pub mod devices {
+    use laravel::prelude::*;
+    use laravel::rate_limit::{self, Limit};
+
+    use crate::domains::attendance::delivery::http::requests::DeviceQuery;
+    use crate::domains::attendance::device_push::{self, Call};
+    use crate::domains::attendance::{Directory as _, Ports, is_serial, ports};
+    use crate::shared::auth::client;
+    use crate::shared::tenancy;
+
+    pub async fn greeting(Query(query): Query<DeviceQuery>, request: Request) -> laravel::Result<Response> {
+        answer(&query, &request, Call::Greeting).await
+    }
+
+    pub async fn table(Query(query): Query<DeviceQuery>, request: Request) -> laravel::Result<Response> {
+        let call = Call::Table {
+            name: query.table.as_deref().unwrap_or_default(),
+            stamp: query.stamp.as_deref(),
+            body: request.content().map(AsRef::as_ref).unwrap_or_default(),
+        };
+
+        answer(&query, &request, call).await
+    }
+
+    pub async fn poll(Query(query): Query<DeviceQuery>, request: Request) -> laravel::Result<Response> {
+        answer(&query, &request, Call::Poll).await
+    }
+
+    pub async fn result(Query(query): Query<DeviceQuery>, request: Request) -> laravel::Result<Response> {
+        answer(&query, &request, Call::Result).await
+    }
+
+    /// The same answer for a serial nobody entered, a machine that was retired and a caller from
+    /// the wrong network. A machine that is refused keeps its log and tries again.
+    async fn answer(query: &DeviceQuery, request: &Request, call: Call<'_>) -> laravel::Result<Response> {
+        let serial = query.serial.as_deref().unwrap_or_default();
+        if !is_serial(serial) {
+            return Ok(refused(serial));
+        }
+        let from = client::ip_of(request);
+        // Counted with the caller's address, so that knowing a serial is not enough to shut the
+        // real machine out.
+        rate_limit::attempt(&format!("iclock:{serial}:{from}"), Limit::per_minute(240)).await??;
+        let Some((tenant, machine_id)) = ports().directory().owner(serial).await? else {
+            return Ok(refused(serial));
+        };
+        tenancy::run(&tenant, async || {
+            match device_push::answer(&ports(), &tenant, machine_id, serial, from, call).await? {
+                Some(Ok(text)) => Ok(text.into_response()),
+                Some(Err(_)) => Ok("ERROR".into_response().with_status(409)),
+                None => Ok(refused(serial)),
+            }
+        })
+        .await
+    }
+
+    fn refused(serial: &str) -> Response {
+        let serial: String = serial.chars().filter(char::is_ascii_graphic).take(40).collect();
+        tracing::warn!(serial, "attendance machine refused");
+
+        "FORBIDDEN".into_response().with_status(403)
     }
 }
 
@@ -551,23 +745,79 @@ pub mod machine_logs {
 
     use crate::domains::attendance::delivery::http::requests::MachineLogForm;
     use crate::domains::attendance::delivery::http::responses::TakenView;
-    use crate::domains::attendance::{Ports, SiteRepository as _, machine_punches, parse_log, ports};
+    use crate::domains::attendance::import_machine_log::{self, Layout};
+    use crate::domains::attendance::ports;
     use crate::shared::tenancy::workspace::Workspace;
 
     pub async fn store(workspace: Workspace, Valid(form): Valid<MachineLogForm>) -> laravel::Result<Redirect> {
-        let ports = ports();
-        let sites = ports.sites().sites(workspace.scope()).await?;
-        let Some(site) = sites.iter().find(|site| site.id == form.site_id) else {
-            invalid!(site_id => "Lokasi itu tidak ada.");
+        let layout = match (form.mapping.as_deref(), form.profile_id) {
+            (Some(mapping), _) => {
+                let Ok(mapping) = serde_json::from_str(mapping) else {
+                    invalid!(mapping => "Pemetaan kolom tidak bisa dibaca.");
+                };
+                Layout::Mapped {
+                    mapping,
+                    save_as: form.save_as,
+                }
+            }
+            (None, Some(id)) => Layout::Profile(id),
+            (None, None) => Layout::Plain,
         };
         let contents = form.file.bytes().await?;
-        let lines = parse_log(&String::from_utf8_lossy(&contents), site.details.zone);
-        let taken =
-            machine_punches::take(&ports, &workspace.tenant, Some(&workspace.user), form.site_id, lines).await?;
+        let taken = import_machine_log::import(
+            &ports(),
+            &workspace.tenant,
+            &workspace.user,
+            form.site_id,
+            &contents,
+            layout,
+        )
+        .await?;
         match taken {
             Ok(taken) => inertia::flash("machine_import", TakenView::from(taken))?,
-            Err(refusal) => super::refuse_machine(refusal)?,
+            Err(refusal) => super::refuse_log(refusal)?,
         }
+
+        Ok(Redirect::to("/attendance/setup").status(303))
+    }
+}
+
+pub mod machine_log_previews {
+    use laravel::inertia;
+    use laravel::prelude::*;
+    use serde_json::json;
+
+    use crate::domains::attendance::delivery::http::requests::MachineLogPreviewForm;
+    use crate::domains::attendance::import_machine_log;
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn store(_: Workspace, Valid(form): Valid<MachineLogPreviewForm>) -> laravel::Result<Redirect> {
+        let contents = form.file.bytes().await?;
+        match import_machine_log::preview(&contents) {
+            Ok(rows) => inertia::flash("machine_preview", json!({ "rows": rows }))?,
+            Err(refusal) => super::refuse_log(refusal)?,
+        }
+
+        Ok(Redirect::to("/attendance/setup").status(303))
+    }
+}
+
+pub mod machine_log_profiles {
+    use laravel::inertia;
+    use laravel::prelude::*;
+
+    use crate::domains::attendance::delivery::http::requests::SetupRemoval;
+    use crate::domains::attendance::{import_machine_log, ports};
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn destroy(
+        workspace: Workspace,
+        Params(id): Params<u64>,
+        Valid(_): Valid<SetupRemoval>,
+    ) -> laravel::Result<Redirect> {
+        let removed = import_machine_log::remove_profile(&ports(), &workspace.tenant, &workspace.user, id).await?;
+        laravel::abort_unless(removed, 404)?;
+        inertia::flash("toast", "Profil pemetaan dihapus.")?;
 
         Ok(Redirect::to("/attendance/setup").status(303))
     }
@@ -640,31 +890,329 @@ pub mod api_machine_punches {
     }
 }
 
+/// What a kiosk calls. It has no account: its own token, kept only as a hash, admits it.
+pub mod api_kiosk {
+    use laravel::prelude::*;
+    use laravel::rate_limit::{self, Limit};
+
+    use crate::domains::attendance::delivery::http::responses::KioskView;
+    use crate::domains::attendance::{Kiosk, KioskDirectory as _, KioskRepository as _, Ports as _, ports};
+    use crate::shared::errors::{api_data, api_error};
+    use crate::shared::tenancy::{self, Tenant, TenantScope};
+
+    /// The same answer for a token nobody holds, one that was replaced and a kiosk that was retired.
+    fn refused() -> Response {
+        api_error(401, "unauthenticated", "Token kiosk tidak berlaku.")
+    }
+
+    /// Runs `work` for the kiosk the request's token belongs to, inside its company's database.
+    pub(super) async fn admitted(
+        request: &Request,
+        work: impl AsyncFnOnce(Tenant, Kiosk) -> laravel::Result<Response>,
+    ) -> laravel::Result<Response> {
+        let token = request
+            .header("authorization")
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .map(str::trim)
+            .filter(|token| token.starts_with("hkd_") && token.len() <= 64);
+        let Some(token) = token else {
+            return Ok(refused());
+        };
+        let Some((tenant, id)) = ports().kiosk_directory().owner(token).await? else {
+            return Ok(refused());
+        };
+
+        tenancy::run(&tenant, async || {
+            let found = ports().kiosks().find(TenantScope::of(&tenant), id).await?;
+            let Some(kiosk) = found.filter(|kiosk| !kiosk.archived) else {
+                return Ok(refused());
+            };
+            rate_limit::attempt(&format!("kiosk:{}:{}", tenant.id, kiosk.id), Limit::per_minute(120)).await??;
+
+            work(tenant.clone(), kiosk).await
+        })
+        .await
+    }
+
+    /// Who the kiosk is and where, which also tells that its token still works.
+    pub async fn show(request: Request) -> laravel::Result<Response> {
+        admitted(&request, async |tenant, kiosk| {
+            ports().kiosks().seen(TenantScope::of(&tenant), kiosk.id).await?;
+
+            Ok(api_data(KioskView::list(vec![kiosk]).into_iter().next()))
+        })
+        .await
+    }
+}
+
+pub mod api_kiosk_punches {
+    use laravel::prelude::*;
+    use laravel::rate_limit::{self, Limit};
+
+    use crate::domains::attendance::delivery::http::requests::KioskTapForm;
+    use crate::domains::attendance::delivery::http::responses::KioskPunchView;
+    use crate::domains::attendance::kiosk_punch::{self, Tap};
+    use crate::domains::attendance::{Identifier, TapRefusal, ports};
+    use crate::shared::auth::client;
+    use crate::shared::errors::api_error;
+    use crate::shared::events::idempotency;
+
+    pub async fn store(request: Request) -> laravel::Result<Response> {
+        super::api_kiosk::admitted(&request, async |tenant, kiosk| {
+            let key = request
+                .header("idempotency-key")
+                .map(str::trim)
+                .filter(|key| (16..=255).contains(&key.len()));
+            let Some(key) = key else {
+                return Ok(idempotency::no_key());
+            };
+            let form = request.validate::<KioskTapForm>().await?;
+            let Some(who) = form.who() else {
+                return Ok(api_error(
+                    422,
+                    "validation_failed",
+                    "Kirim tepat satu dari `pin` atau `code`.",
+                ));
+            };
+            let (label, secret) = match who {
+                Identifier::Pin(pin) => ("pin", pin),
+                Identifier::Code(code) => ("code", code),
+            };
+            // Counted by who is claimed, so that guessing one PIN cannot go on all minute.
+            let claimed = idempotency::fingerprint("kiosk identifier", secret.as_bytes());
+            rate_limit::attempt(&format!("kiosk-id:{}:{claimed}", kiosk.id), Limit::per_minute(10)).await??;
+
+            let photo = form.photo.bytes().await?.to_vec();
+            let client_key = idempotency::fingerprint("attendance client key", key.as_bytes());
+            let direction = form.direction();
+            let asked = format!("POST /kiosk/punches {label} {direction:?}");
+            let fingerprint = idempotency::fingerprint(&format!("{asked} {secret}"), &photo);
+            let from = client::ip_of(&request);
+
+            idempotency::once(&tenant, &format!("kiosk:{}", kiosk.id), key, fingerprint, async || {
+                let tap = Tap {
+                    who,
+                    photo,
+                    direction,
+                    client_key,
+                    from,
+                };
+
+                Ok(match kiosk_punch::tap(&ports(), &tenant, &kiosk, tap).await? {
+                    Ok(tapped) => idempotency::done(201, KioskPunchView::from(tapped)),
+                    Err(TapRefusal::Unknown) => super::api_refusal("identifier", "PIN atau kode tidak dikenal."),
+                    Err(TapRefusal::NoFace) => super::api_refusal(
+                        "photo",
+                        "Wajah tidak terlihat di foto. Ambil foto lagi dengan wajah menghadap kamera.",
+                    ),
+                    Err(TapRefusal::Punch(refusal)) => {
+                        let (field, message) = super::punch_problem(refusal);
+                        super::api_refusal(field, message)
+                    }
+                })
+            })
+            .await
+        })
+        .await
+    }
+}
+
+pub mod api_kiosk_codes {
+    //! The code someone's phone shows to a kiosk, in place of a PIN.
+
+    use laravel::prelude::*;
+
+    use crate::domains::attendance::{kiosk_punch, ports};
+    use crate::shared::auth::access::permission;
+    use crate::shared::errors::{api_data, api_error};
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn show(workspace: Workspace) -> laravel::Result<Response> {
+        workspace.authorize(permission::SELF_VIEW).await?;
+        let Some((code, until)) = kiosk_punch::code_for(&ports(), &workspace.tenant, &workspace.user).await? else {
+            return Ok(api_error(
+                403,
+                "forbidden",
+                "Akun Anda belum terhubung ke data karyawan yang aktif. Hubungi HR.",
+            ));
+        };
+
+        Ok(api_data(
+            serde_json::json!({ "code": code, "expires_at": until.to_string() }),
+        ))
+    }
+}
+
+pub mod kiosks {
+    use laravel::inertia;
+    use laravel::prelude::*;
+    use serde_json::json;
+
+    use crate::domains::attendance::delivery::http::requests::{KioskChangeForm, KioskForm, SetupRemoval};
+    use crate::domains::attendance::{manage_kiosks, ports};
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn store(workspace: Workspace, Valid(form): Valid<KioskForm>) -> laravel::Result<Redirect> {
+        let policy = form.policy();
+        let issued = manage_kiosks::register(
+            &ports(),
+            &workspace.tenant,
+            &workspace.user,
+            &form.name,
+            form.site_id,
+            policy,
+        )
+        .await?;
+        match issued {
+            // Shown this once; afterwards only the kiosk itself has it.
+            Ok(issued) => {
+                inertia::flash(
+                    "kiosk_token",
+                    json!({ "id": issued.kiosk.id, "name": issued.kiosk.name, "token": issued.token }),
+                )?;
+                inertia::flash("toast", "Kiosk ditambahkan. Salin tokennya sekarang.")?;
+            }
+            Err(refusal) => super::refuse_kiosk(refusal)?,
+        }
+
+        Ok(Redirect::to("/attendance/setup").status(303))
+    }
+
+    pub async fn update(
+        workspace: Workspace,
+        Params(id): Params<u64>,
+        Valid(form): Valid<KioskChangeForm>,
+    ) -> laravel::Result<Redirect> {
+        let changed = manage_kiosks::change(
+            &ports(),
+            &workspace.tenant,
+            &workspace.user,
+            id,
+            &form.name,
+            form.policy(),
+        )
+        .await?;
+        if let Err(refusal) = changed {
+            super::refuse_kiosk(refusal)?;
+        }
+        inertia::flash("toast", "Kiosk disimpan.")?;
+
+        Ok(Redirect::to("/attendance/setup").status(303))
+    }
+
+    pub async fn destroy(
+        workspace: Workspace,
+        Params(id): Params<u64>,
+        Valid(_): Valid<SetupRemoval>,
+    ) -> laravel::Result<Redirect> {
+        let retired = manage_kiosks::retire(&ports(), &workspace.tenant, &workspace.user, id).await?;
+        laravel::abort_unless(retired, 404)?;
+        inertia::flash("toast", "Kiosk diarsipkan. Tokennya tidak berlaku lagi.")?;
+
+        Ok(Redirect::to("/attendance/setup").status(303))
+    }
+}
+
+pub mod kiosk_tokens {
+    use laravel::inertia;
+    use laravel::prelude::*;
+    use serde_json::json;
+
+    use crate::domains::attendance::delivery::http::requests::SetupRemoval;
+    use crate::domains::attendance::{manage_kiosks, ports};
+    use crate::shared::tenancy::workspace::Workspace;
+
+    /// A new token, for a kiosk whose own was lost or leaked. The old one stops working now.
+    pub async fn store(
+        workspace: Workspace,
+        Params(id): Params<u64>,
+        Valid(_): Valid<SetupRemoval>,
+    ) -> laravel::Result<Redirect> {
+        match manage_kiosks::renew(&ports(), &workspace.tenant, &workspace.user, id).await? {
+            Ok(token) => {
+                inertia::flash("kiosk_token", json!({ "id": id, "name": "", "token": token }))?;
+                inertia::flash("toast", "Token baru dibuat. Yang lama tidak berlaku lagi.")?;
+            }
+            Err(refusal) => super::refuse_kiosk(refusal)?,
+        }
+
+        Ok(Redirect::to("/attendance/setup").status(303))
+    }
+}
+
+pub mod faces {
+    use laravel::inertia;
+    use laravel::prelude::*;
+
+    use crate::domains::attendance::delivery::http::requests::{FaceForm, SetupRemoval};
+    use crate::domains::attendance::{manage_faces, ports};
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn store(workspace: Workspace, Valid(form): Valid<FaceForm>) -> laravel::Result<Redirect> {
+        let photo = form.photo.bytes().await?;
+        let kept = manage_faces::enroll(
+            &ports(),
+            &workspace.tenant,
+            &workspace.user,
+            form.employee_id,
+            &photo,
+            form.consent.unwrap_or_default(),
+        )
+        .await?;
+        if let Err(refusal) = kept {
+            super::refuse_face(refusal)?;
+        }
+        inertia::flash("toast", "Wajah acuan disimpan.")?;
+
+        Ok(Redirect::to("/attendance/setup").status(303))
+    }
+
+    pub async fn destroy(
+        workspace: Workspace,
+        Params(employee_id): Params<u64>,
+        Valid(_): Valid<SetupRemoval>,
+    ) -> laravel::Result<Redirect> {
+        let removed = manage_faces::remove(&ports(), &workspace.tenant, &workspace.user, employee_id).await?;
+        laravel::abort_unless(removed, 404)?;
+        inertia::flash("toast", "Wajah acuan dihapus.")?;
+
+        Ok(Redirect::to("/attendance/setup").status(303))
+    }
+}
+
 pub mod setup {
     use laravel::inertia::{self, Page, props};
+    use laravel::prelude::Request;
 
     use laravel::time::civil::date;
 
     use crate::domains::attendance::delivery::http::responses::{
-        AssignmentView, BranchChoice, HolidayView, MachineView, PersonChoice, PinView, ShiftView, SiteView,
+        AssignmentView, BranchChoice, EnrolledFaceView, HolidayView, KioskView, LogProfileView, MachineView,
+        PersonChoice, PinView, ShiftView, SiteView,
     };
     use crate::domains::attendance::{
-        MachineRepository as _, Ports, manage_calendar, manage_shifts, manage_sites, ports, purge_old,
+        BiometricVerificationProvider as _, FaceRepository as _, KioskRepository as _, MachineRepository as _, Ports,
+        SiteRepository as _, manage_calendar, manage_shifts, manage_sites, ports, purge_old,
     };
     use crate::domains::organization::{People as _, Ports as _, manage_structure};
     use crate::shared::auth::access::permission;
+    use crate::shared::auth::client;
     use crate::shared::tenancy::workspace::Workspace;
 
-    pub async fn index(workspace: Workspace) -> laravel::Result<Page> {
+    pub async fn index(workspace: Workspace, request: Request) -> laravel::Result<Page> {
         workspace.authorize_company_wide(permission::ATTENDANCE_MANAGE).await?;
         let ports = ports();
         let (sites, assignments) = manage_sites::overview(&ports, workspace.scope()).await?;
         let people = ports.organization().people().all(workspace.scope()).await?;
         let branches = manage_structure::branches(ports.organization()).await?;
+        let company_networks = ports.sites().company_networks(workspace.scope()).await?;
         let machines = ports.machines().machines(workspace.scope()).await?;
+        let kiosks = ports.kiosks().kiosks(workspace.scope()).await?;
+        let faces = ports.faces().all(workspace.scope()).await?;
+        let log_profiles = ports.machines().profiles(workspace.scope()).await?;
         let pins = ports.machines().pins(workspace.scope()).await?;
         let shifts = manage_shifts::list(&ports, workspace.scope()).await?;
-        let year = laravel::now().date().year();
+        let year = crate::shared::tenancy::today().year();
         let calendar =
             manage_calendar::calendar(&ports, workspace.scope(), date(year - 1, 1, 1), date(year + 1, 12, 31)).await?;
 
@@ -673,17 +1221,45 @@ pub mod setup {
             props! {
                 tenant => workspace.tenant.sso_tenant_id.clone(),
                 sites => sites.into_iter().map(SiteView::from).collect::<Vec<_>>(),
+                company_networks => company_networks,
+                // So that whoever fills the lists can see what the server calls their own.
+                your_ip => client::ip_of(&request).to_string(),
                 shifts => shifts.into_iter().map(ShiftView::from).collect::<Vec<_>>(),
                 people => PersonChoice::here(&people),
                 assignments => AssignmentView::list(assignments, &people),
                 branches => branches.into_iter().map(BranchChoice::from).collect::<Vec<_>>(),
-                machines => MachineView::list(machines),
+                machines => MachineView::list(machines, &pins),
+                kiosks => KioskView::list(kiosks),
+                faces => EnrolledFaceView::list(faces, &people),
+                face_provider => ports.biometrics().name(),
                 machine_pins => PinView::list(pins, &people),
+                log_profiles => log_profiles.into_iter().map(LogProfileView::from).collect::<Vec<_>>(),
                 week_days => calendar.week_days,
                 holidays => calendar.holidays.into_iter().map(HolidayView::from).collect::<Vec<_>>(),
                 retention => serde_json::json!({ "years": purge_old::punch_years(workspace.scope()).await? }),
             },
         ))
+    }
+}
+
+pub mod company_networks {
+    use laravel::inertia;
+    use laravel::prelude::*;
+
+    use crate::domains::attendance::delivery::http::requests::CompanyNetworksForm;
+    use crate::domains::attendance::{manage_sites, ports};
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn update(workspace: Workspace, Valid(form): Valid<CompanyNetworksForm>) -> laravel::Result<Redirect> {
+        let addresses = form.allowed_networks.unwrap_or_default();
+        let kept =
+            manage_sites::keep_company_networks(&ports(), &workspace.tenant, &workspace.user, &addresses).await?;
+        if let Err(refusal) = kept {
+            super::refuse_site(refusal)?;
+        }
+        inertia::flash("toast", "Daftar IP perusahaan disimpan.")?;
+
+        Ok(Redirect::to("/attendance/setup").status(303))
     }
 }
 
@@ -923,7 +1499,7 @@ pub mod rosters {
             workspace.authorize(permission::SELF_VIEW).await?;
         }
         let ports = ports();
-        let today = laravel::now().date();
+        let today = crate::shared::tenancy::today();
         let chosen = query.week.and_then(|week| week.parse::<Date>().ok()).unwrap_or(today);
         let week = manage_roster::monday_of(chosen)?;
         let viewer = super::roster_viewer(&ports, &workspace).await?;
@@ -1056,25 +1632,35 @@ pub mod attendance {
 
 pub mod clock_ins {
     use laravel::prelude::*;
+    use laravel::validation::ValidRequest;
 
     use crate::domains::attendance::Direction;
     use crate::domains::attendance::delivery::http::requests::PunchForm;
+    use crate::shared::auth::client;
     use crate::shared::tenancy::workspace::Workspace;
 
-    pub async fn store(workspace: Workspace, Valid(form): Valid<PunchForm>) -> laravel::Result<Redirect> {
-        super::punch(workspace, form.command(Direction::In).await?, "Absen masuk tercatat.").await
+    pub async fn store(workspace: Workspace, sent: ValidRequest<PunchForm>) -> laravel::Result<Redirect> {
+        let (form, request) = sent.into_parts();
+        let command = form.command(Direction::In, client::ip_of(&request)).await?;
+
+        super::punch(workspace, command, "Absen masuk tercatat.").await
     }
 }
 
 pub mod clock_outs {
     use laravel::prelude::*;
+    use laravel::validation::ValidRequest;
 
     use crate::domains::attendance::Direction;
     use crate::domains::attendance::delivery::http::requests::PunchForm;
+    use crate::shared::auth::client;
     use crate::shared::tenancy::workspace::Workspace;
 
-    pub async fn store(workspace: Workspace, Valid(form): Valid<PunchForm>) -> laravel::Result<Redirect> {
-        super::punch(workspace, form.command(Direction::Out).await?, "Absen pulang tercatat.").await
+    pub async fn store(workspace: Workspace, sent: ValidRequest<PunchForm>) -> laravel::Result<Redirect> {
+        let (form, request) = sent.into_parts();
+        let command = form.command(Direction::Out, client::ip_of(&request)).await?;
+
+        super::punch(workspace, command, "Absen pulang tercatat.").await
     }
 }
 
@@ -1114,34 +1700,44 @@ async fn reviewer(
 pub mod api_clock_ins {
     use laravel::axum::http::HeaderMap;
     use laravel::prelude::*;
+    use laravel::validation::ValidRequest;
 
     use crate::domains::attendance::Direction;
     use crate::domains::attendance::delivery::http::requests::ApiPunchForm;
+    use crate::shared::auth::client;
     use crate::shared::tenancy::workspace::Workspace;
 
     pub async fn store(
         workspace: Workspace,
         headers: HeaderMap,
-        Valid(form): Valid<ApiPunchForm>,
+        sent: ValidRequest<ApiPunchForm>,
     ) -> laravel::Result<Response> {
-        super::api_punch(workspace, &headers, form, Direction::In).await
+        let (form, request) = sent.into_parts();
+        let ip = client::ip_of(&request);
+
+        super::api_punch(workspace, &headers, form, Direction::In, ip).await
     }
 }
 
 pub mod api_clock_outs {
     use laravel::axum::http::HeaderMap;
     use laravel::prelude::*;
+    use laravel::validation::ValidRequest;
 
     use crate::domains::attendance::Direction;
     use crate::domains::attendance::delivery::http::requests::ApiPunchForm;
+    use crate::shared::auth::client;
     use crate::shared::tenancy::workspace::Workspace;
 
     pub async fn store(
         workspace: Workspace,
         headers: HeaderMap,
-        Valid(form): Valid<ApiPunchForm>,
+        sent: ValidRequest<ApiPunchForm>,
     ) -> laravel::Result<Response> {
-        super::api_punch(workspace, &headers, form, Direction::Out).await
+        let (form, request) = sent.into_parts();
+        let ip = client::ip_of(&request);
+
+        super::api_punch(workspace, &headers, form, Direction::Out, ip).await
     }
 }
 
@@ -1353,7 +1949,7 @@ pub mod reports {
         BranchView, CoverageView, FlaggedPunchView, RecapView, ReportRow,
     };
     use crate::domains::attendance::report_attendance::{self, Filter};
-    use crate::domains::attendance::{SessionStatus, Zone, ports};
+    use crate::domains::attendance::{SessionStatus, ports};
     use crate::shared::tenancy::workspace::Workspace;
 
     pub async fn index(workspace: Workspace, Query(query): Query<ReportQuery>) -> laravel::Result<Page> {
@@ -1361,7 +1957,7 @@ pub mod reports {
         let scope = workspace.scope();
         let viewer = super::report_viewer(&ports, &workspace).await?;
         let now = laravel::now().timestamp();
-        let today = Zone::Wib.date(now);
+        let today = crate::shared::tenancy::date_of(now);
         let date = query.date.and_then(|one| one.parse::<Date>().ok()).unwrap_or(today);
         let month = query
             .month
@@ -1482,15 +2078,15 @@ pub mod report_recaps {
     use laravel::prelude::*;
 
     use crate::domains::attendance::delivery::http::requests::ReportQuery;
+    use crate::domains::attendance::ports;
     use crate::domains::attendance::report_attendance::{self, Filter};
-    use crate::domains::attendance::{Zone, ports};
     use crate::shared::tenancy::workspace::Workspace;
 
     pub async fn show(workspace: Workspace, Query(query): Query<ReportQuery>) -> laravel::Result<Response> {
         let ports = ports();
         let viewer = super::report_viewer(&ports, &workspace).await?;
         laravel::abort_unless(viewer.all || !viewer.team.is_empty(), 403)?;
-        let today = Zone::Wib.date(laravel::now().timestamp());
+        let today = crate::shared::tenancy::today();
         let month = query.month.unwrap_or_else(|| today.strftime("%Y-%m").to_string());
         let bounds = report_attendance::month_bounds(&month, today).or_abort(400)?;
         let filter = Filter {

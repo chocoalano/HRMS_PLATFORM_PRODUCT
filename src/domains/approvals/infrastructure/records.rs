@@ -34,6 +34,7 @@ pub struct ApprovalRequest {
     pub detail: String,
     pub evidence_url: Option<String>,
     pub checks: Option<db::Json<Vec<Check>>>,
+    pub adjustable_amount: Option<i64>,
     pub state: State,
     pub rule_version: i32,
     pub hours: Option<i32>,

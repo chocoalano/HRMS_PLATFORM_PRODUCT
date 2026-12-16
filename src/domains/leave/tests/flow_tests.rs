@@ -390,7 +390,8 @@ async fn keepers_hear_when_the_approver_has_left(app: Application) {
         .await
         .assert_redirect_back_without_errors();
     app.command("approvals:remind").await.assert_successful();
-    assert!(bell("sub-sari").await.is_empty());
+    let early = bell("sub-sari").await;
+    assert!(early.is_empty(), "{early:?}");
 
     leaves(office.andi_id).await;
     app.command("approvals:remind").await.assert_successful();

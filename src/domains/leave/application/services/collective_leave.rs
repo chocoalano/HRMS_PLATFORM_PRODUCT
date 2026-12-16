@@ -9,18 +9,19 @@ use crate::domains::leave::application::ports::{Calendar, Journal, Ports};
 use crate::domains::leave::domain::repositories::LeaveRepository;
 use crate::domains::leave::domain::{
     AuditAction, AuditEntry, BACKDATE_DAYS, CollectiveDay, Days, EntryKind, LeaveRefusal, LeaveStatus, LeaveType,
-    LedgerEntry, ineligibility, today,
+    LedgerEntry, ineligibility,
 };
 use crate::domains::organization::{People as _, Person, Ports as _};
 use crate::shared::auth::User;
+use crate::shared::tenancy;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
 type Done<T> = laravel::Result<Result<T, LeaveRefusal>>;
 
 /// Every collective day from a month ago on, the earliest first.
 pub async fn recent(ports: &impl Ports, scope: TenantScope) -> laravel::Result<Vec<CollectiveDay>> {
-    let from = today().checked_sub(laravel::time::ToSpan::days(BACKDATE_DAYS))?;
-    let to = today().checked_add(laravel::time::ToSpan::days(366_i64))?;
+    let from = tenancy::today().checked_sub(laravel::time::ToSpan::days(BACKDATE_DAYS))?;
+    let to = tenancy::today().checked_add(laravel::time::ToSpan::days(366_i64))?;
 
     ports.leave().collective_days(scope, from, to).await
 }
@@ -41,7 +42,7 @@ pub async fn declare(ports: &impl Ports, tenant: &Tenant, actor: &User, asked: D
         }
         None => None,
     };
-    if asked.day < today().checked_sub(laravel::time::ToSpan::days(BACKDATE_DAYS))? {
+    if asked.day < tenancy::today().checked_sub(laravel::time::ToSpan::days(BACKDATE_DAYS))? {
         return Ok(Err(LeaveRefusal::TooOld));
     }
     let people = ports.organization().people().all(scope).await?;
@@ -149,7 +150,7 @@ async fn deduct(
         leave_type_id: kind.id,
         kind: EntryKind::Used,
         days: -days,
-        effective_on: today(),
+        effective_on: tenancy::today(),
         period: Some(format!("collective:{}", made.id)),
         request_id: None,
         note: Some(made.name.clone()),
@@ -182,7 +183,7 @@ pub async fn withdraw(ports: &impl Ports, tenant: &Tenant, actor: &User, id: u64
             let back = LedgerEntry {
                 kind: EntryKind::Reversal,
                 days: -entry.days,
-                effective_on: today(),
+                effective_on: tenancy::today(),
                 period: Some(format!("collective-void:{id}")),
                 recorded_by_sub: actor.sub.clone(),
                 ..entry

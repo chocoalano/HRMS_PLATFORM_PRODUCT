@@ -26,12 +26,16 @@ pub const SENSITIVE_ACTIONS: [AuditAction; 10] = [
 ];
 
 /// The same, done in other modules. Their domains record these; only the names are known here.
-pub const SENSITIVE_ELSEWHERE: [&str; 5] = [
+pub const SENSITIVE_ELSEWHERE: [&str; 9] = [
     "payroll.salary_recorded",
     "payroll.exported",
     "leave.attachment_viewed",
     "attendance.selfie_viewed",
     "attendance.evidence_viewed",
+    "ats.candidate_viewed",
+    "ats.candidate_cv_downloaded",
+    "ats.candidate_consent_evidence_viewed",
+    "ats.offer_downloaded",
 ];
 
 /// One audit entry as the access log reads it.

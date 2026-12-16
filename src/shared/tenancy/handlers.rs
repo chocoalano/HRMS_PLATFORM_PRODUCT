@@ -36,6 +36,7 @@ pub mod contexts {
 
     use crate::shared::auth::access;
     use crate::shared::tenancy::workspace::Workspace;
+    use crate::shared::tenancy::zone;
 
     /// Who the caller is here and what they may do. The platform tells applications nothing about
     /// companies or branches yet, so none are named.
@@ -52,6 +53,7 @@ pub mod contexts {
             "tenant": {
                 "public_id": workspace.tenant.sso_tenant_id,
                 "name": workspace.tenant.name,
+                "time_zone": zone::zone().name(),
             },
             "app_role": if workspace.is_admin { "admin" } else { "user" },
             "permissions": permissions,

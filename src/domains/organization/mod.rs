@@ -24,6 +24,7 @@ mod application {
         pub mod manage_delegations;
         pub mod manage_reporting;
         pub mod manage_structure;
+        pub mod manage_time_zone;
         pub mod read_announcements;
         pub mod report_organization;
     }
@@ -41,8 +42,8 @@ mod domain {
 
     pub use announcement::{Announcement, Audience, BODY_MAX, NewAnnouncement, Poll, PollProblem, Receipt, TITLE_MAX};
     pub use announcement::{Attached, OPTION_MAX, OPTIONS, Vote};
-    pub use errors::{AnnouncementRefusal, DelegationRefusal, LineRefusal, StructureRefusal};
-    pub use events::{ANNOUNCED, AuditAction, AuditEntry, CHANGED, LINE_CHANGED};
+    pub use errors::{AnnouncementRefusal, DelegationRefusal, LineRefusal, StructureRefusal, ZoneRefusal};
+    pub use events::{ANNOUNCED, AuditAction, AuditEntry, CHANGED, LINE_CHANGED, TIME_ZONE_CHANGED};
     pub use people::{Field, Person, same_name};
     pub use policies::{department_in_use, department_refusal, holders, position_refusal};
     pub use reporting::{
@@ -60,6 +61,7 @@ mod infrastructure {
     pub mod postgres_place_repository;
     pub mod postgres_reporting_repository;
     pub mod postgres_structure_repository;
+    pub mod postgres_time_zone_repository;
     pub mod private_files;
     pub mod records;
     pub mod registered_pay_calendar;
@@ -73,6 +75,7 @@ use infrastructure::postgres_announcement_repository::PostgresAnnouncementReposi
 use infrastructure::postgres_place_repository::PostgresPlaceRepository;
 use infrastructure::postgres_reporting_repository::PostgresReportingRepository;
 use infrastructure::postgres_structure_repository::PostgresStructureRepository;
+use infrastructure::postgres_time_zone_repository::PostgresTimeZoneRepository;
 use infrastructure::private_files::SealedFiles;
 use infrastructure::registered_pay_calendar::RegisteredPayCalendar;
 use infrastructure::registered_people::RegisteredPeople;
@@ -83,11 +86,15 @@ pub use infrastructure::branch_audience::BranchAudience;
 
 pub use application::ports::{Answering, Directory, Files, Journal, Notices, PayCalendar, People, Ports};
 pub use application::services::{
-    manage_announcements, manage_delegations, manage_reporting, manage_structure, read_announcements,
+    manage_announcements, manage_delegations, manage_reporting, manage_structure, manage_time_zone, read_announcements,
     report_organization,
 };
-pub use domain::repositories::{AnnouncementRepository, PlaceRepository, ReportingRepository, StructureRepository};
-pub use domain::{Announcement, AnnouncementRefusal, Audience, BODY_MAX, NewAnnouncement, Receipt, TITLE_MAX};
+pub use domain::repositories::{
+    AnnouncementRepository, PlaceRepository, ReportingRepository, StructureRepository, TimeZoneRepository,
+};
+pub use domain::{
+    Announcement, AnnouncementRefusal, Audience, BODY_MAX, NewAnnouncement, Receipt, TITLE_MAX, ZoneRefusal,
+};
 pub use domain::{
     Approval, Branch, Delegation, DelegationRefusal, Department, DepartmentDetails, Field, LineKind, LineRefusal,
     NewDelegation, NewLine, Person, Position, PositionDetails, ReportingLine, Route, RouteProblem, RouteStep,
@@ -111,6 +118,7 @@ pub fn ports() -> OrganizationPorts {
     OrganizationPorts {
         places: PostgresPlaceRepository,
         structure: PostgresStructureRepository,
+        zones: PostgresTimeZoneRepository,
         reporting: PostgresReportingRepository,
         people: RegisteredPeople,
         pay: RegisteredPayCalendar,
@@ -126,6 +134,7 @@ pub fn ports() -> OrganizationPorts {
 pub struct OrganizationPorts {
     places: PostgresPlaceRepository,
     structure: PostgresStructureRepository,
+    zones: PostgresTimeZoneRepository,
     reporting: PostgresReportingRepository,
     people: RegisteredPeople,
     pay: RegisteredPayCalendar,
@@ -139,6 +148,7 @@ pub struct OrganizationPorts {
 impl Ports for OrganizationPorts {
     type Places = PostgresPlaceRepository;
     type Structure = PostgresStructureRepository;
+    type Zones = PostgresTimeZoneRepository;
     type Reporting = PostgresReportingRepository;
     type People = RegisteredPeople;
     type Pay = RegisteredPayCalendar;
@@ -154,6 +164,10 @@ impl Ports for OrganizationPorts {
 
     fn structure(&self) -> &Self::Structure {
         &self.structure
+    }
+
+    fn zones(&self) -> &Self::Zones {
+        &self.zones
     }
 
     fn reporting(&self) -> &Self::Reporting {
@@ -202,4 +216,5 @@ mod tests {
     mod repository_tests;
     mod service_tests;
     mod structure_tests;
+    mod time_zone_tests;
 }

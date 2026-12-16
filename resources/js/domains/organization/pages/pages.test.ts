@@ -8,6 +8,7 @@ import ChartPage from './organization/Chart.vue';
 import StructurePage from './organization/Index.vue';
 import ReportsPage from './organization/Reports.vue';
 import TeamPage from './team/Index.vue';
+import TimeZonePage from './organization/TimeZone.vue';
 
 const inertia = vi.hoisted(() => ({
     errors: {} as Record<string, string>,
@@ -348,5 +349,50 @@ describe('team page', () => {
         expect(text).toContain('Bawahan langsung');
         expect(text).toContain('Simpan delegasi');
         expect(text).not.toContain('Atasan yang berhalangan');
+    });
+});
+
+describe('the time zone page', () => {
+    const zone = { name: 'Asia/Jakarta', label: 'WIB - Asia/Jakarta (UTC+7)' };
+    const setting = {
+        tenant: 't',
+        time_zone: zone,
+        choices: [zone, { name: 'Asia/Makassar', label: 'WITA - Asia/Makassar (UTC+8)' }],
+        fixed_periods: 0,
+        now: '2026-12-16T23:30:00Z',
+    };
+
+    it('says which zone the company is in, what changes and what does not, and what day it is there', async () => {
+        const text = await render(TimeZonePage, setting);
+
+        expect(text).toContain('Zona waktu perusahaan');
+        expect(text).toContain('Sekarang: WIB - Asia/Jakarta (UTC+7)');
+        expect(text).toContain('Yang berubah, dan yang tidak');
+        expect(text).toContain('Tanggal yang sudah tersimpan');
+        expect(text).toContain('tidak berubah');
+        // 23:30 UTC on the 16th is the 17th in Jakarta: the page says both days.
+        expect(text).toContain('menurut UTC 16 Desember 2026');
+        expect(text).toContain('17 Des 2026, 06.30 WIB');
+        expect(text).not.toContain('Saya mengerti');
+    });
+
+    it('asks for a confirmation only while periods wait for finance, and says how many', async () => {
+        const text = await render(TimeZonePage, { ...setting, fixed_periods: 2 });
+
+        expect(text).toContain('Ada periode payroll yang belum selesai');
+        expect(text).toContain('2 periode payroll masih terkunci');
+        expect(text).toContain('Saya mengerti dan tetap ingin mengubah zona waktu.');
+    });
+
+    it('shows what the server refused, in the server’s words', async () => {
+        inertia.errors = { time_zone: 'Zona waktu ini tidak dikenal. Pilih dari daftar.' };
+
+        expect(await render(TimeZonePage, setting)).toContain('Zona waktu ini tidak dikenal. Pilih dari daftar.');
+    });
+
+    it('keeps the save button off until the zone is changed', async () => {
+        const html = await markup(TimeZonePage, setting);
+
+        expect(html).toMatch(/<button[^>]*disabled[^>]*>(<!--.*?-->|\s)*Simpan zona waktu/);
     });
 });

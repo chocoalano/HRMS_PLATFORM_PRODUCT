@@ -1,13 +1,13 @@
 //! Requests in the bell of those who answer them.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::domains::approvals::application::ports::Bell;
 use crate::domains::approvals::domain::Subject;
 use crate::shared::auth::User;
 use crate::shared::auth::access::{self, permission};
 use crate::shared::notifications::{self, Notice};
-use crate::shared::tenancy::Tenant;
+use crate::shared::tenancy::{Tenant, TenantScope};
 
 pub struct BellNotices;
 
@@ -26,16 +26,8 @@ impl Bell for BellNotices {
         notifications::deliver(tenant, sub, &notice(key, title, "/dashboard")).await
     }
 
-    async fn suspended(&self, user_ids: Vec<u64>) -> laravel::Result<Vec<u64>> {
-        if user_ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let found = User::query()
-            .filter(User::id.is_in(user_ids) & User::suspended.eq(true))
-            .get()
-            .await?;
-
-        Ok(found.into_iter().map(|user| user.id).collect())
+    async fn shut_out(&self, scope: TenantScope, user_ids: Vec<u64>) -> laravel::Result<HashSet<u64>> {
+        access::shut_out(scope, user_ids).await
     }
 
     async fn accounts(&self, subs: Vec<String>) -> laravel::Result<HashMap<String, (u64, String)>> {
@@ -55,6 +47,7 @@ impl Bell for BellNotices {
         &self,
         tenant: &Tenant,
         subject: Subject,
+        employee_id: u64,
         except: &[u64],
         key: &str,
         title: &str,
@@ -62,22 +55,22 @@ impl Bell for BellNotices {
         let permission = match subject {
             Subject::Leave => permission::LEAVE_MANAGE,
             Subject::Overtime => permission::OVERTIME_MANAGE,
+            Subject::Reimbursement => permission::REIMBURSEMENT_MANAGE,
+            Subject::CashAdvance => permission::CASH_ADVANCE_MANAGE,
+            Subject::Requisition | Subject::Offer => permission::ATS_MANAGE,
         };
+        let notice = notice(key, title, INBOX);
 
-        let keepers = access::holders(tenant, permission).await?;
-        if keepers.iter().any(|one| !except.contains(&one.id)) {
-            return notifications::deliver_to_holders(tenant, permission, except, &notice(key, title, INBOX)).await;
-        }
-        let stuck = format!("Belum ada yang bisa memutuskan, beri izin kepada orang lain. {title}");
-        let notice = notice(key, &stuck, "/employees");
+        let aside = |one: &User| except.contains(&one.id);
 
-        notifications::deliver_to_holders(tenant, permission::PERMISSIONS_MANAGE, &[], &notice).await
+        notifications::deliver_to_deciders(tenant, permission, employee_id, aside, &[], &notice).await
     }
 
     async fn tell_finance(
         &self,
         tenant: &Tenant,
         subject: Subject,
+        employee_id: u64,
         except: &[u64],
         key: &str,
         title: &str,
@@ -89,7 +82,7 @@ impl Bell for BellNotices {
             return notifications::deliver_to_holders(tenant, permission::PAYROLL_MANAGE, except, &notice).await;
         }
 
-        self.tell_hr(tenant, subject, except, key, title).await
+        self.tell_hr(tenant, subject, employee_id, except, key, title).await
     }
 
     async fn settled(&self, tenant: &Tenant, key: &str) -> laravel::Result<()> {

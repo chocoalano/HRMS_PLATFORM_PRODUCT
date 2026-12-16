@@ -29,7 +29,11 @@ fn routed() -> Vec<String> {
     for method in METHODS {
         for call in ROUTES.split(&format!("route.{method}(")).skip(1) {
             let path = call.split('"').nth(1).expect("a path");
-            let path = path.strip_prefix("/v1/hrms").expect("an API path");
+            // Machines call the root with addresses their maker fixed, `.aspx` ones being the same.
+            let path = path.strip_prefix("/v1/hrms").unwrap_or_else(|| {
+                assert!(path.starts_with("/iclock/"), "not an API path: {path}");
+                path.trim_end_matches(".aspx")
+            });
             routed.push(format!("{method} {}", unnamed(path)));
         }
     }

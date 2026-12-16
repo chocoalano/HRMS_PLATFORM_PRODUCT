@@ -1,12 +1,12 @@
 //! What a use case needs from outside, and the set of ports it is handed.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::domains::approvals::domain::repositories::ApprovalRepository;
 use crate::domains::approvals::domain::{AuditEntry, Subject};
 use crate::domains::organization::OrganizationPorts;
 use crate::shared::auth::User;
-use crate::shared::tenancy::Tenant;
+use crate::shared::tenancy::{Tenant, TenantScope};
 
 /// The audit trail, in the tenant's database. Call it in the transaction that makes the change.
 /// `actor` is `None` for what a deadline did on its own.
@@ -39,8 +39,12 @@ pub trait Bell: Send + Sync {
         title: &str,
     ) -> impl Future<Output = laravel::Result<()>> + Send;
 
-    /// Which of these accounts may not sign in now.
-    fn suspended(&self, user_ids: Vec<u64>) -> impl Future<Output = laravel::Result<Vec<u64>>> + Send;
+    /// Those of these accounts who may not be told anything of the company now.
+    fn shut_out(
+        &self,
+        scope: TenantScope,
+        user_ids: Vec<u64>,
+    ) -> impl Future<Output = laravel::Result<HashSet<u64>>> + Send;
 
     /// The id and name of the account behind each of these platform ids.
     fn accounts(
@@ -57,6 +61,7 @@ pub trait Bell: Send + Sync {
         &self,
         tenant: &Tenant,
         subject: Subject,
+        employee_id: u64,
         except: &[u64],
         key: &str,
         title: &str,
@@ -68,6 +73,7 @@ pub trait Bell: Send + Sync {
         &self,
         tenant: &Tenant,
         subject: Subject,
+        employee_id: u64,
         except: &[u64],
         key: &str,
         title: &str,

@@ -81,7 +81,9 @@ const flags = (punch: FlaggedPunch) =>
     [
         punch.outside ? `Di luar radius (${punch.distance_m} m)` : null,
         punch.low_accuracy ? 'GPS kurang akurat' : null,
+        punch.off_network ? 'Di luar jaringan kantor' : null,
         punch.mocked ? 'Lokasi palsu' : null,
+        punch.face && punch.face.status !== 'matched' && punch.face.status !== 'not_checked' ? punch.face.words : null,
     ].filter((flag) => flag !== null);
 </script>
 
@@ -324,6 +326,9 @@ const flags = (punch: FlaggedPunch) =>
                         <div class="flex flex-wrap gap-2">
                             <Badge v-for="flag in flags(one)" :key="flag" variant="outline">{{ flag }}</Badge>
                         </div>
+                        <p v-if="one.ip || one.wifi" class="text-sm text-muted-foreground">
+                            Jaringan: {{ [one.ip, one.wifi].filter(Boolean).join(' · ') }}
+                        </p>
                     </li>
                 </ul>
             </TabsContent>

@@ -14,12 +14,13 @@ use crate::domains::leave::application::ports::{Calendar, Journal, Ports, Privat
 use crate::domains::leave::domain::repositories::LeaveRepository;
 use crate::domains::leave::domain::{
     AuditAction, AuditEntry, BACKDATE_DAYS, Days, EntryKind, Ineligible, LeaveRefusal, LeaveRequest, LeaveStatus,
-    LeaveType, LedgerEntry, Portion, available, clashes, expiring, ineligibility, today, working_days,
+    LeaveType, LedgerEntry, Portion, available, clashes, expiring, ineligibility, working_days,
 };
 use crate::domains::organization::{
     People as _, Person, Ports as _, manage_delegations, manage_reporting, manager_on, reporting_to,
 };
 use crate::shared::auth::User;
+use crate::shared::tenancy;
 use crate::shared::tenancy::branch_access;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
@@ -45,7 +46,7 @@ pub async fn balances(ports: &impl Ports, scope: TenantScope, person: &Person) -
     let types = ports.leave().types(scope).await?;
     let ledger = ports.leave().ledger(scope, Some(person.id)).await?;
     let requests = ports.leave().requests_of(scope, person.id).await?;
-    let today = today();
+    let today = tenancy::today();
 
     Ok(types
         .into_iter()
@@ -84,7 +85,7 @@ pub fn offered(kind: &LeaveType, person: &Person) -> bool {
                 kind,
                 person.joined_on,
                 person.employment_type.as_deref(),
-                laravel::now().date()
+                tenancy::today()
             ),
             None | Some(Ineligible::TooNew)
         )
@@ -233,6 +234,7 @@ pub async fn request(ports: &impl Ports, tenant: &Tenant, actor: &User, asked: A
                 .is_some()
                 .then(|| format!("/time-off/requests/{}/attachment", made.id)),
             checks,
+            adjustable: None,
         };
         run_approvals::submit(ports.approvals(), tenant, actor, submission).await?;
         let entry = AuditEntry {
@@ -388,7 +390,7 @@ pub async fn lapse(ports: &impl Ports, tenant: &Tenant) -> laravel::Result<usize
 
 /// Whether the person may no longer be asking for leave that starts when this does.
 async fn stopped_before(ports: &impl Ports, scope: TenantScope, request: &LeaveRequest) -> laravel::Result<bool> {
-    let today = laravel::now().date();
+    let today = tenancy::today();
     let people = ports.organization().people().all(scope).await?;
 
     Ok(people.iter().any(|person| {
@@ -557,6 +559,7 @@ pub async fn cancel(ports: &impl Ports, tenant: &Tenant, user: &User, actor: &Ac
                 if taken != Days::default() {
                     move_balance(ports, scope, &found, EntryKind::Reversal, -taken, &actor.sub).await?;
                 }
+                run_approvals::voided(ports.approvals(), tenant, Subject::Leave, id).await?;
             }
             LeaveStatus::Pending | LeaveStatus::Approved => return Ok(Err(LeaveRefusal::NotTheirs)),
             LeaveStatus::Rejected | LeaveStatus::Cancelled => return Ok(Err(LeaveRefusal::NotPending)),
@@ -672,7 +675,7 @@ async fn move_balance(
         leave_type_id: request.leave_type_id,
         kind,
         days,
-        effective_on: today(),
+        effective_on: tenancy::today(),
         period: None,
         request_id: Some(request.id),
         note: None,

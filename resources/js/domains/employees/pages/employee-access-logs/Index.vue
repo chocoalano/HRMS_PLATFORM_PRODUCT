@@ -34,7 +34,7 @@ const guide = {
     ],
     steps: [
         'Daftar ini mencatat setiap kali data rahasia dibuka, diubah, diunduh, atau diekspor. Yang terbaru di atas.',
-        'Kolom Data menunjukkan nomor karyawan, bulan payroll, atau pengajuan cuti yang bersangkutan; "employees" berarti banyak karyawan sekaligus.',
+        'Kolom Data menunjukkan nomor karyawan, bulan payroll, pengajuan cuti, atau nomor kandidat yang bersangkutan; "employees" berarti banyak karyawan sekaligus.',
         'Catatan ini tidak bisa diubah atau dihapus. Laporkan akses yang tidak dikenal kepada atasan HR.',
     ],
 };
@@ -48,11 +48,14 @@ function detail({ meta }: AccessLogEntry) {
         .join(', ');
 }
 
-/** Payroll months and leave requests in words; an employee number stays as it is. */
+/** Payroll months, leave requests and candidates in words; an employee number stays as it is. */
 function data({ subject }: AccessLogEntry) {
     if (!subject) return '—';
 
-    return subject.replace(/^payroll:/, 'Payroll ').replace(/^leave_request:/, 'Pengajuan cuti #');
+    return subject
+        .replace(/^payroll:/, 'Payroll ')
+        .replace(/^leave_request:/, 'Pengajuan cuti #')
+        .replace(/^ats_candidate:/, 'Kandidat #');
 }
 </script>
 

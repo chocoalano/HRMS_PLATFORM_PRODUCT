@@ -13,6 +13,9 @@ const fn keeps(subject: Subject) -> &'static str {
     match subject {
         Subject::Leave => permission::LEAVE_MANAGE,
         Subject::Overtime => permission::OVERTIME_MANAGE,
+        Subject::Reimbursement => permission::REIMBURSEMENT_MANAGE,
+        Subject::CashAdvance => permission::CASH_ADVANCE_MANAGE,
+        Subject::Requisition | Subject::Offer => permission::ATS_MANAGE,
     }
 }
 
@@ -91,7 +94,7 @@ pub mod approvals {
         let ports = ports();
         let scope = workspace.scope();
         let mut rules = Vec::new();
-        for subject in manages {
+        for subject in manages.into_iter().filter(|subject| subject.ruled_by() == *subject) {
             rules.push(RuleView::new(
                 subject,
                 run_approvals::rule(&ports, scope, subject).await?,
@@ -148,11 +151,24 @@ pub mod approval_rules {
             invalid!(subject => "Jenis pengajuan tidak dikenal.");
         };
         workspace.authorize_company_wide(super::keeps(subject)).await?;
+        if subject.ruled_by() != subject {
+            invalid!(subject => "Jenis ini mengikuti aturan permintaan tenaga kerja.");
+        }
         if !(1..=MAX_LEVELS).contains(&form.levels) {
             invalid!(levels => "Persetujuan paling sedikit 1 dan paling banyak 2 tingkat.");
         }
         if form.hours.is_some_and(|hours| !(1..=MAX_HOURS).contains(&hours)) {
             invalid!(hours => "Batas waktu paling sedikit 1 jam dan paling banyak 720 jam.");
+        }
+        let on_overdue = form
+            .on_overdue
+            .as_deref()
+            .and_then(OnOverdue::parse)
+            .unwrap_or_default();
+        // Nothing carries out a yes given by the clock to a requisition: it would wait for ever,
+        // and HR would not be told either.
+        if subject == Subject::Requisition && on_overdue == OnOverdue::Approve {
+            invalid!(on_overdue => "Permintaan tenaga kerja tidak bisa disetujui otomatis.");
         }
         let change = RuleChange {
             levels: form.levels,
@@ -162,11 +178,7 @@ pub mod approval_rules {
                 finance: form.finance.unwrap_or_default(),
             },
             hours: form.hours,
-            on_overdue: form
-                .on_overdue
-                .as_deref()
-                .and_then(OnOverdue::parse)
-                .unwrap_or_default(),
+            on_overdue,
         };
         run_approvals::save_rule(&ports(), &workspace.tenant, &workspace.user, subject, change).await?;
         inertia::flash("toast", "Aturan persetujuan disimpan.")?;
@@ -205,6 +217,7 @@ pub mod approval_limits {
 pub mod api_approvals {
     use laravel::prelude::*;
 
+    use crate::domains::approvals::Subject;
     use crate::domains::approvals::delivery::http::responses::ApiWaitingView;
     use crate::shared::errors::api_data;
     use crate::shared::tenancy::workspace::Workspace;
@@ -212,8 +225,14 @@ pub mod api_approvals {
     pub async fn index(workspace: Workspace) -> laravel::Result<Response> {
         let (_, waiting) = super::inbox(&workspace).await?;
 
+        // Only what the API has a route to answer is offered: a client that took another kind for one
+        // of these would answer whichever request shares the number.
         Ok(api_data(
-            waiting.into_iter().map(ApiWaitingView::from).collect::<Vec<_>>(),
+            waiting
+                .into_iter()
+                .filter(|one| matches!(one.request.subject, Subject::Leave | Subject::Overtime))
+                .map(ApiWaitingView::from)
+                .collect::<Vec<_>>(),
         ))
     }
 }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { usePage } from '@inertiajs/vue3';
-import { CpuIcon, PlusIcon, Trash2Icon, UploadIcon } from '@lucide/vue';
+import { CpuIcon, PlusIcon, RefreshCwIcon, Settings2Icon, Trash2Icon } from '@lucide/vue';
 import { computed } from 'vue';
 
 import ConfirmDialog from '@/shared/components/feedback/ConfirmDialog.vue';
@@ -9,12 +9,14 @@ import FormField from '@/shared/components/layout/FormField.vue';
 import { Button } from '@/shared/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader } from '@/shared/components/ui/card';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/shared/components/ui/empty';
-import { FilePicker } from '@/shared/components/ui/file-picker';
 import { Input } from '@/shared/components/ui/input';
 import { OptionSelect } from '@/shared/components/ui/select';
 import { attendanceRoutes } from '../api/routes';
 import { useMachines } from '../composables/useMachines';
-import type { Machine, MachinePin, PersonChoice, Site } from '../types';
+import type { LogProfile, Machine, MachinePin, PersonChoice, Site } from '../types';
+import MachineLogCard from './MachineLogCard.vue';
+import MachinePushFields from './MachinePushFields.vue';
+import MachineSettingsDialog from './MachineSettingsDialog.vue';
 
 const props = defineProps<{
     tenant: string;
@@ -22,13 +24,28 @@ const props = defineProps<{
     people: PersonChoice[];
     machines: Machine[];
     pins: MachinePin[];
+    profiles: LogProfile[];
 }>();
 
-const { machine, add, removal, removing, remove, pin, savePin, clearPin, log, upload } = useMachines(props.tenant);
+const {
+    machine,
+    add,
+    settings,
+    editing,
+    edit,
+    saveSettings,
+    resending,
+    resend,
+    removal,
+    removing,
+    remove,
+    pin,
+    savePin,
+    clearPin,
+} = useMachines(props.tenant);
 
 const page = usePage();
 const secret = computed(() => page.flash.machine_secret);
-const imported = computed(() => page.flash.machine_import);
 
 const siteOptions = computed(() => [
     { value: '', label: 'Pilih lokasi' },
@@ -39,6 +56,10 @@ const personOptions = computed(() => [
     ...props.people.map((one) => ({ value: String(one.id), label: `${one.number} · ${one.name}` })),
 ]);
 const siteName = (id: number) => props.sites.find((one) => one.id === id)?.name ?? 'Lokasi diarsipkan';
+const editedName = computed(() => props.machines.find((one) => one.id === editing.value)?.name ?? 'mesin');
+// What is typed into the machine's own network menu.
+const server = window.location.hostname;
+const port = window.location.port || (window.location.protocol === 'https:' ? '443' : '80');
 </script>
 
 <template>
@@ -102,95 +123,68 @@ const siteName = (id: number) => props.sites.find((one) => one.id === id)?.name 
             </CardContent>
         </Card>
 
-        <Card>
-            <CardHeader>
-                <h2 class="text-base font-medium">Unggah log mesin</h2>
-                <CardDescription>
-                    Berkas CSV atau teks berisi baris <code>PIN;waktu;masuk/pulang</code>, misalnya
-                    <code>12;2026-12-14 07:55;masuk</code>. Waktu menurut jam di lokasi. Baris yang sudah pernah masuk
-                    dilewati.
-                </CardDescription>
-            </CardHeader>
-            <CardContent class="flex flex-col gap-4">
-                <form novalidate class="flex flex-col gap-4" @submit.prevent="upload">
-                    <FormField id="log-site" v-slot="field" label="Lokasi mesin" :error="log.errors.site_id" required>
-                        <OptionSelect
-                            id="log-site"
-                            v-model="log.site_id"
-                            class="w-full sm:w-72"
-                            :options="siteOptions"
-                            :aria-invalid="field.invalid"
-                            :aria-describedby="field.describedby"
-                        />
-                    </FormField>
-                    <FormField id="log-file" v-slot="field" label="Berkas log" :error="log.errors.file" required>
-                        <FilePicker
-                            id="log-file"
-                            v-model="log.file"
-                            accept=".csv,.txt,text/csv,text/plain"
-                            :aria-invalid="field.invalid"
-                            :aria-describedby="field.describedby"
-                        />
-                    </FormField>
-                    <Button type="submit" class="self-start" :disabled="log.processing || !log.file">
-                        <UploadIcon aria-hidden="true" />
-                        Unggah
-                    </Button>
-                </form>
-                <Notice v-if="imported" :tone="imported.rejected.length ? 'warning' : 'success'">
-                    {{ imported.accepted }} absen masuk, {{ imported.duplicate }} sudah pernah masuk,
-                    {{ imported.rejected.length }} baris ditolak.
-                    <ul v-if="imported.rejected.length" class="mt-1 list-disc pl-4">
-                        <li v-for="one in imported.rejected.slice(0, 20)" :key="one.line">
-                            Baris {{ one.line }}: {{ one.reason }}
-                        </li>
-                    </ul>
-                </Notice>
-            </CardContent>
-        </Card>
+        <MachineLogCard :tenant="tenant" :sites="sites" :profiles="profiles" />
 
         <Card>
             <CardHeader>
-                <h2 class="text-base font-medium">Adapter mesin (kirim otomatis)</h2>
+                <h2 class="text-base font-medium">Mesin yang mengirim otomatis</h2>
                 <CardDescription>
-                    Untuk program perantara yang membaca mesin lalu mengirim ke sini. Tiap mesin punya kunci sendiri
-                    untuk menandatangani kirimannya.
+                    Mesin ber-ADMS mengirim sendiri: isi nomor serinya, lalu di menu jaringan mesin isi alamat server
+                    <code class="break-all">{{ server }}</code> dan port <code>{{ port }}</code>. Mesin lain memakai
+                    program penghubung dengan kunci per mesin.
                 </CardDescription>
             </CardHeader>
             <CardContent class="flex flex-col gap-4">
                 <Notice v-if="secret" tone="warning" title="Salin kunci ini sekarang">
-                    Kunci tidak ditampilkan lagi. Alamat kirim:
-                    <code class="break-all">{{ attendanceRoutes.machinePunches(secret.id) }}</code><br />
+                    Kunci tidak ditampilkan lagi. Untuk program penghubung:<br />
+                    Alamat kirim: <code class="break-all">{{ attendanceRoutes.machinePunches(secret.id) }}</code><br />
+                    Nomor mesin: <code>{{ secret.id }}</code><br />
+                    ID perusahaan: <code class="break-all">{{ tenant }}</code><br />
                     Kunci: <code class="break-all">{{ secret.secret }}</code>
                 </Notice>
-                <form novalidate class="grid items-start gap-4 sm:grid-cols-[2fr_2fr_auto]" @submit.prevent="add">
-                    <FormField
-                        id="machine-name"
-                        v-slot="field"
-                        label="Nama mesin"
-                        :error="machine.errors.name"
-                        required
-                    >
-                        <Input
+                <form novalidate class="flex flex-col gap-4" @submit.prevent="add">
+                    <div class="grid items-start gap-4 sm:grid-cols-2">
+                        <FormField
                             id="machine-name"
-                            v-model="machine.name"
-                            autocomplete="off"
-                            placeholder="Misalnya Pintu depan"
-                            :aria-invalid="field.invalid"
-                            :aria-describedby="field.describedby"
-                        />
-                    </FormField>
-                    <FormField id="machine-site" v-slot="field" label="Lokasi" :error="machine.errors.site_id" required>
-                        <OptionSelect
+                            v-slot="field"
+                            label="Nama mesin"
+                            :error="machine.errors.name"
+                            required
+                        >
+                            <Input
+                                id="machine-name"
+                                v-model="machine.name"
+                                autocomplete="off"
+                                placeholder="Misalnya Pintu depan"
+                                :aria-invalid="field.invalid"
+                                :aria-describedby="field.describedby"
+                            />
+                        </FormField>
+                        <FormField
                             id="machine-site"
-                            v-model="machine.site_id"
-                            class="w-full"
-                            :options="siteOptions"
-                            :aria-invalid="field.invalid"
-                            :aria-describedby="field.describedby"
-                        />
-                    </FormField>
-                    <Button type="submit" class="sm:mt-6" :disabled="machine.processing">
+                            v-slot="field"
+                            label="Lokasi"
+                            :error="machine.errors.site_id"
+                            required
+                        >
+                            <OptionSelect
+                                id="machine-site"
+                                v-model="machine.site_id"
+                                class="w-full"
+                                :options="siteOptions"
+                                :aria-invalid="field.invalid"
+                                :aria-describedby="field.describedby"
+                            />
+                        </FormField>
+                    </div>
+                    <MachinePushFields
+                        id="machine-new"
+                        v-model:serial="machine.serial_number"
+                        v-model:networks="machine.allowed_networks"
+                        v-model:reads-status="machine.reads_status"
+                        :errors="machine.errors"
+                    />
+                    <Button type="submit" class="self-start" :disabled="machine.processing">
                         <PlusIcon aria-hidden="true" />
                         Tambah
                     </Button>
@@ -199,37 +193,73 @@ const siteName = (id: number) => props.sites.find((one) => one.id === id)?.name 
                     <EmptyHeader>
                         <EmptyMedia variant="icon"><CpuIcon /></EmptyMedia>
                         <EmptyTitle>Belum ada mesin</EmptyTitle>
-                        <EmptyDescription>Tanpa adapter pun, log mesin tetap bisa diunggah di atas.</EmptyDescription>
+                        <EmptyDescription>Tanpa ini pun, log mesin tetap bisa diunggah di atas.</EmptyDescription>
                     </EmptyHeader>
                 </Empty>
                 <ul v-else class="divide-y">
-                    <li v-for="one in machines" :key="one.id" class="flex items-center justify-between gap-2 py-2">
+                    <li v-for="one in machines" :key="one.id" class="flex items-start justify-between gap-2 py-3">
                         <div class="min-w-0">
                             <p class="font-medium break-words">{{ one.name }}</p>
                             <p class="text-sm text-muted-foreground">
                                 {{ siteName(one.site_id) }} ·
-                                {{ one.last_seen ? `terakhir mengirim ${one.last_seen}` : 'belum pernah mengirim' }}
+                                {{ one.last_seen ? `terakhir terhubung ${one.last_seen}` : 'belum pernah terhubung' }}
                             </p>
-                        </div>
-                        <ConfirmDialog
-                            :open="removing === one.id"
-                            title="Cabut mesin ini?"
-                            description="Kuncinya tidak berlaku lagi. Absen yang sudah masuk tetap ada."
-                            confirm-label="Cabut"
-                            :processing="removal.processing"
-                            destructive
-                            @update:open="removing = $event ? one.id : null"
-                            @confirm="remove(one.id)"
-                        >
-                            <template #trigger>
-                                <Button size="icon-sm" variant="ghost" :aria-label="`Cabut ${one.name}`">
-                                    <Trash2Icon aria-hidden="true" />
-                                </Button>
+                            <template v-if="one.serial_number">
+                                <p class="text-sm break-all text-muted-foreground">
+                                    SN {{ one.serial_number }} ·
+                                    {{ one.allowed_networks || 'dari jaringan mana saja' }}
+                                </p>
+                                <p v-if="!one.allowed_networks" class="text-sm text-destructive">
+                                    Jaringan tidak dibatasi: siapa pun yang tahu nomor serinya bisa mengirim absen.
+                                </p>
                             </template>
-                        </ConfirmDialog>
+                            <p v-if="one.unknown_pins.length" class="text-sm break-words text-destructive">
+                                PIN belum dikenal: {{ one.unknown_pins.join(', ') }}. Isi PIN karyawan di atas, lalu
+                                tarik ulang log.
+                            </p>
+                            <Button
+                                v-if="one.serial_number"
+                                size="sm"
+                                variant="outline"
+                                class="mt-2"
+                                :disabled="resending.processing"
+                                @click="resend(one.id)"
+                            >
+                                <RefreshCwIcon aria-hidden="true" />
+                                Tarik ulang log
+                            </Button>
+                        </div>
+                        <div class="flex shrink-0 gap-1">
+                            <Button size="icon-sm" variant="ghost" :aria-label="`Atur ${one.name}`" @click="edit(one)">
+                                <Settings2Icon aria-hidden="true" />
+                            </Button>
+                            <ConfirmDialog
+                                :open="removing === one.id"
+                                title="Cabut mesin ini?"
+                                description="Kirimannya tidak diterima lagi. Absen yang sudah masuk tetap ada."
+                                confirm-label="Cabut"
+                                :processing="removal.processing"
+                                destructive
+                                @update:open="removing = $event ? one.id : null"
+                                @confirm="remove(one.id)"
+                            >
+                                <template #trigger>
+                                    <Button size="icon-sm" variant="ghost" :aria-label="`Cabut ${one.name}`">
+                                        <Trash2Icon aria-hidden="true" />
+                                    </Button>
+                                </template>
+                            </ConfirmDialog>
+                        </div>
                     </li>
                 </ul>
             </CardContent>
         </Card>
+        <MachineSettingsDialog
+            :name="editedName"
+            :form="settings"
+            :open="editing !== null"
+            @update:open="editing = $event ? editing : null"
+            @save="saveSettings"
+        />
     </div>
 </template>

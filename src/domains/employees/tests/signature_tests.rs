@@ -179,6 +179,38 @@ async fn a_template_takes_only_the_placeholders_that_can_be_filled(app: Applicat
 }
 
 #[laravel::test(app = create_with_provider)]
+async fn pay_and_an_offers_last_day_are_only_filled_for_an_offer(app: Application) {
+    common::in_tenant("maju-jaya", async || {
+        let platform = platform();
+        let _fake = platform.serve();
+        let budi = hr(&app, &platform).await;
+        let (_, employee) = employee(&app, &platform).await;
+        // A template for offers is kept like any other.
+        template(&app, &budi, "Gaji {{salary}} sampai {{offer_expires_on}}")
+            .await
+            .assert_redirect();
+        let id = common::in_tenant("maju-jaya", async || {
+            crate::domains::employees::records::DocumentTemplate::all()
+                .await
+                .unwrap()[0]
+                .id
+        })
+        .await;
+
+        let answer = budi
+            .post(
+                &app,
+                format!("/employees/{employee}/signature-requests"),
+                json!({ "template": id }),
+            )
+            .await;
+        answer.assert_invalid_messages(&[("template", "Gaji"), ("template", "Batas jawaban offer")]);
+        assert!(requests().await.is_empty());
+    })
+    .await;
+}
+
+#[laravel::test(app = create_with_provider)]
 async fn hr_signs_and_sends_and_then_the_employee_signs(app: Application) {
     common::in_tenant("maju-jaya", async || {
         let platform = platform();

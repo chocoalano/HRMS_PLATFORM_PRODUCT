@@ -5,6 +5,7 @@ use laravel::db::{self, Builder};
 use crate::domains::employees::domain::Account;
 use crate::domains::employees::domain::repositories::AccountDirectory;
 use crate::shared::auth::User;
+use crate::shared::auth::access;
 use crate::shared::tenancy::{Tenant, TenantScope, TenantUser};
 
 pub struct PostgresAccountDirectory;
@@ -38,6 +39,12 @@ impl AccountDirectory for PostgresAccountDirectory {
             .await?;
 
         Ok(accounts(users))
+    }
+
+    async fn may_be_told(&self, scope: TenantScope, user_id: u64) -> laravel::Result<bool> {
+        let shut_out = access::shut_out(scope, vec![user_id]).await?;
+
+        Ok(!shut_out.contains(&user_id) && self.is_member(scope, user_id).await?)
     }
 
     async fn is_member(&self, scope: TenantScope, user_id: u64) -> laravel::Result<bool> {

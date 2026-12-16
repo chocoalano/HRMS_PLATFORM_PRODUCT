@@ -1,11 +1,15 @@
 //! The rows of attendance's tables. Only repositories read and write them.
 
 use laravel::crypt::Encrypted;
+use laravel::db::Json;
 use laravel::model::model;
 use laravel::time::Timestamp;
 use laravel::time::civil::Date;
 
-use crate::domains::attendance::domain::{CorrectionStatus, Direction, Review, Source, SwapStatus, Zone};
+use crate::domains::attendance::domain::{
+    AccessPoint, CorrectionStatus, Direction, FacePolicy, FaceStatus, LogMapping, NetworkRule, Review, Source,
+    SwapStatus, Zone,
+};
 
 #[model]
 pub struct AttendanceSite {
@@ -17,7 +21,20 @@ pub struct AttendanceSite {
     pub longitude: f64,
     pub radius_m: i32,
     pub zone: Zone,
+    pub allowed_networks: Option<String>,
+    pub wifi_networks: Option<Json<Vec<AccessPoint>>>,
+    #[default]
+    pub network_rule: NetworkRule,
     pub archived_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+#[model]
+pub struct AttendanceNetworkSetting {
+    pub id: u64,
+    pub tenant_id: u64,
+    pub allowed_networks: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -86,6 +103,13 @@ pub struct Punch {
     pub unscheduled: bool,
     pub low_accuracy: bool,
     pub mocked: bool,
+    pub ip: Option<String>,
+    pub wifi_ssid: Option<String>,
+    pub wifi_bssid: Option<String>,
+    pub on_network: Option<bool>,
+    pub kiosk_id: Option<u64>,
+    pub face_status: Option<FaceStatus>,
+    pub face_similarity: Option<f64>,
     pub reason: Option<String>,
     pub review: Review,
     pub reviewed_by_sub: Option<String>,
@@ -129,6 +153,15 @@ pub struct AttendanceMachine {
     pub secret: Encrypted<String>,
     pub last_seen_at: Option<Timestamp>,
     pub archived_at: Option<Timestamp>,
+    pub serial_number: Option<String>,
+    pub allowed_networks: Option<String>,
+    #[default]
+    pub reads_status: bool,
+    pub upload_stamp: Option<String>,
+    pub unknown_pins: Option<Json<Vec<String>>>,
+    pub clock_set_at: Option<Timestamp>,
+    #[default]
+    pub resend_asked: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -139,6 +172,16 @@ pub struct MachinePin {
     pub tenant_id: u64,
     pub employee_id: u64,
     pub pin: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+#[model]
+pub struct MachineLogProfile {
+    pub id: u64,
+    pub tenant_id: u64,
+    pub name: String,
+    pub mapping: Json<LogMapping>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -178,6 +221,55 @@ pub struct WorkCalendarSetting {
     pub id: u64,
     pub tenant_id: u64,
     pub week_days: i32,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+#[model]
+pub struct KioskDevice {
+    pub id: u64,
+    pub tenant_id: u64,
+    pub site_id: u64,
+    pub name: String,
+    #[default]
+    pub face_policy: FacePolicy,
+    pub last_seen_at: Option<Timestamp>,
+    pub archived_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+#[model(table = "face_references")]
+pub struct FaceReferenceRow {
+    pub id: u64,
+    pub tenant_id: u64,
+    pub employee_id: u64,
+    pub provider: String,
+    #[serde(skip)]
+    pub reference: Encrypted<String>,
+    pub consented_by_sub: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+/// Which company a kiosk belongs to, by what its token hashes to, in the central database.
+#[model(connection = "postgres")]
+pub struct KioskToken {
+    pub id: u64,
+    pub token_hash: String,
+    pub tenant_id: u64,
+    pub kiosk_id: u64,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+/// Which company a serial number belongs to, in the central database.
+#[model(connection = "postgres")]
+pub struct AttendanceDevice {
+    pub id: u64,
+    pub serial_number: String,
+    pub tenant_id: u64,
+    pub machine_id: u64,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

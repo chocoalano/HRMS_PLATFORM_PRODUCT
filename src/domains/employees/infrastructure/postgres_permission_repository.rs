@@ -7,6 +7,7 @@ use crate::domains::employees::domain::repositories::PermissionRepository;
 use crate::domains::employees::domain::{Account, Member};
 use crate::shared::auth::User;
 use crate::shared::auth::access;
+use crate::shared::tenancy::branch_access::Seen;
 use crate::shared::tenancy::{Tenant, TenantUser};
 
 pub struct PostgresPermissionRepository;
@@ -39,6 +40,15 @@ impl PermissionRepository for PostgresPermissionRepository {
         let holders = access::holders(tenant, permission).await?;
 
         Ok(holders.into_iter().map(Account::from).collect())
+    }
+
+    async fn holding_anywhere(&self, tenant: &Tenant, permission: &str) -> laravel::Result<Vec<(Account, Seen)>> {
+        let holders = access::holders_anywhere(tenant, permission).await?;
+
+        Ok(holders
+            .into_iter()
+            .map(|holder| (Account::from(holder.user), holder.sees))
+            .collect())
     }
 
     async fn prepare(&self, tenant: &Tenant) -> laravel::Result<()> {

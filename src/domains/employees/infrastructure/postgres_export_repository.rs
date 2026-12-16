@@ -45,6 +45,16 @@ impl ExportRequestRepository for PostgresExportRepository {
         Ok(rows.into_iter().map(entity).collect())
     }
 
+    async fn pending(&self, scope: TenantScope) -> laravel::Result<Vec<IdentityRequest>> {
+        let rows = Row::query()
+            .filter(Row::tenant_id.eq(scope.id()) & Row::decision.eq(Decision::Pending))
+            .order_by(Row::id.asc())
+            .get()
+            .await?;
+
+        Ok(rows.into_iter().map(entity).collect())
+    }
+
     async fn decide(
         &self,
         scope: TenantScope,

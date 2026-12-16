@@ -3,12 +3,11 @@ import { Badge } from '@/shared/components/ui/badge';
 import { Button } from '@/shared/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/shared/components/ui/card';
 import { Spinner } from '@/shared/components/ui/spinner';
+import { formatDateTime } from '@/shared/lib/format';
 import type { KeptPunch } from '../composables/punchStore';
 
 defineProps<{ waiting: KeptPunch[]; sending: boolean }>();
 defineEmits<{ send: []; discard: [key: string] }>();
-
-const made = new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeStyle: 'short' });
 </script>
 
 <template>
@@ -29,7 +28,7 @@ const made = new Intl.DateTimeFormat('id-ID', { dateStyle: 'medium', timeStyle: 
                     <div class="min-w-0">
                         <p class="font-medium">
                             {{ one.direction === 'in' ? 'Masuk' : 'Pulang' }},
-                            {{ made.format(new Date(one.device_at)) }}
+                            {{ formatDateTime(one.device_at) }}
                         </p>
                         <p v-if="one.error" class="text-sm break-words text-destructive">{{ one.error }}</p>
                     </div>

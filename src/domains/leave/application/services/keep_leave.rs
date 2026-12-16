@@ -10,10 +10,11 @@ use crate::domains::leave::application::ports::{Journal, Ports};
 use crate::domains::leave::domain::repositories::LeaveRepository;
 use crate::domains::leave::domain::{
     Accrual, AuditAction, AuditEntry, Days, EntryKind, LeaveRefusal, LeaveType, LedgerEntry, TypeDetails,
-    default_types, ineligibility, today,
+    default_types, ineligibility,
 };
 use crate::domains::organization::{People as _, Ports as _};
 use crate::shared::auth::User;
+use crate::shared::tenancy;
 use crate::shared::tenancy::branch_access;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
@@ -79,7 +80,7 @@ pub async fn save_type(
 
 /// Says from when the calendar's terms hold: kept while they stay, set afresh when they change.
 fn date_terms(details: &mut TypeDetails, before: Option<&TypeDetails>, from_next: bool) -> laravel::Result<()> {
-    let on = today();
+    let on = tenancy::today();
     if !details.has_balance {
         details.accrual = Accrual::Manual;
         details.carry_max = None;
@@ -174,7 +175,7 @@ pub async fn grant(ports: &impl Ports, tenant: &Tenant, actor: &User, asked: Gra
     if ids.is_empty() || ids.iter().any(|id| !people.contains_key(id)) {
         return Ok(Err(LeaveRefusal::UnknownEmployee));
     }
-    let today = today();
+    let today = tenancy::today();
     // Days taken away are a correction, so eligibility does not stand in the way.
     let eligible: Vec<u64> = ids
         .iter()

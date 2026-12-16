@@ -105,6 +105,7 @@ impl ApprovalRepository for PostgresApprovalRepository {
             detail: request.detail.chars().take(1000).collect::<String>(),
             evidence_url: request.evidence_url,
             checks: Some(db::Json(request.checks)),
+            adjustable_amount: request.adjustable,
             state: State::Pending,
             rule_version: i32::try_from(terms.version).unwrap_or_default(),
             hours: terms.hours.map(i32::from),

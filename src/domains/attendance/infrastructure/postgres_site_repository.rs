@@ -1,10 +1,10 @@
 //! Sites and assignments in PostgreSQL.
 
-use laravel::db;
+use laravel::db::{self, Json};
 use laravel::model::{create, update};
 use laravel::time::civil::Date;
 
-use super::records::{AttendanceSite, SiteAssignment};
+use super::records::{AttendanceNetworkSetting, AttendanceSite, SiteAssignment};
 use crate::domains::attendance::domain::repositories::SiteRepository;
 use crate::domains::attendance::domain::{Assignment, Site, SiteDetails};
 use crate::shared::tenancy::TenantScope;
@@ -42,6 +42,9 @@ impl SiteRepository for PostgresSiteRepository {
             longitude: details.point.longitude,
             radius_m: details.radius_m.cast_signed(),
             zone: details.zone,
+            allowed_networks: Some(details.network.addresses),
+            wifi_networks: Some(Json(details.network.wifi)),
+            network_rule: details.network.rule,
         })
         .await?;
 
@@ -57,6 +60,9 @@ impl SiteRepository for PostgresSiteRepository {
             longitude: details.point.longitude,
             radius_m: details.radius_m.cast_signed(),
             zone: details.zone,
+            allowed_networks: Some(details.network.addresses.clone()),
+            wifi_networks: Some(Json(details.network.wifi.clone())),
+            network_rule: details.network.rule,
         })
         .await?;
 
@@ -69,6 +75,40 @@ impl SiteRepository for PostgresSiteRepository {
             archived_at: Some(laravel::now().timestamp()),
         })
         .await?;
+
+        Ok(())
+    }
+
+    async fn company_networks(&self, scope: TenantScope) -> laravel::Result<String> {
+        let row = AttendanceNetworkSetting::query()
+            .filter(AttendanceNetworkSetting::tenant_id.eq(scope.id()))
+            .first()
+            .await?;
+
+        Ok(row.and_then(|row| row.allowed_networks).unwrap_or_default())
+    }
+
+    async fn set_company_networks(&self, scope: TenantScope, addresses: &str) -> laravel::Result<()> {
+        let held = AttendanceNetworkSetting::query()
+            .filter(AttendanceNetworkSetting::tenant_id.eq(scope.id()))
+            .first()
+            .await?;
+        match held {
+            Some(held) => {
+                let row = AttendanceNetworkSetting::id.eq(held.id);
+                update!(AttendanceNetworkSetting::query().filter(row) {
+                    allowed_networks: Some(addresses.to_owned()),
+                })
+                .await?;
+            }
+            None => {
+                create!(AttendanceNetworkSetting {
+                    tenant_id: scope.id(),
+                    allowed_networks: Some(addresses.to_owned()),
+                })
+                .await?;
+            }
+        }
 
         Ok(())
     }

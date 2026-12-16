@@ -20,7 +20,7 @@ const AFTER_MINUTES: i64 = 30;
 pub async fn run(ports: &impl Ports, tenant: &Tenant) -> laravel::Result<usize> {
     let scope = TenantScope::of(tenant);
     let now = laravel::now().timestamp();
-    let today = Zone::Wib.date(now);
+    let today = crate::shared::tenancy::date_of(now);
     // A day on each side, for night shifts and for the zones ahead.
     let (from, to) = (today.yesterday()?, today.tomorrow()?);
     let entries = ports.rosters().entries(scope, from, to).await?;
@@ -46,7 +46,7 @@ pub async fn run(ports: &impl Ports, tenant: &Tenant) -> laravel::Result<usize> 
             .iter()
             .filter(|one| one.employee_id == person.id && one.holds_on(entry.work_date))
             .find_map(|one| sites.iter().find(|site| site.id == one.site_id))
-            .map_or(Zone::Wib, |site| site.details.zone);
+            .map_or(Zone::fallback(), |site| site.details.zone);
         let (start, end) = hours.bounds(entry.work_date, zone)?;
         // A morning off moves what is due to the middle of the shift.
         let start = if excuses.late_start(person.id, entry.work_date) {
@@ -110,7 +110,7 @@ async fn tell(
     let Some(user_id) = person.and_then(|person| person.user_id) else {
         return Ok(());
     };
-    if let Some(sub) = ports.outreach().sub_of(user_id).await? {
+    if let Some(sub) = ports.outreach().sub_of(tenant, user_id).await? {
         ports.outreach().notify(tenant, &sub, key, title, link).await?;
     }
 

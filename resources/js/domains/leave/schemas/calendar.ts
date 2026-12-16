@@ -1,3 +1,5 @@
+import { zonedParts } from '@/shared/lib/format';
+
 import type { CalendarAway } from '../types';
 
 export const relationLabels = { self: 'Anda', manager: 'Atasan', peer: 'Rekan', report: 'Bawahan' };
@@ -6,8 +8,9 @@ const monthName = new Intl.DateTimeFormat('id-ID', { month: 'long', year: 'numer
 
 /** Three months back to nine ahead, and the one on screen if it lies outside them. */
 export function monthOptions(shown: string, now = new Date()): { value: string; label: string }[] {
+    const here = zonedParts(now);
     const months = Array.from({ length: 13 }, (_, index) =>
-        new Date(Date.UTC(now.getFullYear(), now.getMonth() - 3 + index, 1)).toISOString().slice(0, 7),
+        new Date(Date.UTC(here.year, here.month - 1 - 3 + index, 1)).toISOString().slice(0, 7),
     );
     const listed = months.includes(shown) ? months : [...months, shown].sort();
 

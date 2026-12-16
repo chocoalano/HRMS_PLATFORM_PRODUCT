@@ -15,8 +15,8 @@ use crate::shared::auth::User;
 use crate::shared::auth::access::{self, permission};
 use crate::shared::notifications::InAppNotification;
 use crate::shared::tenancy::Tenant;
-use crate::testing::fixtures::workforce::told_to;
-use crate::testing::fixtures::{self as common, create, platform, sign_in, tenant_id};
+use crate::testing::fixtures::workforce::{suspends, told_to};
+use crate::testing::fixtures::{self as common, create, platform, sign_in, sso_tenant, tenant_id};
 
 const HR: [&str; 4] = [
     permission::EMPLOYEES_VIEW,
@@ -519,4 +519,127 @@ async fn turnover_counts_who_joined_and_who_left(app: Application) {
         months[11],
         serde_json::json!({ "month": "2026-12", "joined": 1, "left": 1, "headcount": 2, "rate": 50.0 })
     );
+}
+
+#[laravel::test(app = create)]
+async fn a_request_nobody_else_may_approve_reaches_whoever_manages_access(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let hr = Hr::with(&app, &platform, &HR).await;
+    approver(&app, &platform, &[permission::PERMISSIONS_MANAGE]).await;
+
+    hr.ask(&app, &[("purpose", PURPOSE), ("format", "csv"), ("status", "active")])
+        .await
+        .assert_redirect();
+
+    let told = told_to("sub-sari").await;
+    assert_eq!(told.len(), 1);
+    assert!(told[0].0.starts_with("Belum ada yang bisa memutuskan"), "{}", told[0].0);
+}
+
+async fn grant(sub: &str, permissions: &[&str]) {
+    common::in_tenant("maju-jaya", async || {
+        let user = User::first_where(User::sub.eq(sub)).await.unwrap().unwrap();
+        let permissions: Vec<String> = permissions.iter().map(|name| (*name).to_owned()).collect();
+        access::sync_access(&user, &local_tenant().await, &[], &permissions)
+            .await
+            .unwrap();
+    })
+    .await;
+}
+
+/// Dewi works in Maju Jaya, holding nothing yet. Unlike Sari, she does not administer it.
+async fn dewi(app: &Application, platform: &FakePlatform) {
+    platform
+        .person("sub-dewi", "Dewi Lestari", "dewi@example.test")
+        .grant("sub-dewi", vec![sso_tenant("maju-jaya", "user")]);
+    let cookies = sign_in(app, platform, "sub-dewi").await;
+    app.get("/dashboard").with_cookies_from(&cookies).await.assert_ok();
+}
+
+async fn links_of(sub: &str) -> Vec<Option<String>> {
+    let sub = sub.to_owned();
+    common::in_tenant("maju-jaya", async || {
+        InAppNotification::query()
+            .filter(InAppNotification::user_sub.eq(sub))
+            .order_by(InAppNotification::id.asc())
+            .get()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|notice| notice.link)
+            .collect()
+    })
+    .await
+}
+
+const CSV: [(&str, &str); 3] = [("purpose", PURPOSE), ("format", "csv"), ("status", "active")];
+
+#[laravel::test(app = create)]
+async fn someone_who_may_approve_only_since_is_told_of_the_waiting_request(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let hr = Hr::with(&app, &platform, &HR).await;
+    dewi(&app, &platform).await;
+    hr.ask(&app, &CSV).await.assert_redirect();
+
+    app.command("employees:chase").await.assert_successful();
+    assert!(told_to("sub-dewi").await.is_empty());
+
+    grant("sub-dewi", &HR).await;
+    app.command("employees:chase").await.assert_successful();
+    app.command("employees:chase").await.assert_successful();
+
+    let told = told_to("sub-dewi").await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].0.contains(PURPOSE), "{}", told[0].0);
+    assert_eq!(links_of("sub-dewi").await, [Some("/employee-reports".to_owned())]);
+    // Whoever asked is not asked to approve it.
+    assert!(told_to("sub-budi").await.is_empty());
+}
+
+#[laravel::test(app = create)]
+async fn whoever_manages_access_is_asked_once_they_take_the_permission(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let hr = Hr::with(&app, &platform, &HR).await;
+    let sari = approver(&app, &platform, &[permission::PERMISSIONS_MANAGE]).await;
+    hr.ask(&app, &CSV).await.assert_redirect();
+
+    grant("sub-sari", &HR).await;
+    app.command("employees:chase").await.assert_successful();
+
+    // Told that it was stuck, and now that it is theirs to decide.
+    let told = told_to("sub-sari").await;
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert!(!told[1].0.starts_with("Belum ada"), "{}", told[1].0);
+    assert_eq!(
+        links_of("sub-sari").await,
+        [Some("/people".to_owned()), Some("/employee-reports".to_owned())]
+    );
+
+    let request = requests().await[0].id;
+    sari.decide(&app, request, "0").await.assert_redirect();
+
+    assert!(told_to("sub-sari").await.iter().all(|(_, dealt)| *dealt));
+}
+
+#[laravel::test(app = create)]
+async fn a_request_decided_or_no_longer_collectable_is_not_brought_up(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let hr = Hr::with(&app, &platform, &HR).await;
+    let sari = approver(&app, &platform, &HR).await;
+    dewi(&app, &platform).await;
+    hr.ask(&app, &CSV).await.assert_redirect();
+    let decided = requests().await[0].id;
+    sari.decide(&app, decided, "0").await.assert_redirect();
+    hr.ask(&app, &CSV).await.assert_redirect();
+    // The one who asked may no longer sign in, so there is nobody to hand the file to.
+    suspends("sub-budi").await;
+
+    grant("sub-dewi", &HR).await;
+    app.command("employees:chase").await.assert_successful();
+
+    assert!(told_to("sub-dewi").await.is_empty());
 }

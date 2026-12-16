@@ -4,12 +4,12 @@ use std::collections::{HashMap, HashSet};
 
 use laravel::db;
 use laravel::model::update;
-use laravel::time::tz::TimeZone;
 
 use super::records::{Employee, EmploymentChange};
 use crate::domains::employees::domain::EmployeeStatus;
 use crate::domains::organization::{Answering, Field, People, Person};
 use crate::shared::auth::User;
+use crate::shared::tenancy;
 use crate::shared::tenancy::TenantScope;
 
 pub struct OrgPeople;
@@ -61,7 +61,7 @@ impl People for OrgPeople {
                         // Someone set back to work by a direct edit has not left either.
                         .filter(|change| change.movement.ends().is_some() && EmployeeStatus::has_left(row.status))
                         .map(|change| change.effective_date)
-                        .or_else(|| row.deleted_at.map(|at| TimeZone::UTC.to_datetime(at).date())),
+                        .or_else(|| row.deleted_at.map(tenancy::date_of)),
                     employment_type: latest
                         .get(&row.id)
                         .map(|change| change.employment_type.as_str().to_owned()),

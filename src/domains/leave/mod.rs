@@ -43,7 +43,7 @@ mod domain {
     };
     pub use policies::{
         BACKDATE_DAYS, Due, Ineligible, available, clashes, default_types, due, expiring, ineligibility, monthly_share,
-        months_of_service, overlaps, today, working_days,
+        months_of_service, overlaps, working_days,
     };
 }
 
@@ -76,7 +76,7 @@ pub use domain::repositories::LeaveRepository;
 pub use domain::{
     Accrual, CollectiveDay, Days, Due, EntryKind, Ineligible, LeaveRefusal, LeaveRequest, LeaveStatus, LeaveType,
     LedgerEntry, Portion, TypeDetails, available, clashes, default_types, due, expiring, ineligibility, monthly_share,
-    months_of_service, overlaps, today, working_days,
+    months_of_service, overlaps, working_days,
 };
 pub use infrastructure::time_off::LeaveTimeOff;
 

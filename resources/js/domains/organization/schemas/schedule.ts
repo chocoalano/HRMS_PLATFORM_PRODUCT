@@ -1,19 +1,21 @@
-/** The time an announcement goes out: chosen on the writer's own clock, sent as one instant. */
+import { instantInZone, zonedParts } from '@/shared/lib/format';
+
+/** The time an announcement goes out: chosen on the company's clock, sent as one instant. */
 const pad = (value: number) => String(value).padStart(2, '0');
 
 export function scheduledInstant(date: string, time: string): string {
-    return date && time ? new Date(`${date}T${time}:00`).toISOString() : '';
+    return date && time ? instantInZone(date, time).toISOString() : '';
 }
 
 export function localParts(instant: string | null): { date: string; time: string } {
     if (!instant) {
         return { date: '', time: '' };
     }
-    const at = new Date(instant);
+    const at = zonedParts(new Date(instant));
 
     return {
-        date: `${at.getFullYear()}-${pad(at.getMonth() + 1)}-${pad(at.getDate())}`,
-        time: `${pad(at.getHours())}:${pad(at.getMinutes())}`,
+        date: `${at.year}-${pad(at.month)}-${pad(at.day)}`,
+        time: `${pad(at.hour)}:${pad(at.minute)}`,
     };
 }
 

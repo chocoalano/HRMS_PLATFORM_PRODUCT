@@ -1,6 +1,5 @@
 use std::collections::HashMap;
 
-use laravel::time::Dates;
 use laravel::time::civil::Date;
 use serde_json::{Map, Value, json};
 
@@ -13,6 +12,7 @@ use crate::domains::employees::domain::{
 use crate::shared::auth::User;
 use crate::shared::files::pdf::{self, Paper};
 use crate::shared::files::spreadsheet::{self, safe_cell};
+use crate::shared::tenancy;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
 #[derive(Clone, Copy)]
@@ -124,7 +124,7 @@ fn printed(rows: &[Vec<String>], actor: &User, purpose: &str) -> Vec<u8> {
         "RAHASIA. Diekspor oleh {} ({}) pada {}. Keperluan: {purpose}",
         actor.name,
         actor.email,
-        laravel::now().format("%d-%m-%Y %H:%M %Z"),
+        tenancy::stamp(laravel::now().timestamp()),
     );
     let heading: Vec<String> = [notice, String::new()].into_iter().chain(head).collect();
 

@@ -4,9 +4,10 @@ use serde_json::json;
 
 use crate::domains::leave::application::ports::{Journal, Ports};
 use crate::domains::leave::domain::repositories::LeaveRepository;
-use crate::domains::leave::domain::{AuditAction, AuditEntry, LedgerEntry, due, ineligibility, today};
+use crate::domains::leave::domain::{AuditAction, AuditEntry, LedgerEntry, due, ineligibility};
 use crate::domains::organization::{People as _, Ports as _};
 use crate::shared::auth::User;
+use crate::shared::tenancy;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
 /// Writes what is owed and not yet written, and returns how many movements that was. Running it
@@ -21,7 +22,7 @@ pub async fn run(ports: &impl Ports, tenant: &Tenant, actor: Option<&User>) -> l
     if types.is_empty() {
         return Ok(0);
     }
-    let on = today();
+    let on = tenancy::today();
     let mut written = vec![0_u32; types.len()];
     for person in ports.organization().people().all(scope).await? {
         if person.has_left {

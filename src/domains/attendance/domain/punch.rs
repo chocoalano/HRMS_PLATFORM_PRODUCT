@@ -5,7 +5,8 @@ use laravel::time::civil::Date;
 use laravel::time::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 
-use super::{Point, PunchRefusal, Site, distance_m};
+use super::day::UNSCHEDULED_HOURS;
+use super::{Connection, FaceEvidence, Point, PunchRefusal, Site, distance_m};
 
 /// Worse than this, what the device says of its place proves little.
 pub const LOW_ACCURACY_M: f64 = 100.0;
@@ -50,6 +51,8 @@ pub enum Source {
     Offline,
     /// Recorded by an attendance machine.
     Machine,
+    /// Tapped in at a kiosk shared by the people of a site.
+    Kiosk,
 }
 
 /// Whether someone has to look at it, and what they said.
@@ -86,11 +89,29 @@ pub struct Punch {
     pub unscheduled: bool,
     pub low_accuracy: bool,
     pub mocked: bool,
+    pub connection: Connection,
+    /// None when nothing was asked of the network.
+    pub on_network: Option<bool>,
+    /// The kiosk it was made at.
+    pub kiosk_id: Option<u64>,
+    /// What came of the face, for a punch made at a kiosk.
+    pub face: Option<FaceEvidence>,
     pub reason: Option<String>,
     pub review: Review,
     pub selfie_path: Option<String>,
     /// Sent by the client, so that sending again does not punch again.
     pub client_key: String,
+}
+
+impl Punch {
+    /// A machine reports taps as they are made, so an arrival without a shift is not yet one on its
+    /// own: its departure may still come. Nobody is asked about it until it no longer can.
+    pub fn awaits_departure(&self, now: Timestamp) -> bool {
+        self.source == Source::Machine
+            && self.direction == Direction::In
+            && self.roster_entry_id.is_none()
+            && now.as_second() - self.received_at.as_second() < UNSCHEDULED_HOURS * 3600
+    }
 }
 
 /// Which of someone's sites a place is held against.
@@ -100,6 +121,8 @@ pub struct Judged<'a> {
     pub distance_m: u32,
     /// Beyond every site that would have to take them.
     pub outside: bool,
+    /// The assignment holds them to no place, so to no network either.
+    pub flexible: bool,
 }
 
 /// The nearest site that accepts the place; failing that, the nearest of all. A flexible
@@ -115,6 +138,7 @@ pub fn judge<'a>(places: &[(&'a Site, bool)], at: Point) -> Option<Judged<'a>> {
                 site,
                 distance_m: away,
                 outside: !flexible && away > site.details.radius_m,
+                flexible,
             }
         })
         .min_by_key(|judged| (judged.outside, judged.distance_m))

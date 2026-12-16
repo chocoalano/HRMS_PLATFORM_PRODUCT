@@ -5,7 +5,7 @@
 use std::collections::HashMap;
 
 use laravel::db;
-use laravel::time::{Dates, Timestamp, ToSpan};
+use laravel::time::{Timestamp, ToSpan};
 use serde_json::{Value, json};
 
 use crate::domains::employees::application::commands::EmployeeFilters;
@@ -20,6 +20,7 @@ use crate::domains::employees::domain::{
 use crate::shared::auth::User;
 use crate::shared::auth::access::permission;
 use crate::shared::files::spreadsheet::{self, safe_cell};
+use crate::shared::tenancy;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
 const HEADER: [&str; 10] = [
@@ -39,6 +40,11 @@ const LISTED: u64 = 10;
 /// Where the requests are decided and the files taken.
 const PAGE: &str = "/employee-reports";
 
+/// Where the notice of a request that waits is kept.
+fn waiting_key(id: u64) -> String {
+    format!("identity-export:{id}")
+}
+
 /// Those who may approve: everyone, besides the asker, who could have asked.
 pub async fn approvers(ports: &impl Ports, tenant: &Tenant, except_sub: &str) -> laravel::Result<Vec<Account>> {
     let permissions = ports.permissions();
@@ -55,7 +61,6 @@ pub async fn approvers(ports: &impl Ports, tenant: &Tenant, except_sub: &str) ->
 /// Records the request and puts it in the bell of everyone who may approve it.
 pub async fn request(ports: &impl Ports, tenant: &Tenant, actor: &User, wanted: Wanted) -> laravel::Result<()> {
     let scope = TenantScope::of(tenant);
-    let approvers = approvers(ports, tenant, &actor.sub).await?;
 
     db::transaction(async |_| {
         let request = ports.export_requests().add(scope, &actor.sub, &wanted).await?;
@@ -68,18 +73,46 @@ pub async fn request(ports: &impl Ports, tenant: &Tenant, actor: &User, wanted: 
             json!({}),
         )
         .await?;
-        let title = format!("{} meminta export data identitas: {}", actor.name, wanted.purpose);
-        for approver in &approvers {
-            let key = format!("identity-export:{}", request.id);
-            ports
-                .notices()
-                .in_app(tenant, &approver.sub, &key, &title, PAGE)
-                .await?;
-        }
 
-        Ok(())
+        ask(ports, tenant, &actor.name, &request).await
     })
     .await
+}
+
+/// Asks whoever may approve only since it was made. One whose asker may no longer be told of
+/// anything is left be: there is nobody to hand the file to.
+pub async fn chase(ports: &impl Ports, tenant: &Tenant) -> laravel::Result<()> {
+    let scope = TenantScope::of(tenant);
+    let accounts = ports.accounts();
+    for request in ports.export_requests().pending(scope).await? {
+        let Some(asker) = accounts.by_sub(&request.requested_by_sub).await? else {
+            continue;
+        };
+        if accounts.may_be_told(scope, asker.id).await? {
+            ask(ports, tenant, &asker.name, &request).await?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Puts a waiting request in the bell of those who may approve it now, once each. With nobody who
+/// may, whoever manages access is told.
+async fn ask(ports: &impl Ports, tenant: &Tenant, asker: &str, request: &IdentityRequest) -> laravel::Result<()> {
+    let title = format!("{asker} meminta export data identitas: {}", request.wanted.purpose);
+    let key = waiting_key(request.id);
+    let approvers = approvers(ports, tenant, &request.requested_by_sub).await?;
+    for approver in &approvers {
+        ports
+            .notices()
+            .in_app(tenant, &approver.sub, &key, &title, Some(PAGE))
+            .await?;
+    }
+    if approvers.is_empty() {
+        ports.notices().stuck(tenant, &key, &title).await?;
+    }
+
+    Ok(())
 }
 
 /// What came of deciding a request.
@@ -125,11 +158,12 @@ pub async fn decide(
             return Ok(Decided::AlreadyDecided);
         }
         record(ports, tenant, actor, action, &request, json!({})).await?;
-        let key = format!("identity-export:{id}:{word}");
+        ports.notices().settled(tenant, &waiting_key(id)).await?;
+        let key = format!("{}:{word}", waiting_key(id));
         let title = format!("Permintaan export data identitas Anda {word} oleh {}.", actor.name);
         ports
             .notices()
-            .in_app(tenant, &request.requested_by_sub, &key, &title, PAGE)
+            .in_app(tenant, &request.requested_by_sub, &key, &title, Some(PAGE))
             .await?;
 
         Ok(Decided::Done)
@@ -178,7 +212,7 @@ pub async fn take(ports: &impl Ports, tenant: &Tenant, actor: &User, id: u64) ->
         "RAHASIA. Diekspor oleh {} ({}) pada {}. Keperluan: {}",
         actor.name,
         actor.email,
-        laravel::now().format("%d-%m-%Y %H:%M %Z"),
+        tenancy::stamp(laravel::now().timestamp()),
         request.wanted.purpose,
     ));
     let mut rows = vec![notice, HEADER.iter().map(|name| (*name).to_owned()).collect()];
