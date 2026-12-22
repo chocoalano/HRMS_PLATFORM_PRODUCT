@@ -1,5 +1,9 @@
 /** What the cash advance schemas say about months, terms and what an advance waits for. */
-import { describe, expect, it } from 'vite-plus/test';
+import { describe, expect, it, vi } from 'vite-plus/test';
+import { createSSRApp, h } from 'vue';
+import { renderToString } from 'vue/server-renderer';
+
+import { useRequest } from '../composables/useCashAdvance';
 
 import {
     bpsOfPercent,
@@ -12,6 +16,40 @@ import {
     splitOf,
     termsOf,
 } from '../schemas/labels';
+import CashAdvancePage from './cash-advance/Index.vue';
+
+const sent = vi.hoisted(() => [] as Record<string, unknown>[]);
+
+vi.mock('@inertiajs/vue3', async () => {
+    const { defineComponent, reactive } = await import('vue');
+    const nothing = defineComponent({ setup: () => () => null });
+
+    return {
+        Head: nothing,
+        Link: nothing,
+        usePage: () => ({ flash: {}, props: { errors: {} } }),
+        router: {},
+        useForm: (fields: Record<string, unknown>) => {
+            let shape = (data: Record<string, unknown>) => data;
+            const form: Record<string, any> = reactive({
+                ...fields,
+                errors: {},
+                clearErrors: () => {},
+                reset: () => {},
+                transform(next: typeof shape) {
+                    shape = next;
+
+                    return form;
+                },
+            });
+            const send = () => sent.push(shape(Object.fromEntries(Object.keys(fields).map((key) => [key, form[key]]))));
+            form.post = send;
+            form.put = send;
+
+            return form;
+        },
+    };
+});
 
 describe('a payroll month', () => {
     it('is named in Indonesian', () => {
@@ -130,5 +168,52 @@ describe('what an advance waits for', () => {
         for (const status of ['pending', 'rejected', 'cancelled', 'settled'] as const) {
             expect(nextOf(status, rows)).toBeNull();
         }
+    });
+});
+
+describe('a sum typed with thousands dots, as the page shows it', () => {
+    it('is sent as the whole number it is', () => {
+        const request = useRequest('t-1');
+        request.form.principal = 'Rp 1.500.000';
+        request.ask();
+
+        expect(sent.at(-1)).toMatchObject({ principal: '1500000' });
+    });
+});
+
+describe('what may still be borrowed', () => {
+    const page = async (available: number | null) => {
+        const props = {
+            tenant: 't-1',
+            linked: true,
+            advances: [],
+            available,
+            book: [],
+            policy: {
+                ceiling_months: 3,
+                max_tenor: 12,
+                max_open: 1,
+                min_service_months: 3,
+                deduction_percent: 50,
+                interest_bps_per_year: 0,
+                max_interest_bps: 2400,
+            },
+            outstanding: 0,
+            can: { keep: false, policy: false },
+        };
+        const app = createSSRApp({ render: () => h(CashAdvancePage, props) });
+
+        return (await renderToString(app)).replace(/\u00a0/g, ' ');
+    };
+
+    it('is told beside the amount, and the ceiling is said to cover all that is unpaid', async () => {
+        const said = await page(6_000_000);
+
+        expect(said).toContain('Masih bisa dipinjam: Rp 6.000.000.');
+        expect(said).toContain('dihitung bersama kasbon yang belum lunas');
+    });
+
+    it('is left out while it is not known', async () => {
+        expect(await page(null)).not.toContain('Masih bisa dipinjam');
     });
 });

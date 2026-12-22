@@ -5,13 +5,15 @@ use laravel::prelude::*;
 use laravel::time::civil::Date;
 use laravel::validation::{ValidatesRequest, invalid};
 
-use crate::domains::ats::application::commands::{Consenting, Drafting, Move, Outcome, Registration, Upload, Writing};
+use crate::domains::ats::application::commands::{
+    Consenting, Drafting, Move, Outcome, Posting, Registration, Requesting, Spending, Templating, Upload, Writing,
+};
 use crate::domains::ats::application::services::import_candidates::FileConsent;
-use crate::domains::ats::application::services::manage_interviews::{Scheduling, Submitting};
+use crate::domains::ats::application::services::manage_interviews::{Rescheduling, Scheduling, Submitting};
 use crate::domains::ats::application::services::manage_pipeline::{Moving, StageEdit};
 use crate::domains::ats::domain::{
-    CandidateDetails, CandidateFilter, CandidateSource, CandidateStatus, ConsentMethod, Criterion, Details,
-    HiringReason, OfferTerms,
+    CandidateDetails, CandidateFilter, CandidateSource, CandidateStatus, ConsentMethod, Criterion, DataRequestKind,
+    Details, HiringReason, OfferTerms, RetentionMode, RetentionSettings, TaskGroup, TaskKind, TemplateItem,
 };
 use crate::shared::auth::access::permission;
 use crate::shared::tenancy::workspace::Workspace;
@@ -801,4 +803,373 @@ impl ValidatesRequest for OfferWithdrawalForm {
     async fn authorize(request: &Request) -> laravel::Result<bool> {
         holds_one_of(request, &OFFERS).await
     }
+}
+
+/// How a hired candidate becomes an employee. What the new record needs is checked by the employee
+/// form's own rules once the two ways are told apart.
+#[laravel::input]
+pub struct ConversionForm {
+    #[validate(
+        required.message("Pilih cara konversinya."),
+        one_of("create", "link").message("Cara konversi tidak valid."),
+        label = "Cara konversi"
+    )]
+    pub mode: String,
+    #[validate(invalid = "Pilih karyawan yang ditautkan.", label = "Karyawan")]
+    pub employee_id: Option<u64>,
+    pub employee_number: Option<String>,
+    pub full_name: Option<String>,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    #[validate(invalid = "Tanggal lahir tidak valid.", label = "Tanggal lahir")]
+    pub birth_date: Option<Date>,
+    pub gender: Option<String>,
+    pub department: Option<String>,
+    pub position: Option<String>,
+    pub address: Option<String>,
+    #[validate(
+        required.message("Isi tanggal mulai bekerja."),
+        invalid = "Tanggal mulai tidak valid.",
+        label = "Tanggal mulai"
+    )]
+    pub hire_date: Date,
+    #[validate(
+        one_of("permanent", "contract", "probation", "intern", "freelance").message("Jenis hubungan kerja tidak valid."),
+        label = "Jenis hubungan kerja"
+    )]
+    pub employment_type: Option<String>,
+    #[validate(invalid = "Akhir kontrak tidak valid.", label = "Akhir kontrak")]
+    pub contract_end: Option<Date>,
+    #[validate(digits(16).message("NIK harus 16 angka."), label = "NIK")]
+    pub nik: Option<String>,
+    #[validate(
+        between(1, 10_000_000_000).message("Gaji harus lebih dari nol."),
+        invalid = "Gaji harus berupa angka bulat.",
+        label = "Gaji pokok"
+    )]
+    pub salary: Option<i64>,
+    pub record_salary: Option<bool>,
+    pub keep_cv: Option<bool>,
+    pub confirm_no_offer: Option<bool>,
+    pub confirm_former: Option<bool>,
+}
+
+impl ValidatesRequest for ConversionForm {
+    async fn authorize(request: &Request) -> laravel::Result<bool> {
+        Workspace::allows(request, permission::ATS_MANAGE).await
+    }
+}
+
+/// Giving a task to someone, or to nobody.
+#[laravel::input]
+pub struct TaskOwnerForm {
+    #[validate(invalid = "Pilih penanggung jawabnya.", label = "Penanggung jawab")]
+    pub owner_employee_id: Option<u64>,
+}
+
+impl ValidatesRequest for TaskOwnerForm {
+    async fn authorize(request: &Request) -> laravel::Result<bool> {
+        Workspace::allows(request, permission::ATS_MANAGE).await
+    }
+}
+
+/// Who may have onboarding tasks to do: recruitment's keepers, those given the work, and every
+/// employee for what is their own.
+const TASKS: [&str; 3] = [
+    permission::ONBOARDING_WORK,
+    permission::ATS_MANAGE,
+    permission::SELF_VIEW,
+];
+
+#[laravel::input]
+pub struct TaskCompletionForm {
+    #[validate(max_length(500).message("Catatan paling banyak :max karakter."), label = "Catatan")]
+    pub note: Option<String>,
+    #[validate(
+        mimes("pdf", "jpg", "jpeg", "png").message("Bukti harus PDF, PNG, atau JPG."),
+        max_kilobytes(5120).message("Ukuran berkas paling besar 5 MB."),
+        invalid = "Berkas tidak terbaca.",
+        label = "Bukti"
+    )]
+    pub file: Option<UploadedFile>,
+}
+
+impl ValidatesRequest for TaskCompletionForm {
+    async fn authorize(request: &Request) -> laravel::Result<bool> {
+        holds_one_of(request, &TASKS).await
+    }
+}
+
+/// Activation and invitation carry nothing but the tenant the page was opened for.
+#[laravel::input]
+pub struct OnboardingAction {
+    pub tenant: Option<String>,
+}
+
+impl ValidatesRequest for OnboardingAction {
+    async fn authorize(request: &Request) -> laravel::Result<bool> {
+        Workspace::allows(request, permission::ATS_MANAGE).await
+    }
+}
+
+#[laravel::input]
+pub struct TemplateItemForm {
+    pub title: Option<String>,
+    pub group: Option<String>,
+    pub kind: Option<String>,
+    #[validate(invalid = "Tenggat harus angka bulat.", label = "Tenggat")]
+    pub due_days: Option<i32>,
+    #[validate(invalid = "Pilih penanggung jawabnya.", label = "Penanggung jawab")]
+    pub owner_employee_id: Option<u64>,
+    pub requires_evidence: Option<bool>,
+    pub depends_on: Option<Vec<u32>>,
+}
+
+#[laravel::input]
+pub struct TemplateForm {
+    #[validate(invalid = "Templat tidak valid.", label = "Templat")]
+    pub id: Option<u64>,
+    #[validate(invalid = "Pilih departemennya.", label = "Departemen")]
+    pub department_id: Option<u64>,
+    #[validate(
+        required.message("Isi nama templatnya."),
+        max_length(120).message("Nama paling banyak :max karakter."),
+        label = "Nama templat"
+    )]
+    pub name: String,
+    #[validate(
+        required.message("Isi paling sedikit satu tugas."),
+        max_items(50).message("Paling banyak :max tugas."),
+        label = "Tugas"
+    )]
+    pub items: Vec<TemplateItemForm>,
+}
+
+impl ValidatesRequest for TemplateForm {
+    async fn authorize(request: &Request) -> laravel::Result<bool> {
+        Workspace::allows(request, permission::ATS_MANAGE).await
+    }
+}
+
+impl TemplateForm {
+    pub fn templating(self) -> laravel::Result<Templating> {
+        let mut items = Vec::with_capacity(self.items.len());
+        for one in self.items {
+            let (Some(group), Some(kind)) = (
+                one.group.as_deref().and_then(TaskGroup::parse),
+                one.kind.as_deref().and_then(TaskKind::parse),
+            ) else {
+                invalid!(items => "Pilih kelompok dan jenis setiap tugas.");
+            };
+            items.push(TemplateItem {
+                title: one.title.unwrap_or_default(),
+                group,
+                kind,
+                due_days: one.due_days.unwrap_or(0),
+                owner_employee_id: one.owner_employee_id,
+                requires_evidence: one.requires_evidence.unwrap_or(false),
+                depends_on: one.depends_on.unwrap_or_default(),
+            });
+        }
+
+        Ok(Templating {
+            id: self.id,
+            department_id: self.department_id,
+            name: self.name,
+            items,
+        })
+    }
+}
+
+/// Those who keep recruitment: whoever recruits, and HR.
+const RECRUITMENT: [&str; 2] = [permission::ATS_RECRUIT, permission::ATS_MANAGE];
+
+/// A form of recruitment or HR that carries nothing but the tenant it was opened for.
+#[laravel::input]
+pub struct RecruitmentAction {
+    pub tenant: Option<String>,
+}
+
+impl ValidatesRequest for RecruitmentAction {
+    async fn authorize(request: &Request) -> laravel::Result<bool> {
+        holds_one_of(request, &RECRUITMENT).await
+    }
+}
+
+/// What a candidate asked to have removed.
+#[laravel::input]
+pub struct DataRequestForm {
+    #[validate(required.message("Pilih jenis permintaannya."), label = "Permintaan")]
+    pub kind: String,
+    #[validate(required.message("Pilih cara permintaan diterima."), label = "Cara diterima")]
+    pub method: String,
+    #[validate(
+        required.message("Isi tanggal diterima."),
+        invalid = "Tanggal tidak valid.",
+        label = "Tanggal diterima"
+    )]
+    pub received_on: Date,
+}
+
+impl ValidatesRequest for DataRequestForm {
+    async fn authorize(request: &Request) -> laravel::Result<bool> {
+        Workspace::allows(request, permission::ATS_RECRUIT).await
+    }
+}
+
+impl DataRequestForm {
+    pub fn requesting(self) -> laravel::Result<Requesting> {
+        let Some(kind) = DataRequestKind::parse(&self.kind) else {
+            invalid!(kind => "Pilih jenis permintaannya.");
+        };
+
+        Ok(Requesting {
+            kind,
+            method: method_of(&self.method)?,
+            received_on: self.received_on,
+        })
+    }
+}
+
+#[laravel::input]
+pub struct RetentionForm {
+    #[validate(
+        required.message("Isi masa simpannya."),
+        invalid = "Masa simpan berupa angka bulat.",
+        label = "Masa simpan"
+    )]
+    pub months: u32,
+    #[validate(required.message("Pilih yang dilakukan setelahnya."), label = "Cara")]
+    pub mode: String,
+}
+
+impl ValidatesRequest for RetentionForm {
+    async fn authorize(request: &Request) -> laravel::Result<bool> {
+        Workspace::allows(request, permission::ATS_MANAGE).await
+    }
+}
+
+impl RetentionForm {
+    pub fn settings(self) -> laravel::Result<RetentionSettings> {
+        let Some(mode) = RetentionMode::parse(&self.mode) else {
+            invalid!(mode => "Pilih yang dilakukan setelahnya.");
+        };
+
+        Ok(RetentionSettings {
+            months: self.months,
+            mode,
+        })
+    }
+}
+
+#[laravel::input]
+pub struct ChannelPostForm {
+    #[validate(
+        required.message("Isi nama kanalnya."),
+        max_length(80).message("Nama kanal paling banyak :max karakter."),
+        label = "Kanal"
+    )]
+    pub channel: String,
+    #[validate(max_length(500).message("Tautan paling banyak :max karakter."), label = "Tautan")]
+    pub link: Option<String>,
+    #[validate(required.message("Isi tanggal terbit."), invalid = "Tanggal tidak valid.", label = "Tanggal terbit")]
+    pub posted_on: Date,
+    #[validate(max_length(64).message("Muat ulang halaman, lalu simpan lagi."), label = "Kunci formulir")]
+    pub client_key: Option<String>,
+}
+
+impl ValidatesRequest for ChannelPostForm {
+    async fn authorize(request: &Request) -> laravel::Result<bool> {
+        holds_one_of(request, &RECRUITMENT).await
+    }
+}
+
+impl ChannelPostForm {
+    pub fn posting(self) -> Posting {
+        Posting {
+            channel: self.channel,
+            link: self.link,
+            posted_on: self.posted_on,
+            client_key: self.client_key.filter(|key| !key.is_empty()),
+        }
+    }
+}
+
+#[laravel::input]
+pub struct SourceCostForm {
+    #[validate(required.message("Pilih sumbernya."), label = "Sumber")]
+    pub source: String,
+    #[validate(required.message("Isi biayanya."), invalid = "Biaya berupa rupiah bulat.", label = "Biaya")]
+    pub amount: i64,
+    #[validate(required.message("Isi tanggal biayanya."), invalid = "Tanggal tidak valid.", label = "Tanggal")]
+    pub spent_on: Date,
+    #[validate(max_length(200).message("Catatan paling banyak :max karakter."), label = "Catatan")]
+    pub note: Option<String>,
+    #[validate(max_length(64).message("Muat ulang halaman, lalu simpan lagi."), label = "Kunci formulir")]
+    pub client_key: Option<String>,
+}
+
+impl ValidatesRequest for SourceCostForm {
+    async fn authorize(request: &Request) -> laravel::Result<bool> {
+        holds_one_of(request, &RECRUITMENT).await
+    }
+}
+
+impl SourceCostForm {
+    pub fn spending(self) -> laravel::Result<Spending> {
+        let Some(source) = CandidateSource::parse(&self.source) else {
+            invalid!(source => "Pilih sumbernya.");
+        };
+
+        Ok(Spending {
+            source,
+            amount: self.amount,
+            spent_on: self.spent_on,
+            note: self.note.unwrap_or_default(),
+            client_key: self.client_key.filter(|key| !key.is_empty()),
+        })
+    }
+}
+
+#[laravel::input]
+pub struct RescheduleForm {
+    #[validate(required.message("Isi tanggal wawancara."), invalid = "Tanggal tidak valid.", label = "Tanggal")]
+    pub date: Date,
+    #[validate(required.message("Isi jam mulai, contoh 09:00."), max_length(5).message("Jam ditulis seperti 09:00."), label = "Jam mulai")]
+    pub starts: String,
+    #[validate(required.message("Isi jam selesai, contoh 10:00."), max_length(5).message("Jam ditulis seperti 10:00."), label = "Jam selesai")]
+    pub ends: String,
+    #[validate(
+        required.message("Isi tempat atau tautan rapat."),
+        max_length(200).message("Tempat paling banyak :max karakter."),
+        label = "Tempat"
+    )]
+    pub place: String,
+    #[validate(max_length(1000).message("Catatan paling banyak :max karakter."), label = "Catatan")]
+    pub note: Option<String>,
+}
+
+impl ValidatesRequest for RescheduleForm {
+    async fn authorize(request: &Request) -> laravel::Result<bool> {
+        Workspace::allows(request, permission::ATS_RECRUIT).await
+    }
+}
+
+impl RescheduleForm {
+    pub fn rescheduling(self) -> Rescheduling {
+        Rescheduling {
+            date: self.date,
+            starts: self.starts,
+            ends: self.ends,
+            place: self.place,
+            note: self.note.unwrap_or_default(),
+        }
+    }
+}
+
+/// The days a report looks at.
+#[laravel::query]
+pub struct PeriodQuery {
+    pub from: Option<Date>,
+    pub to: Option<Date>,
 }

@@ -12,12 +12,12 @@ use crate::domains::organization::{People as _, Ports as _};
 use crate::domains::payroll::application::ports::{Advances, Claims, Ports, Records};
 use crate::domains::payroll::application::services::figure_statutory;
 use crate::domains::payroll::application::services::run_payroll::{self, Row, Simulation, Unsettled};
-use crate::domains::payroll::domain::repositories::PayrollRepository;
-use crate::domains::payroll::domain::{Inputs, Unpaid, compute, period, salary_on};
+use crate::domains::payroll::domain::repositories::{CutoffRepository, PayrollRepository};
+use crate::domains::payroll::domain::{Cutoff, Inputs, Unpaid, compute, salary_on, window};
 use crate::shared::tenancy::TenantScope;
 
 /// The pay period `day` falls in, as `YYYY-MM`, with its days.
-fn period_of(day: Date, cutoff: Option<u8>) -> Option<(String, Date, Date)> {
+fn period_of(day: Date, cutoff: Option<u8>, kept: &[Cutoff]) -> Option<(String, Date, Date)> {
     let first = Date::new(day.year(), day.month(), 1).ok()?;
     [
         first,
@@ -27,7 +27,7 @@ fn period_of(day: Date, cutoff: Option<u8>) -> Option<(String, Date, Date)> {
     .into_iter()
     .map(|month| format!("{:04}-{:02}", month.year(), month.month()))
     .find_map(|key| {
-        let (from, to) = period(&key, cutoff)?;
+        let (from, to) = window(&key, cutoff, kept)?;
 
         (from <= day && day <= to).then_some((key, from, to))
     })
@@ -41,7 +41,8 @@ pub async fn standing(
     today: Date,
 ) -> laravel::Result<Option<Standing>> {
     let cutoff = run_payroll::cutoff(ports, scope).await?;
-    let Some((month, from, to)) = period_of(today, cutoff) else {
+    let kept = ports.cutoffs().cutoffs(scope).await?;
+    let Some((month, from, to)) = period_of(today, cutoff, &kept) else {
         return Ok(None);
     };
     let Some(person) = ports
@@ -50,7 +51,7 @@ pub async fn standing(
         .all(scope)
         .await?
         .into_iter()
-        .find(|person| person.id == employee_id && !person.has_left)
+        .find(|person| person.id == employee_id && person.here())
     else {
         return Ok(None);
     };

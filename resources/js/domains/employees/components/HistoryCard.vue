@@ -4,7 +4,7 @@ import { computed, ref } from 'vue';
 import { Badge } from '@/shared/components/ui/badge';
 import { Button } from '@/shared/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader } from '@/shared/components/ui/card';
-import { formatDate } from '@/shared/lib/format';
+import { formatDate, formatDayOf } from '@/shared/lib/format';
 import { genderLabels, historyFieldLabels, statusLabels } from '../schemas/labels';
 import type { EmployeeStatus, Gender, HistoryEntry } from '../types';
 
@@ -62,7 +62,7 @@ function line({ field, before, after }: HistoryEntry['changes'][number]) {
                         <li v-for="change in entry.changes" :key="change.field">{{ line(change) }}</li>
                     </ul>
                     <p class="text-xs text-muted-foreground">
-                        {{ entry.actor ?? 'Sistem' }} · dicatat {{ formatDate(entry.created_at.slice(0, 10)) }}
+                        {{ entry.actor ?? 'Sistem' }} · dicatat {{ formatDayOf(entry.created_at) }}
                     </p>
                 </li>
             </ol>

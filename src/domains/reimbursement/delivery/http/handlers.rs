@@ -35,7 +35,7 @@ async fn me(ports: &impl Ports, workspace: &Workspace) -> laravel::Result<Option
     Ok(
         manage_delegations::person_of(ports.organization(), workspace.scope(), workspace.user.id)
             .await?
-            .filter(|person| !person.has_left),
+            .filter(|person| person.here()),
     )
 }
 

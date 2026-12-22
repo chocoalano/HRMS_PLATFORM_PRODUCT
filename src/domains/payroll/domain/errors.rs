@@ -29,6 +29,8 @@ pub enum PayrollRefusal {
     TotalMismatch,
     /// The period was acknowledged already, with another reference.
     DuplicateAck,
+    /// The period was acknowledged with this reference already, and another total.
+    OtherTotal,
     UnknownException,
     AlreadyResolved,
     /// That decision does not fit that exception.

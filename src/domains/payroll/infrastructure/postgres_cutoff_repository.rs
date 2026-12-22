@@ -16,6 +16,11 @@ use crate::shared::tenancy::TenantScope;
 
 pub struct PostgresCutoffRepository;
 
+/// The advisory lock between fixing a period and whatever changes what it is composed from.
+pub fn inputs_key(scope: TenantScope) -> String {
+    format!("payroll_inputs:{}", scope.id())
+}
+
 fn version_of(version: u32) -> i32 {
     i32::try_from(version).unwrap_or(i32::MAX)
 }
@@ -23,6 +28,15 @@ fn version_of(version: u32) -> i32 {
 impl CutoffRepository for PostgresCutoffRepository {
     async fn lock_period(&self, scope: TenantScope, period: &str) -> laravel::Result<()> {
         let key = format!("payroll_cutoff:{}:{period}", scope.id());
+        db::query!("SELECT pg_advisory_xact_lock(hashtext({key}))")
+            .statement()
+            .await?;
+
+        Ok(())
+    }
+
+    async fn hold_inputs(&self, scope: TenantScope) -> laravel::Result<()> {
+        let key = inputs_key(scope);
         db::query!("SELECT pg_advisory_xact_lock(hashtext({key}))")
             .statement()
             .await?;
@@ -359,6 +373,27 @@ impl CutoffRepository for PostgresCutoffRepository {
         let held = ExceptionRow::tenant_id.eq(scope.id())
             & ExceptionRow::cutoff_id.eq(cutoff_id)
             & ExceptionRow::kind.eq(kind)
+            & ExceptionRow::status.eq(ExceptionStatus::Open);
+
+        update!(ExceptionRow::query().filter(held) {
+            status: ExceptionStatus::Resolved,
+            note: Some(note.to_owned()),
+            resolved_by_sub: Some(by_sub.to_owned()),
+            resolved_at: Some(laravel::now().timestamp()),
+        })
+        .await
+    }
+
+    async fn resolve_paid_off(
+        &self,
+        scope: TenantScope,
+        installment_id: u64,
+        note: &str,
+        by_sub: &str,
+    ) -> laravel::Result<u64> {
+        let held = ExceptionRow::tenant_id.eq(scope.id())
+            & ExceptionRow::subject_id.eq(installment_id)
+            & ExceptionRow::kind.eq(ExceptionKind::DeductionFailed)
             & ExceptionRow::status.eq(ExceptionStatus::Open);
 
         update!(ExceptionRow::query().filter(held) {

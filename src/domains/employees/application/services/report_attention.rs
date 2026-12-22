@@ -69,7 +69,8 @@ pub async fn run(ports: &impl Ports, scope: TenantScope, today: Date) -> laravel
             .get(&employee.id)
             .and_then(|changes| EmploymentChange::in_force(changes))
             .and_then(|change| change.terms.contract_end);
-        if let Some(ends) = ends {
+        // An agreement that has not begun is nothing to decide about yet.
+        if let Some(ends) = ends.filter(|_| employee.status != EmployeeStatus::Incoming) {
             let days_left = i64::from((ends - today).get_days());
             if days_left <= HORIZON {
                 attention.contracts.push(EndingContract {
@@ -113,7 +114,7 @@ async fn decide_and_assign(
     people.retain(|person| branch_access::sees(person.id));
     for contract in contracts {
         contract.manager = manager_on(&lines, contract.employee.id, today)
-            .and_then(|manager| people.iter().find(|person| person.id == manager && !person.has_left))
+            .and_then(|manager| people.iter().find(|person| person.id == manager && person.here()))
             .map(|manager| manager.name.clone());
         let changes = ports.employments().of_employee(scope, contract.employee.id).await?;
         // One that leaves this end where it is decides nothing about it.

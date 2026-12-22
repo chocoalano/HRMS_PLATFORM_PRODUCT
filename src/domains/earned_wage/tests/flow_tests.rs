@@ -1343,3 +1343,29 @@ async fn a_withdrawal_at_the_turn_of_a_month_belongs_to_the_period_of_the_compan
         (Some("2026-11-30"), Some("2026-11"))
     );
 }
+
+/// The declaration names the agreement with a provider, so another one needs it again.
+#[laravel::test(app = create)]
+async fn another_provider_needs_the_declaration_again(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let office = office(&app, &platform).await;
+    switch_on(&app, &office, json!({})).await;
+    let at = |url: &str, declared: bool| {
+        terms(json!({ "provider": "http_v1", "provider_url": url, "secret": SECRET, "declared": declared }))
+    };
+
+    for (terms, accepted) in [
+        (at(PROVIDER, false), false),
+        (at(PROVIDER, true), true),
+        (at("https://lain.example.test/ewa", false), false),
+        (at(PROVIDER, false), true),
+    ] {
+        let answer = office.hr.put(&app, "/earned-wage/settings", terms).await;
+        if accepted {
+            answer.assert_redirect_back_without_errors();
+        } else {
+            answer.assert_redirect_back_with_errors(&["declared"]);
+        }
+    }
+}

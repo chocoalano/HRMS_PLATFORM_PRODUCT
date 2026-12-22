@@ -87,7 +87,7 @@ pub async fn month(
         .all(scope)
         .await?
         .into_iter()
-        .filter(|person| !person.has_left || person.left_on.is_some_and(|left| left > from))
+        .filter(|person| !person.incoming && (!person.has_left || person.left_on.is_some_and(|left| left > from)))
         .map(|person| Member {
             relation: relation(&lines, viewer, person.id, now),
             person,

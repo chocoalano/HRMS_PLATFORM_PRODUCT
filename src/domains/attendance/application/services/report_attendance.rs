@@ -195,6 +195,20 @@ pub struct Line {
     pub session: Session,
 }
 
+impl Line {
+    /// A shift that has been and for which someone was expected: not a day off, a day to come, a
+    /// holiday, or leave. The branch comparison and the figures offered to analytics count these.
+    pub fn is_due(&self) -> bool {
+        let shift = self.session.entry.as_ref().is_some_and(|entry| entry.hours.is_some());
+        let been = !matches!(
+            self.session.status,
+            SessionStatus::Off | SessionStatus::Upcoming | SessionStatus::Holiday | SessionStatus::OnLeave
+        );
+
+        shift && been
+    }
+}
+
 /// The attendance of those a viewer oversees, over a period.
 #[derive(Debug)]
 pub struct Book {
@@ -395,12 +409,7 @@ const NO_BRANCH: &str = "Tanpa cabang";
 pub fn branches<'a>(lines: impl Iterator<Item = &'a Line>) -> Vec<BranchRecap> {
     let mut theirs: BTreeMap<String, Vec<&Line>> = BTreeMap::new();
     for line in lines {
-        let shift = line.session.entry.as_ref().is_some_and(|entry| entry.hours.is_some());
-        let been = !matches!(
-            line.session.status,
-            SessionStatus::Off | SessionStatus::Upcoming | SessionStatus::Holiday | SessionStatus::OnLeave
-        );
-        if shift && been {
+        if line.is_due() {
             let branch = line.person.branch.clone().unwrap_or_else(|| NO_BRANCH.to_owned());
             theirs.entry(branch).or_default().push(line);
         }

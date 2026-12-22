@@ -130,6 +130,8 @@ pub struct EmploymentChange {
     pub affects_salary: bool,
     pub document_id: Option<u64>,
     #[default]
+    pub never_started: bool,
+    #[default]
     pub movement: Movement,
     pub branch_id: Option<u64>,
     pub branch: Option<String>,
@@ -286,6 +288,10 @@ pub struct ExportRequest {
     pub decision: Decision,
     pub decided_by_sub: Option<String>,
     pub expires_at: Option<Timestamp>,
+    /// `identity` here; the same table also holds the grants of report exports, which are `report` and
+    /// are none of this file's business.
+    #[default]
+    pub kind: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

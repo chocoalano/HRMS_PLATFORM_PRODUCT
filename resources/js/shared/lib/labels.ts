@@ -36,6 +36,14 @@ export const permissionLabels: Record<Permission, string> = {
     'ats.evaluate': 'Menilai kandidat yang ditugaskan kepadanya',
     'ats.manage': 'Mengelola rekrutmen: memutuskan permintaan siapa pun dan mengurangi jumlah orang yang disetujui',
     'onboarding.work': 'Mengerjakan tugas onboarding karyawan baru yang diberikan kepadanya',
+    'performance.manage': 'Mengurus siklus kinerja, kompetensi, target perusahaan, dan target siapa pun',
+    'lms.manage': 'Mengurus kursus, materi, penugasan, dan kemajuan belajar',
+    'analytics.view': 'Melihat angka metrik dan menjalankan laporan sebatas cakupannya',
+    'analytics.manage':
+        'Mensertifikasi metrik, menetapkan pemiliknya, serta mengatur laporan bersama dan pengaturan analitik',
+    'analytics.export': 'Mengajukan ekspor laporan analitik',
+    'audit.view': 'Membaca jejak audit, log ekspor, dan temuan akses mencurigakan',
+    'audit.manage': 'Mengatur retensi dan legal hold audit, menulis catatan koreksi, dan menangani temuan akses',
 };
 
 export const roleLabels: Record<Role, string> = {
@@ -48,7 +56,7 @@ export const roleLabels: Record<Role, string> = {
 export const roleDescriptions: Record<Role, string> = {
     employee: 'Melihat profil sendiri serta mengubah telepon dan alamatnya.',
     hr_officer:
-        'Melihat, menambah, mengubah, mengimpor, dan mengekspor data karyawan; mengatur absensi, cuti, dan lembur; mengelola pengumuman; serta mengajukan dan menjalankan rekrutmen.',
+        'Melihat, menambah, mengubah, mengimpor, dan mengekspor data karyawan; mengatur absensi, cuti, dan lembur; mengelola pengumuman; mengajukan dan menjalankan rekrutmen; serta melihat angka metrik.',
     hr_manager:
-        'Semua izin Staf HR, ditambah menghapus karyawan, memutuskan koreksi absensi, mengatur gaji dan simulasi payroll, serta memutuskan permintaan tenaga kerja.',
+        'Semua izin Staf HR, ditambah menghapus karyawan, memutuskan koreksi absensi, mengatur gaji dan simulasi payroll, memutuskan permintaan tenaga kerja, mengurus kinerja; serta mensertifikasi metrik dan mengajukan ekspor laporan analitik.',
 };

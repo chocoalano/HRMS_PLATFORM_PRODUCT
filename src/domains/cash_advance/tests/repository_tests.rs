@@ -276,3 +276,43 @@ async fn the_rate_is_kept_with_the_terms_and_without_it_there_is_none(_app: Appl
     })
     .await
 }
+
+/// Paying off early read the installment as free; a payroll lock tied it before the write.
+#[laravel::test(app = create)]
+async fn an_installment_a_period_has_taken_is_not_settled_beside_it(_app: Application) -> laravel::Result<()> {
+    let (scope, _) = scopes().await?;
+    let budi = employee("E-1", "Budi Santoso", "2024-03-01", None).await;
+
+    fixtures::in_tenant("maju-jaya", async || -> laravel::Result<()> {
+        let repository = PostgresCashAdvanceRepository;
+        let id = active(&repository, scope, budi).await?;
+        let rows = repository.installments_of(scope, &[id]).await?;
+        assert_eq!(repository.attach(scope, &[rows[0].id], 7).await?, 1);
+
+        assert!(
+            !repository
+                .set_installment(
+                    scope,
+                    rows[0].id,
+                    InstallmentStatus::Scheduled,
+                    InstallmentStatus::Settled,
+                    None
+                )
+                .await?
+        );
+        assert!(
+            repository
+                .set_installment(
+                    scope,
+                    rows[1].id,
+                    InstallmentStatus::Scheduled,
+                    InstallmentStatus::Settled,
+                    None
+                )
+                .await?
+        );
+
+        Ok(())
+    })
+    .await
+}

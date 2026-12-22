@@ -16,6 +16,8 @@ pub struct Person {
     /// The account they sign in with, once linked.
     pub user_id: Option<u64>,
     pub has_left: bool,
+    /// Taken on, with a first day still to come: part of the records, not yet of the workforce.
+    pub incoming: bool,
     /// Their account may not sign in now.
     pub suspended: bool,
     pub joined_on: Option<Date>,
@@ -26,6 +28,11 @@ pub struct Person {
 }
 
 impl Person {
+    /// Whether they work here today: not left, and not still waiting for their first day.
+    pub const fn here(&self) -> bool {
+        !self.has_left && !self.incoming
+    }
+
     /// The first day they may no longer be asking for anything: the day they left, or today while
     /// their account may not sign in. `None` while they may.
     pub fn stopped_on(&self, today: Date) -> Option<Date> {

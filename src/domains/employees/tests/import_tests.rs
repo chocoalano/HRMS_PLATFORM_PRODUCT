@@ -1724,3 +1724,45 @@ async fn an_import_tells_the_platform_about_each_employee_it_changes(_app: Appli
     })
     .await;
 }
+
+/// Someone waiting for their first day is held to the form's rules by a file too.
+#[laravel::test(app = create)]
+async fn an_import_keeps_to_the_rules_for_someone_waiting_to_start(app: Application) {
+    drop(app);
+    common::in_tenant("maju-jaya", async || {
+        let tenant = local_tenant("maju-jaya").await;
+        let actor = hr_officer().await;
+        let working = employee("maju-jaya", "E-001", "Andi").await;
+        let today = crate::shared::tenancy::today();
+        let in_days = |days: i64| today.checked_add(days.days()).unwrap();
+        let waiting = format!("E-002,Budi,budi@example.test,,,,,,{},incoming,", in_days(20));
+        let outcome = import_employees::run(&ports(), &tenant, &actor, sheet(&[&waiting]))
+            .await
+            .unwrap();
+        assert_eq!(outcome, Outcome::Imported { created: 1, updated: 0 });
+
+        let past = format!("E-003,Citra,citra@example.test,,,,,,{},incoming,", in_days(-1));
+        let rows = sheet(&[
+            "E-001,Andi,andi@example.test,,,,,,,incoming,",
+            &past,
+            "E-004,Dewi,dewi@example.test,,,,,,,incoming,",
+            "E-002,Budi,budi@example.test,,,,,,,incoming,",
+        ]);
+        let errors = rejected(import_employees::run(&ports(), &tenant, &actor, rows).await.unwrap());
+        assert_eq!(
+            places(&errors),
+            [(2, "status"), (3, "hire_date"), (4, "hire_date"), (5, "hire_date")]
+        );
+        assert_eq!(count_in("maju-jaya").await, 2);
+        let kept = find("maju-jaya", "E-001").await.unwrap();
+        assert_eq!((kept.id, kept.status), (working.id, EmployeeStatus::Active));
+        assert_eq!(find("maju-jaya", "E-002").await.unwrap().hire_date, Some(in_days(20)));
+
+        // The same row again changes nothing and is not refused.
+        let outcome = import_employees::run(&ports(), &tenant, &actor, sheet(&[&waiting]))
+            .await
+            .unwrap();
+        assert_eq!(outcome, Outcome::Imported { created: 0, updated: 0 });
+    })
+    .await;
+}

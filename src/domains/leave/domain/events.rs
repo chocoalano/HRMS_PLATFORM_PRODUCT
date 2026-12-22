@@ -2,6 +2,12 @@
 
 use serde_json::Value;
 
+/// What the rest of the platform is told: identifiers only, never the reason or the paper.
+pub const REQUESTED: &str = "hrms.timeoff.requested.v1";
+pub const APPROVED: &str = "hrms.timeoff.approved.v1";
+pub const REJECTED: &str = "hrms.timeoff.rejected.v1";
+pub const CANCELLED: &str = "hrms.timeoff.cancelled.v1";
+
 #[derive(Clone, Copy, Debug)]
 pub enum AuditAction {
     TypeSaved,

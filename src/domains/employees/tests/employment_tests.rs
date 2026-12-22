@@ -142,7 +142,7 @@ async fn events() -> usize {
 
 /// Days from today, as a form sends a date.
 fn day(from_today: i64) -> String {
-    let today: Date = laravel::now().date();
+    let today: Date = crate::shared::tenancy::today();
 
     today.checked_add(from_today.days()).unwrap().to_string()
 }

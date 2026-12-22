@@ -15,13 +15,33 @@ pub const MAX_ROWS: usize = 5_000;
 /// What a spreadsheet takes as the start of a formula when a cell begins with it.
 const FORMULA_STARTS: [char; 6] = ['=', '+', '-', '@', '\t', '\r'];
 
-/// The cell text, made safe to open in a spreadsheet: one that starts with a character a
-/// spreadsheet reads as the start of a formula gets a leading `'`, which it then shows as text.
+/// What starts another cell, or line, in a spreadsheet that splits a CSV at something else than
+/// the comma it was written with.
+const CELL_BREAKS: [char; 4] = [';', '\t', '\n', '\r'];
+
+/// The cell text, made safe to open in a spreadsheet: wherever it would start a cell with a
+/// character a spreadsheet reads as the start of a formula, at its own start or after a separator
+/// inside it, a `'` is put there, which the spreadsheet then shows as text.
 pub fn safe_cell(value: &str) -> String {
-    if value.starts_with(FORMULA_STARTS) {
-        format!("'{value}")
-    } else {
-        value.to_owned()
+    value
+        .split_inclusive(CELL_BREAKS)
+        .enumerate()
+        .map(|(place, piece)| {
+            if needs_guard(place, piece) {
+                format!("'{piece}")
+            } else {
+                piece.to_owned()
+            }
+        })
+        .collect()
+}
+
+/// Whether the `place`th piece of a cell, split after each break, would be run as a formula.
+fn needs_guard(place: usize, piece: &str) -> bool {
+    match place {
+        0 => piece.starts_with(FORMULA_STARTS),
+        // Spaces and a quote can stand before the sign in a cell that splitting made.
+        _ => piece.trim_start_matches([' ', '"']).starts_with(['=', '+', '-', '@']),
     }
 }
 
@@ -415,14 +435,20 @@ fn delimiter(bytes: &[u8]) -> u8 {
     if count(b';') > count(b',') { b';' } else { b',' }
 }
 
-/// The cell trimmed as the framework trims form input, without the `'` that `safe_cell` adds. Only
-/// that `'` goes: one in front of anything else, such as `'abc`, was typed by someone and stays.
+/// The cell trimmed as the framework trims form input, without the `'`s that `safe_cell` adds. Only
+/// those go: one in front of anything else, such as `'abc`, was typed by someone and stays.
 /// A NUL character is dropped wherever it is: nobody typed it, and PostgreSQL cannot store it.
 fn plain(cell: &str) -> String {
     let cell = cell.replace('\0', "");
-    let cell = cell.trim();
-    match cell.strip_prefix('\'') {
-        Some(rest) if rest.starts_with(FORMULA_STARTS) => rest.trim().to_owned(),
-        _ => cell.to_owned(),
-    }
+    let read: String = cell
+        .trim()
+        .split_inclusive(CELL_BREAKS)
+        .enumerate()
+        .map(|(place, piece)| match piece.strip_prefix('\'') {
+            Some(rest) if needs_guard(place, rest) => rest,
+            _ => piece,
+        })
+        .collect();
+
+    read.trim().to_owned()
 }

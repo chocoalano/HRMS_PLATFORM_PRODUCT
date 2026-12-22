@@ -162,10 +162,12 @@ pub async fn request(ports: &impl Ports, tenant: &Tenant, actor: &User, asked: A
     };
     let outcome = laravel::db::transaction(async |_| {
         ports.reimbursement().lock(scope, person.id).await?;
-        if let Some(hash) = &receipt_hash
-            && ports.reimbursement().receipt_taken(scope, hash).await?
-        {
-            return Ok(Err(ReimbursementRefusal::DuplicateReceipt));
+        if let Some(hash) = &receipt_hash {
+            // One file at a time, whoever sends it: the person's lock does not hold others back.
+            ports.reimbursement().lock_receipt(scope, hash).await?;
+            if ports.reimbursement().receipt_taken(scope, hash).await? {
+                return Ok(Err(ReimbursementRefusal::DuplicateReceipt));
+            }
         }
         // What was read from this very file for this person, never what the form says was read.
         let reading = match &receipt_hash {
@@ -727,7 +729,7 @@ pub async fn names(ports: &impl Ports, scope: TenantScope) -> laravel::Result<Ha
 
 /// Whether the person is still someone claims may be made for.
 pub fn may_claim(person: &Person) -> bool {
-    !person.has_left && !person.suspended
+    person.here() && !person.suspended
 }
 
 /// Approved claims no period carries yet, dated no later than `through`.

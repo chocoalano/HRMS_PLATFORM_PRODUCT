@@ -1,6 +1,7 @@
 import { useForm } from '@inertiajs/vue3';
 import { ref } from 'vue';
 
+import { typedRupiah } from '@/shared/lib/format';
 import { reimbursementRoutes } from '../api/routes';
 import type { Category, ReceiptReading } from '../types';
 
@@ -16,7 +17,10 @@ export function useClaim(tenant: string) {
     });
 
     function ask() {
-        form.post(reimbursementRoutes.claims, { preserveScroll: true, onSuccess: () => form.reset() });
+        form.transform((data) => ({ ...data, amount: typedRupiah(data.amount) })).post(reimbursementRoutes.claims, {
+            preserveScroll: true,
+            onSuccess: () => form.reset(),
+        });
     }
 
     const removal = useForm({ tenant });
@@ -114,7 +118,15 @@ export function useCategories(tenant: string) {
     function save() {
         // A limit left empty is not sent, so that it stays without one.
         const send = form.transform(
-            (data) => Object.fromEntries(Object.entries(data).filter(([, value]) => value !== '')) as typeof data,
+            (data) =>
+                Object.fromEntries(
+                    Object.entries({
+                        ...data,
+                        per_claim: typedRupiah(data.per_claim),
+                        per_month: typedRupiah(data.per_month),
+                        per_year: typedRupiah(data.per_year),
+                    }).filter(([, value]) => value !== ''),
+                ) as typeof data,
         );
         const options = { preserveScroll: true, onSuccess: stop };
         if (editing.value === null) {

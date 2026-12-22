@@ -21,6 +21,7 @@ mod application {
     pub mod services {
         pub mod report_overtime;
         pub mod request_overtime;
+        pub mod share_figures;
     }
 }
 
@@ -32,7 +33,7 @@ mod domain {
     pub mod repositories;
 
     pub use errors::OvertimeRefusal;
-    pub use events::{AuditAction, AuditEntry};
+    pub use events::{APPROVED, AuditAction, AuditEntry, CANCELLED, REJECTED, REQUESTED};
     pub use overtime::{OvertimeRequest, OvertimeRules, OvertimeStatus};
     pub use policies::{
         AHEAD_DAYS, BACKDATE_DAYS, DAY_MINUTES, DayType, Flag, WEEK_MINUTES, counted, day_type, limit_refusal,
@@ -57,7 +58,7 @@ use crate::domains::organization::OrganizationPorts;
 
 pub use application::commands::Asking;
 pub use application::ports::{Attendance, Journal, Ports, Seen};
-pub use application::services::{report_overtime, request_overtime};
+pub use application::services::{report_overtime, request_overtime, share_figures};
 pub use domain::repositories::OvertimeRepository;
 pub use domain::{
     AHEAD_DAYS, DayType, Flag, OvertimeRefusal, OvertimeRequest, OvertimeRules, OvertimeStatus, counted, day_type,
@@ -112,7 +113,9 @@ impl Ports for Wired {
 #[cfg(test)]
 mod tests {
     mod api_tests;
+    mod event_tests;
     mod flow_tests;
     mod repository_tests;
     mod service_tests;
+    mod share_figures_tests;
 }

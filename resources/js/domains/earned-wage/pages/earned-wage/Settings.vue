@@ -45,7 +45,7 @@ const guide = {
         {
             target: 'aktif',
             title: 'Menyalakan fitur',
-            text: 'Mati sampai ada yang menyalakannya dan mencentang pernyataan izin dan perjanjian dengan penyedia.',
+            text: 'Mati sampai ada yang menyalakannya dan mencentang pernyataan izin dan perjanjian dengan penyedia. Mengganti penyedia atau alamatnya perlu dicentang lagi.',
         },
         {
             target: 'aturan',

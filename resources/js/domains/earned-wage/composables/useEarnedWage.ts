@@ -1,6 +1,7 @@
 import { useForm } from '@inertiajs/vue3';
 import { ref } from 'vue';
 
+import { typedRupiah } from '@/shared/lib/format';
 import { earnedWageRoutes } from '../api/routes';
 import { newKey } from '../schemas/labels';
 import type { Policy } from '../types';
@@ -16,7 +17,7 @@ export function useWithdrawing(tenant: string, termsVersion: number) {
     }
 
     function withdraw() {
-        form.post(earnedWageRoutes.withdrawals, {
+        form.transform((data) => ({ ...data, amount: typedRupiah(data.amount) })).post(earnedWageRoutes.withdrawals, {
             preserveScroll: true,
             // A withdrawal that was made needs a new key; one that was refused may be sent again as it is.
             onSuccess: () => {
@@ -89,7 +90,12 @@ export function usePolicy(tenant: string, policy: Policy) {
     const shown = ref(false);
 
     function save() {
-        form.put(earnedWageRoutes.settings, {
+        form.transform((data) => ({
+            ...data,
+            min_amount: typedRupiah(data.min_amount),
+            max_amount: typedRupiah(data.max_amount),
+            fee_value: typedRupiah(data.fee_value),
+        })).put(earnedWageRoutes.settings, {
             preserveScroll: true,
             onSuccess: () => {
                 form.reset('secret', 'declared');

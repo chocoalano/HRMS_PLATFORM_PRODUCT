@@ -175,3 +175,26 @@ async fn a_manager_sees_only_their_own_team(app: Application) {
     assert_eq!(shown, ["id", "name", "number"]);
     sari.get(&app, "/organization/chart").await.assert_forbidden();
 }
+
+/// A new starter's manager is set before the first day, so the chart page must name them.
+#[laravel::test(app = create)]
+async fn the_chart_names_who_is_still_to_start_so_a_manager_can_be_set(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let budi = Person::with(&app, &platform, "sub-budi", &HR).await;
+    employee("E-1", "Andi", EmployeeStatus::Active).await;
+    let coming = employee("E-2", "Bela", EmployeeStatus::Incoming).await;
+
+    let page = budi.get(&app, "/organization/chart").await;
+    page.assert_ok();
+
+    let drawn = prop(&page, "people");
+    assert_eq!(
+        drawn.as_array().map(Vec::len),
+        Some(1),
+        "not on the chart before the first day"
+    );
+    let joining = prop(&page, "joining");
+    assert_eq!(joining[0]["id"], coming.id, "{joining}");
+    assert_eq!(joining[0]["name"], "Bela");
+}

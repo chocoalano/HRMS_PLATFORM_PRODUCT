@@ -38,7 +38,7 @@ pub async fn run(ports: &impl Ports, tenant: &Tenant) -> laravel::Result<usize> 
         let Some(hours) = entry.hours else { continue };
         let Some(person) = people
             .iter()
-            .find(|person| person.id == entry.employee_id && !person.has_left)
+            .find(|person| person.id == entry.employee_id && person.here())
         else {
             continue;
         };
@@ -76,7 +76,7 @@ pub async fn run(ports: &impl Ports, tenant: &Tenant) -> laravel::Result<usize> 
         let key = format!("attendance:missing:{}", entry.id);
         let starts = clock_of(hours.start_minute);
         let manager = manager_on(&lines, person.id, entry.work_date)
-            .and_then(|id| people.iter().find(|one| one.id == id && !one.has_left));
+            .and_then(|id| people.iter().find(|one| one.id == id && one.here()));
         db::transaction(async |_| {
             tell(
                 ports,

@@ -2,12 +2,13 @@ use laravel::db;
 use serde_json::json;
 
 use super::{link_account as linking, manage_access};
-use crate::domains::employees::application::ports::{Journal, Ports};
+use crate::domains::employees::application::ports::{Journal, NoShows, Ports};
 use crate::domains::employees::domain::repositories::{
     AssetRepository, EmployeeRepository, EmploymentRepository, HistoryRepository,
 };
 use crate::domains::employees::domain::{
-    AuditAction, AuditEntry, DeletionRefusal, Employee, EmployeeEvent, EventName, FieldChange, HistorySource, Note,
+    AuditAction, AuditEntry, DeletionRefusal, Employee, EmployeeEvent, EmployeeStatus, EventName, FieldChange,
+    HistorySource, Note,
 };
 use crate::shared::auth::User;
 use crate::shared::tenancy;
@@ -59,10 +60,18 @@ pub async fn run(
             .history()
             .add(scope, employee.id, &changes, &note, Some(&actor.sub))
             .await?;
-        // Someone who had left already was told as gone when that was recorded.
+        // Someone who had left already was told as gone when that was recorded. Someone who never
+        // started was never employed, so only the record changed.
         if !before.status.has_left() {
-            let event = EmployeeEvent::new(EventName::Terminated, &employee, Vec::new());
+            let event = if before.status == EmployeeStatus::Incoming {
+                EmployeeEvent::new(EventName::Updated, &employee, vec!["deleted"])
+            } else {
+                EmployeeEvent::new(EventName::Terminated, &employee, Vec::new())
+            };
             ports.journal().publish(tenant, Some(actor), event).await?;
+        }
+        if before.status == EmployeeStatus::Incoming {
+            ports.no_shows().never_started(tenant, Some(actor), before.id).await?;
         }
 
         manage_access::take_away(ports, tenant, &before, sub.clone(), &actor.sub).await

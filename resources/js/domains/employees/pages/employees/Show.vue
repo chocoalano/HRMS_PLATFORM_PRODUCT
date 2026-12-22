@@ -184,6 +184,11 @@ const guide = computed(() => ({
             title: 'Hubungan kerja',
             text: 'Kontrak, jabatan, dan departemen beserta tanggal berlakunya.',
         },
+        {
+            target: 'tidak-masuk',
+            title: 'Tidak pernah masuk kerja',
+            text: 'Centang bila orang ini tidak pernah datang. Kursi lowongan asalnya dibuka lagi.',
+        },
         { target: 'dokumen', title: 'Dokumen', text: 'Berkas rahasia karyawan. Setiap unduhan tercatat.' },
         {
             target: 'tanda-tangan',
@@ -204,6 +209,7 @@ const guide = computed(() => ({
             ? [
                   'Tekan Ubah untuk memperbaiki data pribadi dan pekerjaan.',
                   'Di bagian Hubungan kerja, tekan Catat perubahan untuk kontrak, jabatan, atau departemen baru beserta tanggal berlakunya.',
+                  'Untuk pemutusan atau pengunduran diri orang yang tidak pernah datang bekerja, centang Tidak pernah masuk kerja agar kursi lowongan asalnya dibuka lagi.',
                   'Di bagian Aset perusahaan, catat serah terima dan pengembalian.',
               ]
             : []),

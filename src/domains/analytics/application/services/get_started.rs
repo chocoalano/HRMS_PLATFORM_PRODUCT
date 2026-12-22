@@ -2,7 +2,7 @@
 
 use crate::domains::analytics::domain::policies::{Facts, Rights, Step, steps};
 use crate::domains::attendance::{self, report_attendance};
-use crate::domains::employees::{self, browse_employees};
+use crate::domains::employees::{self, EmployeeStatus, browse_employees};
 use crate::domains::organization::{self, manage_structure};
 use crate::shared::auth::User;
 use crate::shared::tenancy::TenantScope;
@@ -17,7 +17,7 @@ pub async fn run(
 ) -> laravel::Result<Vec<Step>> {
     let own = browse_employees::of_account(employees, scope, user.id)
         .await?
-        .filter(|employee| !employee.status.has_left());
+        .filter(|employee| !employee.status.has_left() && employee.status != EmployeeStatus::Incoming);
     let setup = report_attendance::setup(attendance, scope, own.as_ref().map(|employee| employee.id)).await?;
     let facts = Facts {
         has_structure: !manage_structure::departments(organization, scope).await?.is_empty()

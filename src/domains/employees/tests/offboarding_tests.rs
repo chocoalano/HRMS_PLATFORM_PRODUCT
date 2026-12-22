@@ -21,7 +21,7 @@ use crate::testing::fixtures::{self as common, create, platform, sign_in, tenant
 const KEYS: [&str; 6] = ["assets", "access", "reports", "payroll", "handover", "retention"];
 
 fn today() -> String {
-    laravel::now().date().to_string()
+    crate::shared::tenancy::today().to_string()
 }
 
 async fn local_tenant() -> Tenant {
@@ -126,7 +126,7 @@ async fn laptop(holder: &Employee) -> EmployeeAsset {
             employee_id: employee_id,
             kind: AssetKind::Laptop,
             name: "MacBook Air",
-            handed_over_on: laravel::now().date(),
+            handed_over_on: crate::shared::tenancy::today(),
             recorded_by_sub: "sub-budi",
         })
         .await
@@ -183,7 +183,7 @@ async fn someone_who_left_has_a_list_that_follows_the_records(app: Application) 
     // What is returned, taken away and handed to someone else is done without being ticked.
     common::in_tenant("maju-jaya", async || {
         update!(EmployeeAsset::query().filter(EmployeeAsset::id.eq(asset.id)) {
-            returned_on: Some(laravel::now().date()),
+            returned_on: Some(crate::shared::tenancy::today()),
         })
         .await
         .unwrap();

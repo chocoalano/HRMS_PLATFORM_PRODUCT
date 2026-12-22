@@ -132,6 +132,15 @@ pub trait AnnouncementRepository: Send + Sync {
 
     fn publish(&self, scope: TenantScope, id: u64) -> impl Future<Output = laravel::Result<()>> + Send;
 
+    /// Moves those addressed to a department to its new name. Not a new version: nothing they say
+    /// has changed.
+    fn rename_department(
+        &self,
+        scope: TenantScope,
+        from: &str,
+        to: &str,
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
+
     fn withdraw(&self, scope: TenantScope, id: u64) -> impl Future<Output = laravel::Result<()>> + Send;
 
     /// Who opened which version, the first first.

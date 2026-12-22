@@ -208,6 +208,47 @@ impl CandidateRepository for PostgresCandidateRepository {
             cv_sha256: cv.map(|cv| cv.sha256.clone()),
         })
         .await?;
+        if cv.is_some() {
+            update!(row { purged_on: None }).await?;
+        }
+
+        Ok(())
+    }
+
+    async fn set_shared_cv(&self, scope: TenantScope, id: u64, cv: Option<&Cv>) -> laravel::Result<()> {
+        let mut row = write(scope, id).await?;
+        update!(row {
+            shared_cv_path: cv.map(|cv| cv.path.clone()),
+            shared_cv_name: cv.map(|cv| cv.name.clone()),
+            shared_cv_mime: cv.map(|cv| cv.mime.clone()),
+            shared_cv_sha256: cv.map(|cv| cv.sha256.clone()),
+        })
+        .await?;
+        if cv.is_some() {
+            update!(row { purged_on: None }).await?;
+        }
+
+        Ok(())
+    }
+
+    async fn holding(&self, scope: TenantScope) -> laravel::Result<Vec<Candidate>> {
+        let rows = Row::query().filter(held(scope)).order_by(Row::id.asc()).get().await?;
+
+        Ok(rows.into_iter().map(Candidate::from).collect())
+    }
+
+    async fn strip(&self, scope: TenantScope, id: u64) -> laravel::Result<()> {
+        let mut row = write(scope, id).await?;
+        update!(row {
+            email: None,
+            email_hash: None,
+            phone: None,
+            phone_hash: None,
+            birth_date: None,
+            source_note: String::new(),
+            talent_pool: false,
+        })
+        .await?;
 
         Ok(())
     }
@@ -264,6 +305,10 @@ impl CandidateRepository for PostgresCandidateRepository {
             cv_name: None,
             cv_mime: None,
             cv_sha256: None,
+            shared_cv_path: None,
+            shared_cv_name: None,
+            shared_cv_mime: None,
+            shared_cv_sha256: None,
             status: CandidateStatus::Anonymized,
             talent_pool: false,
             client_key: None,
@@ -289,6 +334,10 @@ impl CandidateRepository for PostgresCandidateRepository {
             recorded_by_sub: new.recorded_by_sub,
         })
         .await?;
+        let mut candidate = write(scope, candidate_id).await?;
+        if candidate.purged_on.is_some() {
+            update!(candidate { purged_on: None }).await?;
+        }
 
         Ok(row.into())
     }

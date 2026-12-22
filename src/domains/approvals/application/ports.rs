@@ -79,6 +79,9 @@ pub trait Bell: Send + Sync {
         title: &str,
     ) -> impl Future<Output = laravel::Result<()>> + Send;
 
+    /// Removes what was told under keys that start so.
+    fn forget(&self, tenant: &Tenant, prefix: &str) -> impl Future<Output = laravel::Result<()>> + Send;
+
     /// What waited under this key has been dealt with.
     fn settled(&self, tenant: &Tenant, key: &str) -> impl Future<Output = laravel::Result<()>> + Send;
 }

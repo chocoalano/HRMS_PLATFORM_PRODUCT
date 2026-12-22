@@ -13,8 +13,8 @@ use crate::domains::employees::domain::repositories::{
     SignatureRepository,
 };
 use crate::domains::employees::domain::{
-    Account, AuditAction, AuditEntry, COMPARED, Document, Employee, EmployeeCriteria, Issue, SignatureRequest,
-    SignatureState, Source, SourceRow, compare, duplicates,
+    Account, AuditAction, AuditEntry, COMPARED, Document, Employee, EmployeeCriteria, EmployeeStatus, Issue,
+    SignatureRequest, SignatureState, Source, SourceRow, compare, duplicates,
 };
 use crate::shared::auth::User;
 use crate::shared::auth::access::permission;
@@ -88,7 +88,10 @@ pub async fn checks(ports: &impl Ports, scope: TenantScope, today: Date) -> lara
         .collect();
     let unlinked = employees
         .iter()
-        .filter(|employee| !employee.status.has_left() && employee.user_id.is_none())
+        // Someone not yet started is linked when they are invited, a week before.
+        .filter(|employee| {
+            !employee.status.has_left() && employee.status != EmployeeStatus::Incoming && employee.user_id.is_none()
+        })
         .cloned()
         .collect();
     let here: HashMap<u64, &Employee> = employees

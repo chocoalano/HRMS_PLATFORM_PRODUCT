@@ -211,5 +211,6 @@ fn status(status: EmployeeStatus) -> &'static str {
         EmployeeStatus::Inactive => "inactive",
         EmployeeStatus::Terminated => "terminated",
         EmployeeStatus::Resigned => "resigned",
+        EmployeeStatus::Incoming => "incoming",
     }
 }

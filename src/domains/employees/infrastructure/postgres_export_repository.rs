@@ -10,6 +10,10 @@ use crate::shared::tenancy::TenantScope;
 
 pub struct PostgresExportRepository;
 
+/// The rows of the identity file are the only ones this repository reads or writes: the table also
+/// holds the grants of report exports.
+const IDENTITY: &str = "identity";
+
 impl ExportRequestRepository for PostgresExportRepository {
     async fn add(&self, scope: TenantScope, by_sub: &str, wanted: &Wanted) -> laravel::Result<IdentityRequest> {
         let row = create!(Row {
@@ -27,7 +31,7 @@ impl ExportRequestRepository for PostgresExportRepository {
 
     async fn find(&self, scope: TenantScope, id: u64) -> laravel::Result<Option<IdentityRequest>> {
         let row = Row::query()
-            .filter(Row::tenant_id.eq(scope.id()) & Row::id.eq(id))
+            .filter(Row::tenant_id.eq(scope.id()) & Row::kind.eq(IDENTITY) & Row::id.eq(id))
             .first()
             .await?;
 
@@ -36,7 +40,7 @@ impl ExportRequestRepository for PostgresExportRepository {
 
     async fn recent(&self, scope: TenantScope, limit: u64) -> laravel::Result<Vec<IdentityRequest>> {
         let rows = Row::query()
-            .filter(Row::tenant_id.eq(scope.id()))
+            .filter(Row::tenant_id.eq(scope.id()) & Row::kind.eq(IDENTITY))
             .order_by(Row::id.desc())
             .limit(limit)
             .get()
@@ -47,7 +51,7 @@ impl ExportRequestRepository for PostgresExportRepository {
 
     async fn pending(&self, scope: TenantScope) -> laravel::Result<Vec<IdentityRequest>> {
         let rows = Row::query()
-            .filter(Row::tenant_id.eq(scope.id()) & Row::decision.eq(Decision::Pending))
+            .filter(Row::tenant_id.eq(scope.id()) & Row::kind.eq(IDENTITY) & Row::decision.eq(Decision::Pending))
             .order_by(Row::id.asc())
             .get()
             .await?;
@@ -63,7 +67,10 @@ impl ExportRequestRepository for PostgresExportRepository {
         decision: Decision,
         expires_at: Option<Timestamp>,
     ) -> laravel::Result<bool> {
-        let pending = Row::tenant_id.eq(scope.id()) & Row::id.eq(id) & Row::decision.eq(Decision::Pending);
+        let pending = Row::tenant_id.eq(scope.id())
+            & Row::kind.eq(IDENTITY)
+            & Row::id.eq(id)
+            & Row::decision.eq(Decision::Pending);
         let written = update!(Row::query().filter(pending) {
             decision: decision,
             decided_by_sub: Some(by_sub.to_owned()),

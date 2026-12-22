@@ -16,7 +16,7 @@ use crate::shared::tenancy::TenantScope;
 use crate::testing::fixtures::{self as common, create, platform};
 
 fn day(from_today: i64) -> String {
-    let today: Date = laravel::now().date();
+    let today: Date = crate::shared::tenancy::today();
 
     today.checked_add(from_today.days()).unwrap().to_string()
 }

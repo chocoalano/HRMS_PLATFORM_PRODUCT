@@ -390,10 +390,13 @@ async fn acknowledge_at(
             CutoffState::Preview | CutoffState::Locked => return Ok(Err(PayrollRefusal::NotExported)),
             CutoffState::Exported => {}
             CutoffState::Acknowledged => {
-                return Ok(if given.acknowledged_ref.as_deref() == Some(reference) {
-                    Ok(Acknowledged { cutoff, replayed: true })
-                } else {
+                // Sent again it must say the same, or the answer would confirm a total never taken.
+                return Ok(if given.acknowledged_ref.as_deref() != Some(reference) {
                     Err(PayrollRefusal::DuplicateAck)
+                } else if given.acknowledged_total != Some(received_total) {
+                    Err(PayrollRefusal::OtherTotal)
+                } else {
+                    Ok(Acknowledged { cutoff, replayed: true })
                 });
             }
         }

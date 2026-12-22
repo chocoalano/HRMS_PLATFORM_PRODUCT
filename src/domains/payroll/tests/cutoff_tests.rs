@@ -529,3 +529,93 @@ async fn the_same_pay_carries_the_installment_when_there_is_no_interest(app: App
         })
         .await;
 }
+
+/// Budi works two hours past the 14th's office day and asks for them; nobody has answered yet.
+async fn asks_overtime(app: &Application, office: &super::common::Bridge) {
+    crate::testing::fixtures::workforce::punched(
+        office.budi_id,
+        "2026-12-14",
+        "2026-12-14T01:00:00Z",
+        "2026-12-14T13:00:00Z",
+    )
+    .await;
+    office
+        .budi
+        .post(
+            app,
+            "/overtime/requests",
+            json!({ "work_date": "2026-12-14", "starts": "17:00", "ends": "19:00", "reason": "Tutup buku" }),
+        )
+        .await
+        .assert_redirect_back_without_errors();
+}
+
+async fn agrees_to_overtime(app: &Application, office: &super::common::Bridge) {
+    for waiting in office.andi.list(app, "/approvals", "waiting").await {
+        let decide = waiting["decide_url"].as_str().unwrap().to_owned();
+        office
+            .andi
+            .put(app, &decide, json!({ "approved": true, "level": 1 }))
+            .await
+            .assert_redirect_back_without_errors();
+    }
+}
+
+async fn composed_by_sari(office: &super::common::Bridge) {
+    office
+        .within(async || {
+            let sari = user("sub-sari").await;
+            run_cutoff::prepare(&ports(), &office.tenant, &sari, PERIOD)
+                .await
+                .unwrap()
+                .unwrap();
+        })
+        .await;
+}
+
+async fn locked_by_fina(office: &super::common::Bridge) -> Result<CutoffState, PayrollRefusal> {
+    office
+        .within(async || {
+            let fina = user("sub-fina").await;
+
+            run_cutoff::lock(&ports(), &office.tenant, &fina, PERIOD)
+                .await
+                .unwrap()
+                .map(|cutoff| cutoff.state)
+        })
+        .await
+}
+
+#[laravel::test(app = create)]
+async fn a_lock_is_refused_when_overtime_was_agreed_to_after_the_preview(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let office = bridge(&app, &platform).await;
+    asks_overtime(&app, &office).await;
+    composed_by_sari(&office).await;
+    agrees_to_overtime(&app, &office).await;
+
+    assert_eq!(locked_by_fina(&office).await, Err(PayrollRefusal::Stale));
+    // Composed again, the overtime is in it and it locks.
+    composed_by_sari(&office).await;
+    assert_eq!(locked_by_fina(&office).await, Ok(CutoffState::Locked));
+}
+
+#[laravel::test(app = create)]
+async fn a_lock_is_refused_when_a_salary_or_a_hire_came_after_the_preview(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let office = bridge(&app, &platform).await;
+    composed_by_sari(&office).await;
+    office
+        .finance
+        .post(
+            &app,
+            "/payroll/salaries",
+            json!({ "employee_id": office.budi_id, "effective_from": "2026-12-01", "basic": 9_000_000 }),
+        )
+        .await
+        .assert_redirect_back_without_errors();
+
+    assert_eq!(locked_by_fina(&office).await, Err(PayrollRefusal::Stale));
+}

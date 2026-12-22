@@ -30,9 +30,9 @@ impl Audience {
         }
     }
 
-    /// Whether it is meant for this person. Nothing is meant for someone who has left.
+    /// Whether it is meant for this person. Nothing is meant for someone who has left or not started.
     pub fn includes(&self, person: &Person) -> bool {
-        !person.has_left
+        person.here()
             && match self {
                 Self::Company => true,
                 Self::Branch { id } => person.branch_id == Some(*id),

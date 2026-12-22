@@ -3,7 +3,7 @@ import { DatePicker } from '@/shared/components/ui/date-picker';
 import { OptionSelect } from '@/shared/components/ui/select';
 import { usePage } from '@inertiajs/vue3';
 import { PlusIcon } from '@lucide/vue';
-import { computed } from 'vue';
+import { computed, watch } from 'vue';
 
 import Notice from '@/shared/components/feedback/Notice.vue';
 import { Badge } from '@/shared/components/ui/badge';
@@ -58,6 +58,12 @@ if (props.employment.current) {
 }
 
 const leaving = computed(() => exits.includes(record.movement as Movement));
+// What was ticked for an ending is not sent with another kind of change.
+watch(leaving, (now) => {
+    if (!now) {
+        record.never_started = false;
+    }
+});
 const ends = computed(() => !leaving.value && endingTypes.includes(record.employment_type as EmploymentType));
 
 const movements = Object.entries(movementLabels).map(([value, label]) => ({ value, label }));
@@ -105,6 +111,7 @@ function details(change: EmploymentChange) {
         change.prorate && change.affects_salary && 'Gaji dihitung prorata',
         change.decision_note && `Catatan keputusan: ${change.decision_note}`,
         change.affects_salary && 'Memengaruhi gaji',
+        change.never_started && 'Tidak pernah masuk kerja',
         change.document_id && `Dokumen dasar: ${documentName(change.document_id)}`,
     ].filter(Boolean);
 }
@@ -227,6 +234,20 @@ const types = Object.entries(employmentTypeLabels).map(([value, label]) => ({ va
                     <Label class="flex items-center gap-2 font-normal sm:col-span-2">
                         <Checkbox v-model="record.affects_salary" />
                         Perubahan ini memengaruhi gaji (nominalnya diatur di Payroll)
+                    </Label>
+                    <Label
+                        v-if="leaving"
+                        class="flex items-start gap-2 font-normal sm:col-span-2"
+                        data-tour="tidak-masuk"
+                    >
+                        <Checkbox v-model="record.never_started" class="mt-0.5" />
+                        <span class="flex flex-col gap-1">
+                            <span class="font-medium">Tidak pernah masuk kerja</span>
+                            <span class="text-sm text-muted-foreground">
+                                Bila orang ini berasal dari rekrutmen, kursi lowongan asalnya dibuka lagi saat perubahan
+                                ini diterapkan.
+                            </span>
+                        </span>
                     </Label>
                     <div class="flex flex-col gap-2 sm:col-span-2">
                         <Label for="change_reason">Alasan</Label>

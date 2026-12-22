@@ -285,7 +285,7 @@ async fn lists_only_people_of_the_tenant(app: Application) {
             )
             .equals("people.data.2.name", "Sari Wijaya")
             .equals("roles", json!(["employee", "hr_officer", "hr_manager"]))
-            .equals("permissions", json!(permission::ALL));
+            .equals("permissions", json!(permission::ALL.to_vec()));
     })
     .await;
 }
@@ -360,7 +360,7 @@ async fn the_edit_page_carries_the_person_and_what_can_be_chosen(app: Applicatio
             .equals("roles", json!(["hr_officer"]))
             .equals("permissions", json!(["employees.delete"]))
             .equals("available_roles", json!(["employee", "hr_officer", "hr_manager"]))
-            .equals("available_permissions", json!(permission::ALL));
+            .equals("available_permissions", json!(permission::ALL.to_vec()));
     })
     .await;
 }

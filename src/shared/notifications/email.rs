@@ -3,10 +3,11 @@
 
 use laravel::cache;
 use laravel::console::{Console, command};
+use laravel::db;
 use laravel::mail::{self, Address, Mailable};
 use laravel::model::update;
 use laravel::schedule::{self, Schedule};
-use laravel::time::ToSpan;
+use laravel::time::{Timestamp, ToSpan};
 use serde::Serialize;
 
 use super::record::{Delivery, InAppNotification};
@@ -19,6 +20,8 @@ use crate::shared::tenancy::{self, Tenant, TenantScope};
 const BATCH: u64 = 100;
 /// Failures after which a delivery waits for HR.
 const MAX_ATTEMPTS: i32 = 5;
+/// How long a delivery being sent is left alone by any other run.
+const TAKEN_FOR_MINUTES: i64 = 5;
 /// The failures shown at once.
 const SHOWN: u64 = 50;
 pub const STATS_DAYS: i64 = 90;
@@ -44,6 +47,19 @@ pub struct Failed {
     pub title: String,
     pub error: Option<String>,
     pub attempts: i32,
+}
+
+/// A delivery that was given up on, told without the notice's words or whom it is for.
+#[derive(Debug)]
+pub struct FailedDelivery {
+    pub id: u64,
+    pub notification_id: u64,
+    pub channel: String,
+    /// The kind of notice.
+    pub kind: &'static str,
+    pub error: Option<String>,
+    pub attempts: i32,
+    pub failed_at: Timestamp,
 }
 
 /// What happened to the notices of the last [`STATS_DAYS`] days.
@@ -92,9 +108,9 @@ pub async fn send_waiting() -> laravel::Result<Sent> {
 
 async fn send_for(tenant: &Tenant) -> laravel::Result<Sent> {
     let now = laravel::now().timestamp();
-    let due = Delivery::next_attempt_at.is_null() | Delivery::next_attempt_at.le(now);
+    let waits = |at| Delivery::next_attempt_at.is_null() | Delivery::next_attempt_at.le(at);
     let waiting = Delivery::query()
-        .filter(Delivery::tenant_id.eq(tenant.id) & Delivery::status.eq("queued") & due)
+        .filter(Delivery::tenant_id.eq(tenant.id) & Delivery::status.eq("queued") & waits(now))
         .order_by(Delivery::id.asc())
         .limit(BATCH)
         .get()
@@ -105,6 +121,17 @@ async fn send_for(tenant: &Tenant) -> laravel::Result<Sent> {
 
     for delivery in waiting {
         let row = Delivery::query().filter(Delivery::id.eq(delivery.id));
+        // A batch can outlast the lock, and the run after it then reads the same rows. Each is
+        // taken just before it goes, so that only one of the two sends it.
+        let at = laravel::now().timestamp();
+        let still_waiting = Delivery::id.eq(delivery.id) & Delivery::status.eq("queued") & waits(at);
+        let taken = update!(Delivery::query().filter(still_waiting) {
+            next_attempt_at: Some(at + TAKEN_FOR_MINUTES.minutes())
+        })
+        .await?;
+        if taken == 0 {
+            continue;
+        }
         match send(tenant, &company, &wording, delivery.notification_id).await? {
             Outcome::Sent => {
                 update!(row {
@@ -262,6 +289,74 @@ pub async fn retry(tenant: &Tenant, id: Option<u64>) -> laravel::Result<u64> {
         last_error: None,
     })
     .await
+}
+
+fn given_up(tenant: &Tenant) -> db::Condition {
+    Delivery::tenant_id.eq(tenant.id) & Delivery::status.eq("failed")
+}
+
+/// The deliveries given up on, the latest first.
+pub async fn failed_deliveries(tenant: &Tenant, limit: u64) -> laravel::Result<Vec<FailedDelivery>> {
+    let rows = Delivery::query()
+        .filter(given_up(tenant))
+        // Nothing writes to a delivery after it is given up on: that was when it failed.
+        .order_by(Delivery::updated_at.desc())
+        .order_by(Delivery::id.desc())
+        .limit(limit)
+        .get()
+        .await?;
+
+    told(rows).await
+}
+
+/// One of them.
+pub async fn failed_delivery(tenant: &Tenant, id: u64) -> laravel::Result<Option<FailedDelivery>> {
+    let rows = Delivery::query()
+        .filter(given_up(tenant) & Delivery::id.eq(id))
+        .get()
+        .await?;
+
+    Ok(told(rows).await?.pop())
+}
+
+async fn told(rows: Vec<Delivery>) -> laravel::Result<Vec<FailedDelivery>> {
+    let ids: Vec<u64> = rows.iter().map(|row| row.notification_id).collect();
+    let notices = InAppNotification::query()
+        .filter(InAppNotification::id.is_in(ids))
+        .get()
+        .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let notice = notices.iter().find(|notice| notice.id == row.notification_id);
+
+            FailedDelivery {
+                id: row.id,
+                notification_id: row.notification_id,
+                channel: row.channel,
+                kind: kind_of(notice.and_then(|notice| notice.link.as_deref())),
+                error: row.last_error,
+                attempts: row.attempts,
+                failed_at: row.updated_at,
+            }
+        })
+        .collect())
+}
+
+/// Puts one back in line. `false` when it is not one of them.
+pub async fn retry_delivery(tenant: &Tenant, id: u64) -> laravel::Result<bool> {
+    Ok(retry(tenant, Some(id)).await? > 0)
+}
+
+/// Sets one aside for good: it is marked, and not sent again. `false` when it is not one of them.
+pub async fn discard_delivery(tenant: &Tenant, id: u64) -> laravel::Result<bool> {
+    let written = update!(Delivery::query().filter(given_up(tenant) & Delivery::id.eq(id)) {
+        status: "discarded".to_owned(),
+    })
+    .await?;
+
+    Ok(written > 0)
 }
 
 #[command("notifications:email")]

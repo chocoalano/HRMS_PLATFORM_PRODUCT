@@ -7,8 +7,9 @@ use laravel::time::Timestamp;
 use laravel::time::civil::Date;
 
 use crate::domains::ats::domain::{
-    ApplicationStatus, CandidateSource, CandidateStatus, ConsentMethod, Criterion, HiringReason, HistoryEvent,
-    OfferStatus, RequisitionStatus, Score, StageKind,
+    ApplicationStatus, CandidateSource, CandidateStatus, ConsentMethod, ConversionMode, Criterion, DataRequestKind,
+    HiringReason, HistoryEvent, OfferStatus, RequisitionStatus, RetentionMode, Score, StageKind, TaskGroup, TaskKind,
+    TaskStatus,
 };
 
 #[model]
@@ -37,6 +38,8 @@ pub struct AtsRequisition {
     pub opened_at: Option<Timestamp>,
     pub closed_at: Option<Timestamp>,
     pub close_reason: Option<String>,
+    #[default]
+    pub filled_while_held: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -61,6 +64,11 @@ pub struct AtsCandidate {
     pub cv_name: Option<String>,
     pub cv_mime: Option<String>,
     pub cv_sha256: Option<String>,
+    pub shared_cv_path: Option<String>,
+    pub shared_cv_name: Option<String>,
+    pub shared_cv_mime: Option<String>,
+    pub shared_cv_sha256: Option<String>,
+    pub purged_on: Option<Date>,
     pub status: CandidateStatus,
     pub talent_pool: bool,
     pub closed_on: Option<Date>,
@@ -83,6 +91,7 @@ pub struct AtsConsent {
     pub evidence_path: Option<String>,
     pub evidence_mime: Option<String>,
     pub evidence_sha256: Option<String>,
+    pub withdrawn_by_request_id: Option<u64>,
     pub recorded_by_sub: String,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
@@ -140,6 +149,7 @@ pub struct AtsInterview {
     pub note: String,
     pub criteria: Json<Vec<Criterion>>,
     pub cancelled_at: Option<Timestamp>,
+    pub revision: i32,
     pub client_key: Option<String>,
     pub created_by_sub: String,
     pub created_at: Timestamp,
@@ -152,6 +162,7 @@ pub struct AtsInterviewer {
     pub tenant_id: u64,
     pub interview_id: u64,
     pub employee_id: u64,
+    pub reminded_on: Option<Date>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }
@@ -196,6 +207,134 @@ pub struct AtsOffer {
     pub sent_at: Option<Timestamp>,
     pub responded_at: Option<Timestamp>,
     pub reminded_on: Option<Date>,
+    pub client_key: Option<String>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+#[model]
+pub struct AtsConversion {
+    pub id: u64,
+    pub tenant_id: u64,
+    pub application_id: u64,
+    pub candidate_id: u64,
+    pub requisition_id: u64,
+    pub employee_id: u64,
+    pub mode: ConversionMode,
+    pub start_date: Date,
+    pub converted_by_sub: String,
+    #[default]
+    pub seat_returned_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+#[model]
+pub struct AtsOnboardingTemplate {
+    pub id: u64,
+    pub tenant_id: u64,
+    pub department_id: Option<u64>,
+    pub name: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+#[model]
+pub struct AtsOnboardingTemplateItem {
+    pub id: u64,
+    pub tenant_id: u64,
+    pub template_id: u64,
+    pub position: i32,
+    pub title: String,
+    pub task_group: TaskGroup,
+    pub kind: TaskKind,
+    pub due_days: i32,
+    pub owner_employee_id: Option<u64>,
+    pub requires_evidence: bool,
+    pub depends_on: Json<Vec<u32>>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+#[model]
+pub struct AtsOnboardingTask {
+    pub id: u64,
+    pub tenant_id: u64,
+    pub conversion_id: u64,
+    pub employee_id: u64,
+    pub position: i32,
+    pub title: String,
+    pub task_group: TaskGroup,
+    pub kind: TaskKind,
+    pub due_on: Date,
+    pub owner_employee_id: Option<u64>,
+    pub requires_evidence: bool,
+    pub depends_on: Json<Vec<u64>>,
+    pub status: TaskStatus,
+    #[serde(skip)]
+    pub note: Option<Encrypted<String>>,
+    pub amount: Option<i64>,
+    pub evidence_path: Option<String>,
+    pub evidence_name: Option<String>,
+    pub evidence_mime: Option<String>,
+    pub evidence_sha256: Option<String>,
+    pub done_by_sub: Option<String>,
+    pub done_at: Option<Timestamp>,
+    pub reminded_on: Option<Date>,
+    pub escalated_on: Option<Date>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+#[model(table = "ats_retention_settings")]
+pub struct AtsRetentionSettings {
+    pub id: u64,
+    pub tenant_id: u64,
+    pub months: i32,
+    pub mode: RetentionMode,
+    pub updated_by_sub: String,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+#[model]
+pub struct AtsDataRequest {
+    pub id: u64,
+    pub tenant_id: u64,
+    pub candidate_id: u64,
+    pub kind: DataRequestKind,
+    pub method: ConsentMethod,
+    pub received_on: Date,
+    pub recorded_by_sub: String,
+    pub cancelled_at: Option<Timestamp>,
+    pub fulfilled_at: Option<Timestamp>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+#[model]
+pub struct AtsChannelPost {
+    pub id: u64,
+    pub tenant_id: u64,
+    pub requisition_id: u64,
+    pub channel: String,
+    pub link: Option<String>,
+    pub posted_on: Date,
+    pub created_by_sub: String,
+    pub client_key: Option<String>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+#[model]
+pub struct AtsSourceCost {
+    pub id: u64,
+    pub tenant_id: u64,
+    pub source: CandidateSource,
+    pub amount: i64,
+    pub spent_on: Date,
+    pub note: String,
+    pub recorded_by_sub: String,
     pub client_key: Option<String>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,

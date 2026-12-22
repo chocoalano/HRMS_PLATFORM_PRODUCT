@@ -7,16 +7,28 @@ use laravel::time::civil::Date;
 use serde::Serialize;
 
 use crate::domains::approvals::{ProgressView, Request};
+use crate::domains::ats::application::services::convert_candidate::Matched;
 use crate::domains::ats::application::services::import_candidates::{Outcome, Report};
 use crate::domains::ats::application::services::manage_candidates::CandidateFile;
 use crate::domains::ats::application::services::manage_interviews::{ApplicationFile, Looker, Mine, Panelist};
 use crate::domains::ats::application::services::manage_offers::{OfferFile, Version};
+use crate::domains::ats::application::services::manage_onboarding::{Listed, Ready};
 use crate::domains::ats::application::services::manage_pipeline::{Applied, Board};
-use crate::domains::ats::domain::{
-    ApplicationStatus, CONSENT_TEXT, CONSENT_VERSION, Candidate, CandidateSource, CandidateStatus, Consent,
-    ConsentMethod, Criterion, HiringReason, HistoryEvent, Match, OfferRefusal, OfferStatus, Requisition,
-    RequisitionStatus, Score, Stage, StageKind, consent_covers,
+use crate::domains::ats::application::services::manage_retention::Keeping;
+use crate::domains::ats::application::services::report_recruitment::{Funnel, Report as Recruitment};
+use crate::domains::ats::domain::report::{
+    FirstDay, FunnelStage, LateLine, OfferCounts, OpeningAge, SourceLine, StageAge, TimeToHire,
 };
+use crate::domains::ats::domain::{
+    ApplicationStatus, CONSENT_TEXT, CONSENT_VERSION, Candidate, CandidateSource, CandidateStatus, Change, Consent,
+    ConsentMethod, Criterion, HiringReason, HistoryEvent, Match, OfferRefusal, OfferStatus, Requisition,
+    RequisitionStatus, Score, Stage, StageKind, consent_covers, may_change,
+};
+use crate::domains::ats::domain::{ChannelPost, DataRequest, DataRequestKind, SourceCost};
+use crate::domains::ats::domain::{ConversionRefusal, Readiness, SameAs, TaskGroup, TaskKind, TaskStatus, Template};
+use crate::domains::employees::{Employee, EmployeeStatus};
+use crate::domains::organization::Person;
+use crate::shared::files::spreadsheet::safe_cell;
 use crate::shared::tenancy;
 
 #[derive(Serialize)]
@@ -110,6 +122,10 @@ pub struct Allowed {
     pub decide: Option<u8>,
     /// There is a board of candidates to open.
     pub pipeline: bool,
+    /// Publications may be written down.
+    pub post: bool,
+    /// Applications still run although the requisition is finished.
+    pub end_remaining: bool,
 }
 
 /// The wording a candidate agrees to.
@@ -153,7 +169,7 @@ impl CandidateRow {
             talent_pool: found.talent_pool,
             has_cv: found.cv.is_some(),
             consent_until: consent.map(|one| one.term.expires_on.to_string()),
-            consent_covers: consent.is_some_and(|one| consent_covers(&one.term, today)),
+            consent_covers: consent.is_some_and(|one| !one.withdrawn && consent_covers(&one.term, today)),
             created_at: found.created_at.to_string(),
         }
     }
@@ -167,6 +183,8 @@ pub struct ConsentView {
     pub obtained_on: String,
     pub expires_on: String,
     pub covers: bool,
+    /// Taken back by the candidate.
+    pub withdrawn: bool,
     pub has_evidence: bool,
     pub recorded_by: String,
 }
@@ -194,13 +212,20 @@ pub struct CandidateView {
     pub birth_date: Option<String>,
     pub source_note: String,
     pub cv: Option<CvView>,
+    /// The CV without contacts, for those who interview.
+    pub shared_cv: Option<CvView>,
     pub consents: Vec<ConsentView>,
     pub duplicates: Vec<DuplicateView>,
 }
 
 impl CandidateView {
     pub fn of(file: CandidateFile, today: Date) -> Self {
-        let row = CandidateRow::of(&file.candidate, file.consents.first(), today);
+        let standing = file
+            .consents
+            .iter()
+            .filter(|one| !one.withdrawn)
+            .max_by_key(|one| one.term.expires_on);
+        let row = CandidateRow::of(&file.candidate, standing, today);
         let consents = file
             .consents
             .into_iter()
@@ -211,7 +236,8 @@ impl CandidateView {
                 method: one.method,
                 obtained_on: one.term.obtained_on.to_string(),
                 expires_on: one.term.expires_on.to_string(),
-                covers: consent_covers(&one.term, today),
+                covers: !one.withdrawn && consent_covers(&one.term, today),
+                withdrawn: one.withdrawn,
                 has_evidence: one.evidence.is_some(),
             })
             .collect();
@@ -233,6 +259,7 @@ impl CandidateView {
             birth_date: details.birth_date.map(|date| date.to_string()),
             source_note: details.source_note,
             cv: file.candidate.cv.map(|cv| CvView { name: cv.name }),
+            shared_cv: file.candidate.shared_cv.map(|cv| CvView { name: cv.name }),
             consents,
             duplicates,
         }
@@ -334,6 +361,8 @@ pub struct CardView {
     /// Whole days since it last moved.
     pub days: i64,
     pub consent_covers: bool,
+    /// Their data was removed: there is no page of theirs to open.
+    pub removed: bool,
 }
 
 #[derive(Serialize)]
@@ -368,7 +397,8 @@ impl CardView {
                 Some(Self {
                     id: one.id,
                     candidate_id: candidate.id,
-                    name: candidate.details.full_name.clone(),
+                    name: shown_name(candidate),
+                    removed: candidate.status == CandidateStatus::Anonymized,
                     stage_id: one.stage_id,
                     status: one.status,
                     version: one.version,
@@ -449,6 +479,8 @@ pub struct Applicant {
     pub id: Option<u64>,
     pub name: String,
     pub consent_covers: bool,
+    /// There is a CV without contacts to read.
+    pub shared_cv: bool,
 }
 
 #[derive(Serialize)]
@@ -483,6 +515,10 @@ pub struct InterviewView {
     pub mine: bool,
     pub can_score: bool,
     pub can_cancel: bool,
+    pub can_move: bool,
+    /// The day and the times as a form writes them.
+    pub date: String,
+    pub starts: String,
 }
 
 #[derive(Serialize)]
@@ -560,6 +596,9 @@ impl ApplicationPage {
         let hidden_scores = file.handed_in - file.scorecards.len();
         // A recruiter held back by the same rule is not told who has handed in either.
         let tells_who = recruits && hidden_scores == 0;
+        let movable = file.application.status.runs()
+            && file.covered
+            && may_change(file.requisition.status, Change::Forward).is_ok();
         let interviews = file
             .interviews
             .iter()
@@ -591,6 +630,9 @@ impl ApplicationPage {
                         && !cancelled
                         && !looker.employee_id.is_some_and(|me| scored(one.id, me)),
                     can_cancel: recruits && !cancelled && !has_cards,
+                    can_move: recruits && !cancelled && !has_cards && movable,
+                    date: tenancy::date_of(one.starts_at).to_string(),
+                    starts: time_of(one.starts_at),
                 }
             })
             .collect();
@@ -632,6 +674,7 @@ impl ApplicationPage {
             },
             candidate: Applicant {
                 id: recruits.then_some(file.candidate.id),
+                shared_cv: file.covered && file.candidate.shared_cv.is_some(),
                 name: file.candidate.details.full_name,
                 consent_covers: file.covered,
             },
@@ -827,4 +870,626 @@ pub fn offer_page(file: OfferFile, today: Date) -> (Vec<OfferView>, OfferPanel) 
     };
 
     (file.versions.into_iter().map(OfferView::from).collect(), panel)
+}
+
+/// Why a conversion was not done, or cannot be, in words.
+pub fn conversion_refusal(refusal: ConversionRefusal) -> &'static str {
+    use ConversionRefusal as Refusal;
+
+    match refusal {
+        Refusal::Unknown => "Lamaran itu tidak ada.",
+        Refusal::NotPicked => "Lamaran ini belum ada di tahap Hired.",
+        Refusal::Hired => "Kandidat ini sudah menjadi karyawan lewat lamaran lain.",
+        Refusal::NoConsent => {
+            "Persetujuan data kandidat tidak berlaku. Catat persetujuan baru di halaman kandidat lebih dulu."
+        }
+        Refusal::Cancelled => "Permintaan lowongan ini ditolak, dibatalkan, atau belum disetujui.",
+        Refusal::NoSeat => "Kursi lowongan ini sudah penuh, termasuk yang sudah dipegang offer diterima.",
+        Refusal::NoOffer => "Belum ada offer yang diterima. Centang penegasan untuk melanjutkan tanpa offer.",
+        Refusal::Duplicate => {
+            "Orang ini sudah tercatat sebagai karyawan. Buka datanya, lalu tautkan lamaran ini kepadanya."
+        }
+        Refusal::Former => {
+            "Data ini milik orang yang pernah bekerja di sini. Tautkan ke data lamanya, atau tegaskan bahwa data baru \
+             tetap dibuat."
+        }
+        Refusal::NumberTaken => "Nomor karyawan ini sudah dipakai.",
+        Refusal::EmailTaken => "Email ini sedang dipakai karyawan lain.",
+        Refusal::NikTaken => "NIK ini sedang dipakai karyawan lain yang masih bekerja.",
+        Refusal::NoEmployee => "Pilih karyawan yang cocok dari daftar.",
+        Refusal::BadSalary => "Gaji harus lebih dari nol.",
+    }
+}
+
+/// The application being converted, as its page names it.
+#[derive(Serialize)]
+pub struct ConversionSubject {
+    pub application_id: u64,
+    pub candidate_name: String,
+    pub has_cv: bool,
+    pub requisition_id: u64,
+    pub requisition_number: String,
+    pub requisition_title: String,
+}
+
+/// What the conversion form starts with.
+#[derive(Serialize)]
+pub struct ConversionSuggestion {
+    pub full_name: String,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+    pub birth_date: Option<String>,
+    pub department: Option<String>,
+    pub position: String,
+    pub hire_date: Option<String>,
+    /// Only from an accepted offer.
+    pub salary: Option<i64>,
+}
+
+#[derive(Serialize)]
+pub struct MatchView {
+    pub id: u64,
+    pub number: String,
+    pub name: String,
+    pub how: SameAs,
+    pub former: bool,
+}
+
+impl From<Matched> for MatchView {
+    fn from(matched: Matched) -> Self {
+        Self {
+            id: matched.employee.id,
+            number: matched.employee.employee_number,
+            name: matched.employee.full_name,
+            how: matched.how,
+            former: matched.employee.status.has_left(),
+        }
+    }
+}
+
+/// One new employee on the first-day board.
+#[derive(Serialize)]
+pub struct ReadyView {
+    pub conversion_id: u64,
+    pub employee_id: u64,
+    pub number: String,
+    pub name: String,
+    pub department: Option<String>,
+    pub position: Option<String>,
+    pub start_date: String,
+    pub waiting: bool,
+    pub left: bool,
+    pub email: Readiness,
+    pub laptop: Readiness,
+    pub access_card: Readiness,
+    pub documents: Readiness,
+    pub orientation: Readiness,
+    pub done: usize,
+    pub total: usize,
+    pub late: usize,
+}
+
+impl From<Ready> for ReadyView {
+    fn from(ready: Ready) -> Self {
+        Self {
+            conversion_id: ready.conversion.id,
+            employee_id: ready.employee.id,
+            number: ready.employee.employee_number,
+            name: ready.employee.full_name,
+            department: ready.employee.department,
+            position: ready.employee.position,
+            start_date: ready.conversion.start_date.to_string(),
+            waiting: ready.employee.status == EmployeeStatus::Incoming,
+            left: ready.employee.status.has_left(),
+            email: ready.email,
+            laptop: ready.laptop,
+            access_card: ready.access_card,
+            documents: ready.documents,
+            orientation: ready.orientation,
+            done: ready.done,
+            total: ready.total,
+            late: ready.late,
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct TaskView {
+    pub id: u64,
+    pub conversion_id: u64,
+    pub title: String,
+    pub group: TaskGroup,
+    pub kind: TaskKind,
+    pub due_on: String,
+    pub late: bool,
+    pub done: bool,
+    pub done_at: Option<String>,
+    pub owner_employee_id: Option<u64>,
+    pub owner: Option<String>,
+    pub requires_evidence: bool,
+    /// The titles of what it still waits for.
+    pub waiting: Vec<String>,
+    pub note: Option<String>,
+    /// The pay to enter, told only to those who keep pay or recruitment.
+    pub amount: Option<i64>,
+    pub evidence_name: Option<String>,
+    pub employee: String,
+    pub start_date: String,
+}
+
+impl TaskView {
+    pub fn of(listed: Listed, names: &HashMap<u64, String>, sees_pay: bool) -> Self {
+        let task = listed.task;
+        let done = task.status == TaskStatus::Done;
+
+        Self {
+            id: task.id,
+            conversion_id: task.conversion_id,
+            late: !done && task.due_on < tenancy::today(),
+            done,
+            done_at: task.done_at.map(|at| tenancy::date_of(at).to_string()),
+            owner: task.owner_employee_id.and_then(|id| names.get(&id).cloned()),
+            owner_employee_id: task.owner_employee_id,
+            requires_evidence: task.requires_evidence,
+            waiting: listed.waiting,
+            note: task.note,
+            amount: task.amount.filter(|_| sees_pay),
+            evidence_name: task.evidence.map(|file| file.name),
+            title: task.title,
+            group: task.group,
+            kind: task.kind,
+            due_on: task.due_on.to_string(),
+            employee: listed.employee,
+            start_date: listed.start_date.to_string(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct OnboardingEmployeeView {
+    pub id: u64,
+    pub number: String,
+    pub name: String,
+    pub department: Option<String>,
+    pub position: Option<String>,
+    pub hire_date: Option<String>,
+    pub waiting: bool,
+    pub left: bool,
+}
+
+impl From<&Employee> for OnboardingEmployeeView {
+    fn from(employee: &Employee) -> Self {
+        Self {
+            id: employee.id,
+            number: employee.employee_number.clone(),
+            name: employee.full_name.clone(),
+            department: employee.department.clone(),
+            position: employee.position.clone(),
+            hire_date: employee.hire_date.map(|day| day.to_string()),
+            waiting: employee.status == EmployeeStatus::Incoming,
+            left: employee.status.has_left(),
+        }
+    }
+}
+
+/// Someone who may be given a task.
+#[derive(Serialize)]
+pub struct Assignee {
+    pub id: u64,
+    pub name: String,
+    pub number: String,
+}
+
+impl From<Person> for Assignee {
+    fn from(person: Person) -> Self {
+        Self {
+            id: person.id,
+            name: person.name,
+            number: person.number,
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct TemplateItemView {
+    pub title: String,
+    pub group: TaskGroup,
+    pub kind: TaskKind,
+    pub due_days: i32,
+    pub owner_employee_id: Option<u64>,
+    pub requires_evidence: bool,
+    pub depends_on: Vec<u32>,
+}
+
+#[derive(Serialize)]
+pub struct TemplateView {
+    /// None for the built-in one, which nobody has saved.
+    pub id: Option<u64>,
+    pub department_id: Option<u64>,
+    pub name: String,
+    pub items: Vec<TemplateItemView>,
+}
+
+impl From<Template> for TemplateView {
+    fn from(template: Template) -> Self {
+        Self {
+            id: template.id,
+            department_id: template.department_id,
+            name: template.name,
+            items: template
+                .items
+                .into_iter()
+                .map(|item| TemplateItemView {
+                    title: item.title,
+                    group: item.group,
+                    kind: item.kind,
+                    due_days: item.due_days,
+                    owner_employee_id: item.owner_employee_id,
+                    requires_evidence: item.requires_evidence,
+                    depends_on: item.depends_on,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// What stands for the name of someone whose data was removed.
+fn shown_name(candidate: &Candidate) -> String {
+    match candidate.status {
+        CandidateStatus::Anonymized => "Data dihapus".to_owned(),
+        _ => candidate.details.full_name.clone(),
+    }
+}
+
+#[derive(Serialize)]
+pub struct DataRequestView {
+    pub id: u64,
+    pub kind: DataRequestKind,
+    pub method: ConsentMethod,
+    pub received_on: String,
+    pub recorded_by: String,
+    /// `waiting`, `cancelled` or `fulfilled`.
+    pub state: &'static str,
+    /// The day it was carried out or taken back.
+    pub ended_on: Option<String>,
+}
+
+/// What a candidate asked, and until when their record is kept.
+#[derive(Serialize)]
+pub struct KeepingView {
+    pub requests: Vec<DataRequestView>,
+    pub kept_until: Option<String>,
+}
+
+impl KeepingView {
+    pub fn of(keeping: Keeping) -> Self {
+        let requests = keeping
+            .requests
+            .into_iter()
+            .map(|one| DataRequestView {
+                id: one.id,
+                kind: one.kind,
+                method: one.method,
+                received_on: one.received_on.to_string(),
+                recorded_by: keeping.recorders.get(&one.recorded_by_sub).cloned().unwrap_or_default(),
+                state: match (one.fulfilled_at, one.cancelled_at) {
+                    (Some(_), _) => "fulfilled",
+                    (_, Some(_)) => "cancelled",
+                    _ => "waiting",
+                },
+                ended_on: one
+                    .fulfilled_at
+                    .or(one.cancelled_at)
+                    .map(|at| tenancy::date_of(at).to_string()),
+            })
+            .collect();
+
+        Self {
+            requests,
+            kept_until: keeping.kept_until.map(|day| day.to_string()),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct WaitingRequest {
+    pub candidate_id: u64,
+    /// Empty for someone who may not open candidates.
+    pub name: String,
+    pub kind: DataRequestKind,
+    pub received_on: String,
+}
+
+impl WaitingRequest {
+    pub fn of(request: DataRequest, candidate: &Candidate, named: bool) -> Self {
+        Self {
+            candidate_id: candidate.id,
+            name: if named {
+                candidate.details.full_name.clone()
+            } else {
+                String::new()
+            },
+            kind: request.kind,
+            received_on: request.received_on.to_string(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct ChannelPostView {
+    pub id: u64,
+    pub channel: String,
+    pub link: Option<String>,
+    pub posted_on: String,
+}
+
+impl From<ChannelPost> for ChannelPostView {
+    fn from(one: ChannelPost) -> Self {
+        Self {
+            id: one.id,
+            channel: one.channel,
+            link: one.link,
+            posted_on: one.posted_on.to_string(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct SourceCostView {
+    pub id: u64,
+    pub source: CandidateSource,
+    pub amount: i64,
+    pub spent_on: String,
+    pub note: String,
+}
+
+impl From<SourceCost> for SourceCostView {
+    fn from(one: SourceCost) -> Self {
+        Self {
+            id: one.id,
+            source: one.source,
+            amount: one.amount,
+            spent_on: one.spent_on.to_string(),
+            note: one.note,
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct FunnelView {
+    pub applications: usize,
+    pub stages: Vec<FunnelStage>,
+}
+
+impl From<Funnel> for FunnelView {
+    fn from(one: Funnel) -> Self {
+        Self {
+            applications: one.applications,
+            stages: one.stages,
+        }
+    }
+}
+
+/// The reports of those who keep recruitment.
+#[derive(Serialize)]
+pub struct ReportView {
+    pub time_to_hire: TimeToHire,
+    pub sources: Vec<SourceLine>,
+    pub stage_ages: Vec<StageAge>,
+    pub opening_ages: Vec<OpeningAge>,
+    pub offers: OfferCounts,
+    pub late_tasks: Vec<LateLine>,
+    pub first_day: FirstDay,
+}
+
+impl From<Recruitment> for ReportView {
+    fn from(one: Recruitment) -> Self {
+        Self {
+            time_to_hire: one.time_to_hire,
+            sources: one.sources,
+            stage_ages: one.stage_ages,
+            opening_ages: one.opening_ages,
+            offers: one.offers,
+            late_tasks: one.late_tasks,
+            first_day: one.first_day,
+        }
+    }
+}
+
+pub fn source_label(source: CandidateSource) -> &'static str {
+    match source {
+        CandidateSource::Referral => "Referensi karyawan",
+        CandidateSource::JobBoard => "Situs lowongan",
+        CandidateSource::Agency => "Agensi",
+        CandidateSource::WalkIn => "Datang langsung",
+        CandidateSource::CareerEvent => "Bursa kerja",
+        CandidateSource::Internal => "Internal",
+        CandidateSource::Other => "Lainnya",
+    }
+}
+
+fn group_label(group: TaskGroup) -> &'static str {
+    match group {
+        TaskGroup::Hr => "HR",
+        TaskGroup::It => "IT",
+        TaskGroup::Ga => "GA",
+        TaskGroup::Employee => "Karyawan baru",
+        TaskGroup::Manager => "Atasan",
+    }
+}
+
+fn kind_label(kind: TaskKind) -> &'static str {
+    match kind {
+        TaskKind::Email => "Email",
+        TaskKind::Laptop => "Laptop",
+        TaskKind::AccessCard => "Kartu akses",
+        TaskKind::Documents => "Dokumen",
+        TaskKind::Orientation => "Orientasi",
+        TaskKind::Profile => "Data karyawan",
+        TaskKind::Salary => "Gaji",
+        TaskKind::Other => "Lainnya",
+    }
+}
+
+fn row<const N: usize>(cells: [String; N]) -> Vec<String> {
+    cells.to_vec()
+}
+
+fn optional(number: Option<impl ToString>) -> String {
+    number.map(|one| one.to_string()).unwrap_or_default()
+}
+
+/// The funnel as spreadsheet lines, the header first.
+pub fn funnel_rows(funnel: &Funnel) -> Vec<Vec<String>> {
+    let header = [
+        "Tahap",
+        "Pernah di tahap",
+        "Ditolak di sini",
+        "Mundur di sini",
+        "Drop-off (%)",
+    ];
+    std::iter::once(row(header.map(str::to_owned)))
+        .chain(funnel.stages.iter().map(|one| {
+            row([
+                safe_cell(&one.name),
+                one.reached.to_string(),
+                one.rejected.to_string(),
+                one.withdrawn.to_string(),
+                one.drop_off.to_string(),
+            ])
+        }))
+        .collect()
+}
+
+/// One section of the reports as spreadsheet lines. `None` when there is no such section.
+pub fn report_rows(section: &str, report: &Recruitment) -> Option<Vec<Vec<String>>> {
+    let header = |cells: &[&str]| cells.iter().map(|one| (*one).to_owned()).collect::<Vec<_>>();
+    Some(match section {
+        "time-to-hire" => {
+            let lines = report.time_to_hire.lines.iter().map(|one| {
+                row([
+                    safe_cell(&one.number),
+                    safe_cell(&one.title),
+                    one.hires.to_string(),
+                    optional(one.days_from_opening),
+                    optional(one.days_from_application),
+                ])
+            });
+            let columns = [
+                "Nomor",
+                "Permintaan",
+                "Diterima",
+                "Hari sejak dibuka",
+                "Hari sejak melamar",
+            ];
+            std::iter::once(header(&columns)).chain(lines).collect()
+        }
+        "sources" => {
+            let lines = report.sources.iter().map(|one| {
+                row([
+                    source_label(one.source).to_owned(),
+                    one.applications.to_string(),
+                    one.hired.to_string(),
+                    one.conversion.to_string(),
+                    one.cost.to_string(),
+                    optional(one.cost_per_hire),
+                ])
+            });
+            let columns = [
+                "Sumber",
+                "Lamaran",
+                "Jadi karyawan",
+                "Konversi (%)",
+                "Biaya (Rp)",
+                "Biaya per karyawan (Rp)",
+            ];
+            std::iter::once(header(&columns)).chain(lines).collect()
+        }
+        "ageing" => {
+            let stages = report.stage_ages.iter().map(|one| {
+                row([
+                    "Tahap".to_owned(),
+                    safe_cell(&one.name),
+                    one.running.to_string(),
+                    one.average_days.to_string(),
+                    one.oldest_days.to_string(),
+                ])
+            });
+            let openings = report.opening_ages.iter().map(|one| {
+                row([
+                    "Permintaan".to_owned(),
+                    safe_cell(&format!("{} {}", one.number, one.title)),
+                    one.running.to_string(),
+                    one.days_open.to_string(),
+                    String::new(),
+                ])
+            });
+            let columns = [
+                "Jenis",
+                "Nama",
+                "Lamaran berjalan",
+                "Rata-rata hari (permintaan: hari dibuka)",
+                "Terlama (hari)",
+            ];
+            std::iter::once(header(&columns))
+                .chain(stages)
+                .chain(openings)
+                .collect()
+        }
+        "offers" => {
+            let offers = report.offers;
+            let lines = [
+                ("Dikirim", offers.sent),
+                ("Diterima", offers.accepted),
+                ("Ditolak", offers.declined),
+                ("Kedaluwarsa", offers.expired),
+                ("Tidak dijawab", offers.no_response),
+                ("Ditarik", offers.withdrawn),
+                ("Menunggu jawaban", offers.waiting),
+            ]
+            .map(|(name, count)| row([name.to_owned(), count.to_string()]));
+            std::iter::once(header(&["Offer", "Jumlah"]))
+                .chain(lines)
+                .chain([row(["Penerimaan (%)".to_owned(), offers.acceptance.to_string()])])
+                .collect()
+        }
+        "onboarding" => {
+            let late = report.late_tasks.iter().map(|one| {
+                row([
+                    "Tugas terbuka".to_owned(),
+                    group_label(one.group).to_owned(),
+                    one.open.to_string(),
+                    one.late.to_string(),
+                    String::new(),
+                ])
+            });
+            let ready = report.first_day.items.iter().map(|one| {
+                row([
+                    "Hari pertama".to_owned(),
+                    kind_label(one.kind).to_owned(),
+                    one.open.to_string(),
+                    one.late.to_string(),
+                    one.done.to_string(),
+                ])
+            });
+            let total = row([
+                "Hari pertama".to_owned(),
+                "Karyawan baru siap".to_owned(),
+                report
+                    .first_day
+                    .hires
+                    .saturating_sub(report.first_day.ready)
+                    .to_string(),
+                String::new(),
+                report.first_day.ready.to_string(),
+            ]);
+            let columns = ["Bagian", "Kelompok atau hal", "Belum selesai", "Terlambat", "Selesai"];
+            std::iter::once(header(&columns))
+                .chain(late)
+                .chain(ready)
+                .chain([total])
+                .collect()
+        }
+        _ => return None,
+    })
 }

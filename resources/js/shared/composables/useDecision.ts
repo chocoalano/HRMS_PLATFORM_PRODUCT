@@ -1,6 +1,8 @@
 import { useForm } from '@inertiajs/vue3';
 import { ref } from 'vue';
 
+import { typedRupiah } from '@/shared/lib/format';
+
 /** Approving or rejecting one request, with a note when there is something to say. */
 export function useDecision(tenant: string) {
     const form = useForm({ tenant, approved: true, level: 1, note: '', approved_amount: '' });
@@ -26,7 +28,7 @@ export function useDecision(tenant: string) {
         form.approved = approved;
         form.level = level;
         form.note = notes.value[address] ?? '';
-        form.approved_amount = approved ? (amounts.value[address] ?? '').trim() : '';
+        form.approved_amount = approved ? typedRupiah((amounts.value[address] ?? '').trim()) : '';
         // A sum that was not given is not sent, so that the request keeps what it is worth now.
         form.transform(({ approved_amount, ...data }) =>
             approved_amount === '' ? data : { ...data, approved_amount },

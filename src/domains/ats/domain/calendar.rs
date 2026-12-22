@@ -5,6 +5,8 @@ use laravel::time::Timestamp;
 
 pub struct Invite {
     pub uid: String,
+    /// Goes up when the event moves, so that a calendar replaces the one it has.
+    pub sequence: u32,
     pub made_at: Timestamp,
     pub starts_at: Timestamp,
     pub ends_at: Timestamp,
@@ -61,6 +63,7 @@ pub fn calendar_file(invite: &Invite) -> String {
         "METHOD:PUBLISH".to_owned(),
         "BEGIN:VEVENT".to_owned(),
         format!("UID:{}", text(&invite.uid)),
+        format!("SEQUENCE:{}", invite.sequence),
         format!("DTSTAMP:{}", utc(invite.made_at)),
         format!("DTSTART:{}", utc(invite.starts_at)),
         format!("DTEND:{}", utc(invite.ends_at)),

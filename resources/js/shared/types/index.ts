@@ -30,7 +30,14 @@ export type Permission =
     | 'ats.recruit'
     | 'ats.evaluate'
     | 'ats.manage'
-    | 'onboarding.work';
+    | 'onboarding.work'
+    | 'performance.manage'
+    | 'lms.manage'
+    | 'analytics.view'
+    | 'analytics.manage'
+    | 'analytics.export'
+    | 'audit.view'
+    | 'audit.manage';
 
 export type User = {
     name: string;

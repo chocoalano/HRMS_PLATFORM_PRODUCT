@@ -23,6 +23,8 @@ pub struct Placed {
 
 pub struct Chart {
     pub people: Vec<Placed>,
+    /// Those still to start: not on the chart yet, though their line can be set before the day.
+    pub joining: Vec<Person>,
     pub pending: Vec<ReportingLine>,
     pub delegations: Vec<Delegation>,
 }
@@ -61,10 +63,11 @@ pub struct Team {
 
 pub async fn chart(ports: &impl Ports, scope: TenantScope, day: Date) -> laravel::Result<Chart> {
     let lines = ports.reporting().lines(scope).await?;
-    let people = present(ports, scope).await?;
+    let mut people = ports.people().all(scope).await?;
+    people.retain(|person| (person.here() || person.incoming) && branch_access::sees(person.id));
+    let (joining, people): (Vec<Person>, Vec<Person>) = people.into_iter().partition(|person| person.incoming);
     let placed = people
         .into_iter()
-        .filter(|person| branch_access::sees(person.id))
         .map(|person| Placed {
             manager_id: manager_on(&lines, person.id, day),
             matrix: dotted(&lines, person.id, day),
@@ -75,6 +78,7 @@ pub async fn chart(ports: &impl Ports, scope: TenantScope, day: Date) -> laravel
 
     Ok(Chart {
         people: placed,
+        joining,
         pending: lines
             .into_iter()
             .filter(|line| line.approval == Approval::Pending && branch_access::sees(line.employee_id))
@@ -255,7 +259,7 @@ pub async fn team(ports: &impl Ports, scope: TenantScope, user_id: u64, day: Dat
 /// Those still working here, in the order the port gives them.
 async fn present(ports: &impl Ports, scope: TenantScope) -> laravel::Result<Vec<Person>> {
     let mut people = ports.people().all(scope).await?;
-    people.retain(|person| !person.has_left);
+    people.retain(Person::here);
 
     Ok(people)
 }

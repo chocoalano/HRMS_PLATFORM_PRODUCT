@@ -10,6 +10,7 @@ export const pipelineRoutes = {
     withdrawals: (id: number) => `/ats/applications/${id}/withdrawals`,
     interviews: (application: number) => `/ats/applications/${application}/interviews`,
     interview: (id: number) => `/ats/interviews/${id}`,
+    sharedCv: (application: number) => `/ats/applications/${application}/shared-cv`,
     calendar: (id: number) => `/ats/interviews/${id}/calendar`,
     scorecard: (interview: number) => `/ats/interviews/${interview}/scorecard`,
     myInterviews: '/ats/my-interviews',

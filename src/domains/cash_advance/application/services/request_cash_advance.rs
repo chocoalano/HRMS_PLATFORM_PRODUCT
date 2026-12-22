@@ -12,8 +12,8 @@ use crate::domains::cash_advance::application::ports::{Journal, Ports, Wages};
 use crate::domains::cash_advance::domain::repositories::CashAdvanceRepository;
 use crate::domains::cash_advance::domain::{
     Advance, AdvanceStatus, AuditAction, AuditEntry, CashAdvanceRefusal, INTEREST_BPS_CEILING, Installment,
-    InstallmentStatus, MAX_PRINCIPAL, Payout, Planned, Policy, ceiling, following, interest_total, payoff,
-    period_after, schedule,
+    InstallmentStatus, MAX_PRINCIPAL, Payout, Planned, Policy, ceiling, following, interest_total, owed_principal,
+    payoff, period_after, schedule,
 };
 use crate::domains::organization::{People as _, Person, Ports as _, manage_delegations};
 use crate::shared::auth::User;
@@ -97,17 +97,62 @@ pub fn rupiah(amount: i64) -> String {
     format!("{}Rp {grouped}", if amount < 0 { "-" } else { "" })
 }
 
+/// Whole months the person has worked, when that is enough to borrow.
+fn served_enough(terms: &Policy, person: &Person) -> Option<i64> {
+    let served = person
+        .joined_on
+        .map_or(0, |joined| months_between(joined, tenancy::today()));
+
+    (served >= i64::from(terms.min_service_months)).then_some(served)
+}
+
+/// What may still be borrowed under a ceiling: it less the principal still owed on everything but
+/// `except`, and how many advances are open.
+async fn left_under(
+    ports: &impl Ports,
+    scope: TenantScope,
+    employee_id: u64,
+    limit: i64,
+    except: Option<u64>,
+) -> laravel::Result<(i64, usize)> {
+    let advances: Vec<Advance> = ports
+        .cash_advance()
+        .of(scope, employee_id)
+        .await?
+        .into_iter()
+        .filter(|one| one.status.is_open() && Some(one.id) != except)
+        .collect();
+    let ids: Vec<u64> = advances.iter().map(|one| one.id).collect();
+    let installments = ports.cash_advance().installments_of(scope, &ids).await?;
+    let left = limit.saturating_sub(owed_principal(&advances, &installments));
+
+    Ok((left, advances.len()))
+}
+
+/// What the person may still borrow, for their own eyes only: it gives their wage away. `None` while
+/// they may not borrow at all, having no salary on record or not yet the service.
+pub async fn available(ports: &impl Ports, scope: TenantScope, person: &Person) -> laravel::Result<Option<i64>> {
+    let terms = ports.cash_advance().policy(scope).await?;
+    if served_enough(&terms, person).is_none() {
+        return Ok(None);
+    }
+    let Some(wage) = ports.wages().monthly(scope, person.id).await? else {
+        return Ok(None);
+    };
+    let (left, _) = left_under(ports, scope, person.id, ceiling(&terms, wage), None).await?;
+
+    Ok(Some(left.max(0)))
+}
+
 pub async fn request(ports: &impl Ports, tenant: &Tenant, actor: &User, asked: Asking) -> Done<Advance> {
     let scope = TenantScope::of(tenant);
     let Some(person) = manage_delegations::person_of(ports.organization(), scope, actor.id).await? else {
         return Ok(Err(CashAdvanceRefusal::NoRecord));
     };
     let terms = ports.cash_advance().policy(scope).await?;
-    let today = tenancy::today();
-    let served = person.joined_on.map_or(0, |joined| months_between(joined, today));
-    if served < i64::from(terms.min_service_months) {
+    let Some(served) = served_enough(&terms, &person) else {
         return Ok(Err(CashAdvanceRefusal::NotEligible));
-    }
+    };
     if !(1..=MAX_PRINCIPAL).contains(&asked.principal) {
         return Ok(Err(CashAdvanceRefusal::BadAmount));
     }
@@ -118,21 +163,15 @@ pub async fn request(ports: &impl Ports, tenant: &Tenant, actor: &User, asked: A
         return Ok(Err(CashAdvanceRefusal::NoSalary));
     };
     let limit = ceiling(&terms, wage);
-    if asked.principal > limit {
-        return Ok(Err(CashAdvanceRefusal::OverCeiling));
-    }
 
     laravel::db::transaction(async |_| {
         ports.cash_advance().lock(scope, person.id).await?;
-        let open = ports
-            .cash_advance()
-            .of(scope, person.id)
-            .await?
-            .iter()
-            .filter(|one| one.status.is_open())
-            .count();
+        let (left, open) = left_under(ports, scope, person.id, limit, None).await?;
         if open >= usize::from(terms.max_open) {
             return Ok(Err(CashAdvanceRefusal::TooManyOpen));
+        }
+        if asked.principal > left {
+            return Ok(Err(CashAdvanceRefusal::OverCeiling));
         }
         let made = ports
             .cash_advance()
@@ -157,10 +196,11 @@ pub async fn request(ports: &impl Ports, tenant: &Tenant, actor: &User, asked: A
             .await?;
         let estimate = interest_total(asked.principal, terms.interest_bps_per_year, asked.tenor);
         let each = (asked.principal + estimate) / i64::from(asked.tenor);
+        // Never the ceiling itself: it is a multiple of the salary, and who answers may not know that.
         let mut checks = vec![
             Check::new(
                 "Batas kasbon",
-                format!("{} dari paling banyak {}", rupiah(made.principal), rupiah(limit)),
+                format!("{}, masih dalam batas", rupiah(made.principal)),
                 true,
             ),
             Check::new("Masa kerja", format!("{served} bulan"), true),
@@ -233,6 +273,14 @@ pub async fn decide(
         let Some(approval) = waiting.first() else {
             return Ok(Err(Refused::CashAdvance(CashAdvanceRefusal::UnknownAdvance)));
         };
+        if reply.approved && run_approvals::answers(ports.approvals(), scope, actor, approval).await? {
+            if stopped(ports, scope, found.employee_id).await?.is_some() {
+                return Ok(Err(Refused::CashAdvance(CashAdvanceRefusal::Departed)));
+            }
+            if !fits(ports, scope, &found).await? {
+                return Ok(Err(Refused::CashAdvance(CashAdvanceRefusal::NoLongerWithinCeiling)));
+            }
+        }
         let answered = run_approvals::decide(ports.approvals(), tenant, user, actor, approval.id, reply).await?;
         let after = match answered {
             Ok(after) => after,
@@ -260,6 +308,84 @@ pub async fn decide(
         Ok(Ok(()))
     })
     .await
+}
+
+/// Whether a waiting advance, with everything else still owed, is under the ceiling as the terms and
+/// the wage stand now.
+async fn fits(ports: &impl Ports, scope: TenantScope, advance: &Advance) -> laravel::Result<bool> {
+    let terms = ports.cash_advance().policy(scope).await?;
+    let Some(wage) = ports.wages().monthly(scope, advance.employee_id).await? else {
+        return Ok(false);
+    };
+    let limit = ceiling(&terms, wage);
+    let (left, _) = left_under(ports, scope, advance.employee_id, limit, Some(advance.id)).await?;
+
+    Ok(advance.principal <= left)
+}
+
+/// The person, when they have left or their account may not sign in.
+async fn stopped(ports: &impl Ports, scope: TenantScope, employee_id: u64) -> laravel::Result<Option<Person>> {
+    let today = tenancy::today();
+
+    Ok(ports
+        .organization()
+        .people()
+        .all(scope)
+        .await?
+        .into_iter()
+        .find(|person| person.id == employee_id && person.stopped_on(today).is_some()))
+}
+
+/// Closes what was asked or agreed for those who will not be paid it: what waits of anyone who left
+/// or may not sign in, and what was agreed but not paid out for anyone who left. What was paid out
+/// stays owed. Returns how many.
+pub async fn close_departed(ports: &impl Ports, tenant: &Tenant) -> laravel::Result<usize> {
+    let scope = TenantScope::of(tenant);
+    let mut closed = 0;
+    let open = ports.cash_advance().all(scope).await?;
+    for found in open
+        .iter()
+        .filter(|one| matches!(one.status, AdvanceStatus::Pending | AdvanceStatus::Approved))
+    {
+        let Some(person) = stopped(ports, scope, found.employee_id).await? else {
+            continue;
+        };
+        // A suspension may be lifted, so it does not undo what was already agreed.
+        let was = found.status;
+        if was == AdvanceStatus::Approved && !person.has_left {
+            continue;
+        }
+        closed += laravel::db::transaction(async |_| {
+            ports.cash_advance().lock(scope, found.employee_id).await?;
+            if !ports
+                .cash_advance()
+                .set_status(scope, found.id, was, AdvanceStatus::Cancelled)
+                .await?
+            {
+                return Ok::<_, laravel::Error>(0);
+            }
+            if was == AdvanceStatus::Approved {
+                run_approvals::voided(ports.approvals(), tenant, Subject::CashAdvance, found.id).await?;
+            } else if let Err(refused) =
+                run_approvals::close(ports.approvals(), tenant, Subject::CashAdvance, found.id).await?
+            {
+                return Err(laravel::Error::msg(format!(
+                    "closing a cash advance request: {refused:?}"
+                )));
+            }
+            let entry = AuditEntry {
+                action: AuditAction::Cancelled,
+                subject: format!("cash_advance:{}", found.id),
+                meta: json!({ "employee_id": found.employee_id, "departed": true }),
+            };
+            ports.journal().audit(tenant, None, entry).await?;
+
+            Ok(1)
+        })
+        .await?;
+    }
+
+    Ok(closed)
 }
 
 /// Takes back a request while it waits, by whoever asked it.
@@ -318,6 +444,9 @@ pub async fn disburse(
 
     laravel::db::transaction(async |_| {
         ports.cash_advance().lock(scope, found.employee_id).await?;
+        if stopped(ports, scope, found.employee_id).await?.is_some() {
+            return Ok(Err(CashAdvanceRefusal::Departed));
+        }
         // The rate is the one the terms hold today; changing them later leaves this advance as it is.
         let terms = ports.cash_advance().policy(scope).await?;
         let interest = interest_total(found.principal, terms.interest_bps_per_year, found.tenor);
@@ -399,10 +528,21 @@ pub async fn settle_early(ports: &impl Ports, tenant: &Tenant, user: &User, id: 
             } else {
                 "Dilunasi lebih awal".to_owned()
             };
-            ports
+            let settled = ports
                 .cash_advance()
                 .set_installment(scope, row.id, row.status, InstallmentStatus::Settled, Some(&note))
                 .await?;
+            // Failing rolls the whole settlement back: a payroll lock took the installment meanwhile,
+            // and nothing may be paid off twice.
+            laravel::abort_unless(settled, 409)?;
+        }
+        let failed: Vec<u64> = rows
+            .iter()
+            .filter(|one| one.status == InstallmentStatus::Failed)
+            .map(|one| one.id)
+            .collect();
+        if !failed.is_empty() {
+            ports.wages().paid_off(scope, failed, user.sub.clone()).await?;
         }
         let remaining = owed.to_pay();
         let entry = AuditEntry {

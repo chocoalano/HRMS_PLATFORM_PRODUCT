@@ -1070,9 +1070,9 @@ pub mod employees {
         InventoryView, ListedEmployee, SignatureView, TemplateView,
     };
     use crate::domains::employees::{
-        Conflict, ContractEndProblem, Employee, EmployeeFilters, EmployeeForm, EmploymentType, HistorySource, Note,
-        Starting, browse_employees, create_employee, delete_employee, link_account as linking, manage_access,
-        manage_identity, ports, update_employee,
+        ALREADY_WORKING, Conflict, ContractEndProblem, Employee, EmployeeFilters, EmployeeForm, EmploymentType,
+        HistorySource, Note, START_PASSED, Starting, browse_employees, create_employee, delete_employee,
+        link_account as linking, manage_access, manage_identity, ports, update_employee,
     };
     use crate::domains::employees::{
         manage_assets, manage_documents, manage_employment, manage_offboarding, manage_signatures, manage_templates,
@@ -1346,6 +1346,8 @@ pub mod employees {
             Conflict::Email => invalid!(email => EMAIL_TAKEN),
             Conflict::Nik => invalid!(status => NIK_HELD),
             Conflict::MovementOnly(field) => invalid!(field.to_owned() => movement_only_message(field)),
+            Conflict::StartDate => invalid!(hire_date => START_PASSED),
+            Conflict::AlreadyWorking => invalid!(status => ALREADY_WORKING),
         }
     }
 
@@ -1385,6 +1387,7 @@ pub mod employees {
             { "value": "inactive", "label": "Tidak aktif" },
             { "value": "terminated", "label": "Berhenti" },
             { "value": "resigned", "label": "Mengundurkan diri" },
+            { "value": "incoming", "label": "Belum mulai" },
         ])
     }
 
@@ -1444,7 +1447,7 @@ pub mod people {
                 tenant => workspace.tenant.sso_tenant_id.clone(),
                 people => people,
                 roles => role::ALL,
-                permissions => permission::ALL,
+                permissions => permission::ALL.to_vec(),
             },
         ))
     }
@@ -1466,7 +1469,7 @@ pub mod people {
                 roles => person.roles,
                 permissions => person.permissions,
                 available_roles => role::ALL,
-                available_permissions => permission::ALL,
+                available_permissions => permission::ALL.to_vec(),
                 branches => branches
                     .into_iter()
                     .map(|branch| BranchChoice {
@@ -1828,6 +1831,7 @@ pub mod api_employees {
         ApiEmployeeQuery, Current, Fields, api_status, employee_form, idempotency_key, removal_reason, wrong,
     };
     use crate::domains::employees::delivery::http::responses::ApiEmployeeView;
+    use crate::domains::employees::{ALREADY_WORKING, START_PASSED};
     use crate::domains::employees::{
         Conflict, Employed, Employee, EmployeeFilters, EmploymentTerms, HistorySource, Movement, Note, Ports, Starting,
         browse_employees, create_employee, delete_employee, link_account as linking, manage_employment, ports,
@@ -1863,7 +1867,7 @@ pub mod api_employees {
             wrong(
                 &mut fields,
                 "status",
-                "Status harus ACTIVE, INACTIVE, RESIGNED, atau TERMINATED.",
+                "Status harus ACTIVE, INACTIVE, RESIGNED, TERMINATED, atau INCOMING.",
             );
         }
         // Ignored, it would answer with more than the caller meant to read.
@@ -1999,6 +2003,7 @@ pub mod api_employees {
                     reason,
                     affects_salary: false,
                     document_id: None,
+                    never_started: false,
                 };
                 let asked =
                     manage_employment::report(&ports, &workspace.tenant, &workspace.user, &employee, terms).await?;
@@ -2068,6 +2073,8 @@ pub mod api_employees {
             Conflict::Email => EMAIL_TAKEN,
             Conflict::Nik => NIK_HELD,
             Conflict::MovementOnly(field) => movement_only_message(field),
+            Conflict::StartDate => START_PASSED,
+            Conflict::AlreadyWorking => ALREADY_WORKING,
         };
 
         laravel::abort_with(409, message)
@@ -2248,7 +2255,7 @@ pub mod api_employee_exports {
             wrong(
                 &mut fields,
                 "status",
-                "Status harus ACTIVE, INACTIVE, RESIGNED, atau TERMINATED.",
+                "Status harus ACTIVE, INACTIVE, RESIGNED, TERMINATED, atau INCOMING.",
             );
         }
         let filters = EmployeeFilters {
@@ -2668,77 +2675,6 @@ pub mod own_signature_refusals {
         inertia::flash("toast", "Penolakan dicatat.")?;
 
         Ok(Redirect::to(format!("/profile/signature-requests/{id}")).status(303))
-    }
-}
-
-pub mod signature_webhooks {
-    //! What the signature provider reports. Nothing of it is believed unless it is signed with the
-    //! secret, is recent, and names a letter this application sent.
-
-    use laravel::prelude::*;
-    use serde_json::{Value, json};
-
-    use crate::domains::employees::manage_signatures::{self, Applied, Report};
-    use crate::domains::employees::{
-        AccountDirectory, ESignWebhook, Ports, SignatureProvider, SignatureReport, SignatureRepository, ports,
-    };
-    use crate::shared::errors::api_error;
-    use crate::shared::events::{hmac_hex, same_signature};
-    use crate::shared::tenancy::{self, TenantScope};
-
-    /// Seconds a report may take to arrive, or the provider's clock be off.
-    const TOLERANCE: i64 = 300;
-
-    pub async fn store(Params(provider): Params<String>, request: Request) -> laravel::Result<Response> {
-        let secret = laravel::config().section::<ESignWebhook>().secret.clone();
-        if secret.is_empty() || provider != ports().provider().name() {
-            return Ok(unknown());
-        }
-        let header = |name: &str| request.header(name).unwrap_or_default().to_owned();
-        let (event_id, at) = (header("x-event-id"), header("x-provider-timestamp"));
-        let content: &[u8] = request.content().map(AsRef::as_ref).unwrap_or_default();
-        let mut signed = format!("{at}.{event_id}.").into_bytes();
-        signed.extend_from_slice(content);
-        let recent = at
-            .parse::<i64>()
-            .is_ok_and(|at| laravel::now().timestamp().as_second().abs_diff(at) <= TOLERANCE.unsigned_abs());
-        if !same_signature(&hmac_hex(&secret, &signed), &header("x-provider-signature")) || !recent {
-            return Ok(api_error(401, "unauthenticated", "Tanda tangan webhook tidak berlaku."));
-        }
-
-        let body: Value = serde_json::from_slice(content).unwrap_or_default();
-        let text = |name: &str| body[name].as_str().unwrap_or_default().to_owned();
-        let (Some(report), false) = (SignatureReport::parse(&text("event")), event_id.is_empty()) else {
-            return Ok(api_error(422, "validation_failed", "Event tidak dikenal."));
-        };
-        let reason = body["reason"].as_str().map(|reason| reason.chars().take(500).collect());
-        let tenant = ports().accounts().tenant_by_public_id(&text("tenant")).await?;
-        let reference = text("reference");
-
-        tenancy::run(&tenant, async || {
-            let ports = ports();
-            let scope = TenantScope::of(&tenant);
-            let Some(letter) = ports.signatures().by_reference(scope, &reference).await? else {
-                return Ok(unknown());
-            };
-            let report = Report {
-                event_id,
-                report,
-                reason,
-            };
-            let status = match manage_signatures::receive(&ports, &tenant, None, &letter, report).await? {
-                Applied::Done => "applied",
-                Applied::Duplicate => "duplicate",
-                Applied::Ignored => "ignored",
-            };
-
-            Ok(Json(json!({ "status": status })).into_response())
-        })
-        .await
-    }
-
-    fn unknown() -> Response {
-        api_error(404, "not_found", "Data tidak ditemukan.")
     }
 }
 

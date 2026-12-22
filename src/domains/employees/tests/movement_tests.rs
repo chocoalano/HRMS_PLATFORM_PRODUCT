@@ -22,7 +22,7 @@ use crate::shared::tenancy::{Tenant, TenantScope};
 use crate::testing::fixtures::{self as common, create, platform, sign_in, tenant_id};
 
 fn day(from_today: i64) -> String {
-    let today: Date = laravel::now().date();
+    let today: Date = crate::shared::tenancy::today();
 
     today.checked_add(from_today.days()).unwrap().to_string()
 }
@@ -610,7 +610,10 @@ async fn mid_period_is_told_by_the_payroll_cut_off(app: Application) {
     })
     .await;
     // Periods run from the 26th to the 25th.
-    let month = laravel::now().date().first_of_month().checked_add(1.month()).unwrap();
+    let month = crate::shared::tenancy::today()
+        .first_of_month()
+        .checked_add(1.month())
+        .unwrap();
     let first = month.to_string();
     let opening = date(month.year(), month.month(), 26).to_string();
 
@@ -641,4 +644,47 @@ async fn mid_period_is_told_by_the_payroll_cut_off(app: Application) {
     let prorated = |day: &str| told.iter().find(|one| one["effective_date"] == day).unwrap()["prorate"].clone();
     assert_eq!(prorated(&first), true);
     assert_eq!(prorated(&opening), false);
+}
+
+#[laravel::test(app = create)]
+async fn someone_who_never_came_and_was_never_taken_on_by_recruitment_is_let_go_without_trouble(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let office = Office::open(&app, &platform).await;
+    let andi = employee("E-1", "Andi").await;
+
+    office
+        .ask(
+            &app,
+            &andi,
+            &[
+                ("movement", "termination"),
+                ("employment_type", "permanent"),
+                ("effective_date", &day(0)),
+                ("reason", "Tidak pernah datang"),
+                ("never_started", "true"),
+            ],
+        )
+        .await
+        .assert_redirect();
+    office.sari.approve_all(&app).await;
+
+    assert_eq!(reloaded(&andi).await.status, EmployeeStatus::Terminated);
+    let kept = changes().await.remove(0);
+    assert!(kept.never_started);
+}
+
+#[laravel::test(app = create)]
+async fn the_mark_is_kept_only_on_a_change_that_ends_the_employment(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let office = Office::open(&app, &platform).await;
+    let andi = employee("E-1", "Andi").await;
+
+    let today = day(0);
+    let mut fields = promotion(&today).to_vec();
+    fields.push(("never_started", "true"));
+    office.ask(&app, &andi, &fields).await.assert_redirect();
+
+    assert!(!changes().await.remove(0).never_started);
 }

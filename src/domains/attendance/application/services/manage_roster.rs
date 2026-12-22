@@ -57,7 +57,7 @@ pub async fn viewer(ports: &impl Ports, scope: TenantScope, actor: &User, all: b
     let people = ports.organization().people().all(scope).await?;
     let me = people
         .iter()
-        .find(|person| person.user_id == Some(actor.id) && !person.has_left)
+        .find(|person| person.user_id == Some(actor.id) && person.here())
         .map(|person| person.id);
     let mut team = HashSet::new();
     if let Some(me) = me {
@@ -140,9 +140,11 @@ pub async fn fill(ports: &impl Ports, tenant: &Tenant, actor: &User, viewer: &Vi
                         add: on_day.iter().all(|one| one.hours.is_some()).then_some(None),
                     },
                     Some(shift) => {
+                        // An entry keeps the hours it was made with, so one from before the shift's
+                        // hours changed is replaced rather than taken for what is asked.
                         let same = on_day
                             .iter()
-                            .find(|one| one.shift_id == Some(shift.0))
+                            .find(|one| one.shift_id == Some(shift.0) && one.hours == Some(shift.1))
                             .map(|one| one.id);
 
                         Change {
@@ -153,7 +155,7 @@ pub async fn fill(ports: &impl Ports, tenant: &Tenant, actor: &User, viewer: &Vi
                                 .iter()
                                 .filter(|one| {
                                     if asked.split {
-                                        one.hours.is_none()
+                                        one.hours.is_none() || one.shift_id == Some(shift.0) && Some(one.id) != same
                                     } else {
                                         Some(one.id) != same
                                     }
@@ -245,7 +247,8 @@ pub async fn remove(ports: &impl Ports, tenant: &Tenant, actor: &User, viewer: &
     .await
 }
 
-/// Repeats the week before `week` onto it, on the days that have nothing yet.
+/// Repeats the week before `week` onto it, on the days that have nothing yet: which shift is worked
+/// when, with the hours each shift has now.
 pub async fn copy_week(
     ports: &impl Ports,
     tenant: &Tenant,
@@ -266,12 +269,21 @@ pub async fn copy_week(
         ports.sites().lock(scope).await?;
         let entries = around(ports, scope, from.checked_sub(7.days())?, to).await?;
         let worked = worked(ports, scope, from, to).await?;
+        let shifts = ports.rosters().shifts(scope).await?;
         let mut changes = Vec::new();
         for entry in &entries {
             let date = entry.work_date.checked_add(7.days())?;
             if !employee_ids.contains(&entry.employee_id) || date < from || date > to {
                 continue;
             }
+            // A shift since archived is left out; a day off stays one.
+            let shift = match entry.shift_id {
+                Some(id) => match shifts.iter().find(|shift| shift.id == id && !shift.archived) {
+                    Some(shift) => Some((id, shift.details.hours)),
+                    None => continue,
+                },
+                None => None,
+            };
             let taken = entries
                 .iter()
                 .any(|one| one.employee_id == entry.employee_id && one.work_date == date)
@@ -281,12 +293,12 @@ pub async fn copy_week(
                     employee_id: entry.employee_id,
                     date,
                     remove: Vec::new(),
-                    add: Some(entry.shift_id.zip(entry.hours)),
+                    add: Some(shift),
                 });
             }
         }
         if let Some((employee_id, date)) = clash(&entries, &changes) {
-            return Ok(Err(RosterRefusal::Overlap {
+            return Ok(Err(RosterRefusal::CopyOverlap {
                 employee: name_of(&people, employee_id),
                 date: date.to_string(),
             }));

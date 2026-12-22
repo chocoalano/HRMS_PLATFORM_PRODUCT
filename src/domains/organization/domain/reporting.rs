@@ -203,7 +203,7 @@ pub fn route(
     employee_id: u64,
     day: Date,
 ) -> Route {
-    let here = |id: u64| people.iter().find(|person| person.id == id && !person.has_left);
+    let here = |id: u64| people.iter().find(|person| person.id == id && person.here());
     let mut route = Route::default();
     let mut seen = vec![employee_id];
     let mut below = employee_id;

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { CircleCheckIcon, CircleDashedIcon, CircleXIcon } from '@lucide/vue';
+import { CircleCheckIcon, CircleDashedIcon, CircleXIcon, ClockIcon } from '@lucide/vue';
 import { computed } from 'vue';
 
 import { Badge } from '@/shared/components/ui/badge';
@@ -18,6 +18,7 @@ const tones = {
     inactive: { icon: CircleDashedIcon, color: 'text-muted-foreground' },
     terminated: { icon: CircleXIcon, color: 'text-destructive' },
     resigned: { icon: CircleXIcon, color: 'text-muted-foreground' },
+    incoming: { icon: ClockIcon, color: 'text-sky-600 dark:text-sky-400' },
 };
 
 const text = computed(() => props.label ?? statusLabels[props.status]);

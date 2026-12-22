@@ -44,8 +44,12 @@ const lockedHint = 'Diubah lewat perubahan kerja di halaman karyawan.';
 
 const hasLeft = (status: EmployeeStatus) => status === 'terminated' || status === 'resigned';
 const exitsLocked = computed(() => kept.value && employee !== null && !hasLeft(employee.status));
+// Only a new record, or one still waiting, may wait for its first day.
+const mayWait = employee === null || employee.status === 'incoming';
 const statusChoices = computed(() =>
-    exitsLocked.value ? props.statuses.filter((choice) => !hasLeft(choice.value)) : props.statuses,
+    props.statuses.filter(
+        (choice) => !(exitsLocked.value && hasLeft(choice.value)) && (mayWait || choice.value !== 'incoming'),
+    ),
 );
 
 /** The kept names, with the record's own even when it is no longer one of them. */

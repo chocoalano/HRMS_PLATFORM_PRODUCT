@@ -25,6 +25,7 @@ export const statusLabels: Record<EmployeeStatus, string> = {
     inactive: 'Tidak aktif',
     terminated: 'Berhenti',
     resigned: 'Mengundurkan diri',
+    incoming: 'Belum mulai',
 };
 
 export const accessLabels: Record<AccessState, string> = {
@@ -127,6 +128,7 @@ export const documentKindLabels: Record<DocumentKind, string> = {
     sp3: 'Surat peringatan 3',
     kitas: 'KITAS',
     passport: 'Paspor',
+    cv: 'Daftar riwayat hidup',
 };
 
 export const signatureStateLabels: Record<SignatureState, string> = {
@@ -219,6 +221,7 @@ export const accessActionLabels: Record<string, string> = {
     'ats.candidate_cv_downloaded': 'Mengunduh CV kandidat',
     'ats.candidate_consent_evidence_viewed': 'Membuka bukti persetujuan kandidat',
     'ats.offer_downloaded': 'Mengunduh surat penawaran',
+    'ats.onboarding_evidence_viewed': 'Mengunduh bukti tugas onboarding',
 };
 
 export const reconciliationSourceLabels: Record<ReconciliationSource, string> = {

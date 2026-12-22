@@ -11,7 +11,7 @@ import { Button } from '@/shared/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader } from '@/shared/components/ui/card';
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/shared/components/ui/empty';
 import { Input } from '@/shared/components/ui/input';
-import { formatMonth, formatRupiah } from '@/shared/lib/format';
+import { formatMonth, formatRupiah, typedRupiah } from '@/shared/lib/format';
 import WithdrawalTable from '../../components/WithdrawalTable.vue';
 import { useWithdrawing } from '../../composables/useEarnedWage';
 import { NOT_A_PROVIDER, owedOf, termsOf } from '../../schemas/labels';
@@ -22,7 +22,7 @@ const props = defineProps<{ tenant: string; position: Position; can: { manage: b
 const { consent, agree, form, withdraw } = useWithdrawing(props.tenant, props.position.policy.terms_version);
 
 const policy = computed(() => props.position.policy);
-const amount = computed(() => Number(form.amount.replace(/\D/g, '')) || 0);
+const amount = computed(() => Number(typedRupiah(form.amount)) || 0);
 const owed = computed(() => (amount.value > 0 ? owedOf(policy.value, amount.value) : 0));
 const errors = (bag: object) => bag as Record<string, string | undefined>;
 const open = computed(() => policy.value.enabled && !props.position.blocked);

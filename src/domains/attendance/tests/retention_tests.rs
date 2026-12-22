@@ -3,6 +3,7 @@
 use laravel::http::client::Attachment;
 use laravel::storage::{self, FakeDisk};
 use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
 use serde_json::json;
 
 use super::clock_tests::{office, punches};
@@ -63,6 +64,35 @@ async fn old_punches_stay_until_hr_says_how_long(app: Application) {
     assert!(kept.iter().all(|punch| punch.work_date.to_string() == "2026-12-01"));
     assert_eq!(entries("attendance.punches_purged").await.len(), 1);
     assert_eq!(entries("attendance.retention_changed").await.len(), 1);
+}
+
+#[laravel::test(app = create)]
+async fn how_old_a_punch_is_goes_by_the_companys_day(app: Application) {
+    // 03:00 on the 15th in Jakarta, while UTC still says the 14th.
+    app.travel_to("2026-12-14T20:00:00Z".parse::<Timestamp>().unwrap());
+    let platform = platform();
+    let _fake = platform.serve();
+    let office = office(&app, &platform, false).await;
+    for day in ["2024-12-14", "2024-12-15"] {
+        punched(
+            office.andi_id,
+            day,
+            &format!("{day}T01:00:00Z"),
+            &format!("{day}T10:00:00Z"),
+        )
+        .await;
+    }
+    office
+        .hr
+        .put(&app, "/attendance/setup/retention", json!({ "years": 2 }))
+        .await
+        .assert_redirect()
+        .assert_session_missing("errors");
+
+    app.command("attendance:retention").await.assert_successful();
+
+    let days: Vec<String> = punches().await.iter().map(|one| one.work_date.to_string()).collect();
+    assert_eq!(days, ["2024-12-15", "2024-12-15"]);
 }
 
 #[laravel::test(app = create)]

@@ -297,6 +297,27 @@ describe('chart page', () => {
         expect(text).toContain('Putuskan di halaman Persetujuan');
     });
 
+    it('names someone still to start in a waiting line, and draws them only there', async () => {
+        const text = await render(ChartPage, {
+            ...chart,
+            people: [placed(andi, null)],
+            joining: [{ id: bela.id, number: bela.number, name: bela.name }],
+            pending: [
+                {
+                    id: 9,
+                    employee_id: bela.id,
+                    manager_id: andi.id,
+                    kind: 'primary',
+                    effective_from: '2027-01-01',
+                    reason: 'Anggota baru',
+                },
+            ],
+        });
+
+        expect(text).toContain('Bela (Belum mulai) →');
+        expect(text).not.toContain('Sudah tidak bekerja');
+    });
+
     it('offers no change to those who may only look, and shows what a form was refused for', async () => {
         const looking = await render(ChartPage, { ...chart, can: { manage: false } });
         expect(looking).not.toContain('Kirim usulan');

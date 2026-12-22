@@ -39,7 +39,7 @@ async fn me(ports: &impl Ports, workspace: &Workspace) -> laravel::Result<Option
     Ok(
         manage_delegations::person_of(ports.organization(), workspace.scope(), workspace.user.id)
             .await?
-            .filter(|person| !person.has_left),
+            .filter(|person| person.here()),
     )
 }
 
@@ -70,7 +70,12 @@ fn refuse(refusal: CashAdvanceRefusal) -> laravel::Result<()> {
             invalid!(principal => "Gaji Anda belum tercatat, jadi batas kasbon belum bisa dihitung. Hubungi HR.")
         }
         CashAdvanceRefusal::BadAmount => invalid!(principal => "Jumlah harus lebih dari nol."),
-        CashAdvanceRefusal::OverCeiling => invalid!(principal => "Jumlah melebihi batas kasbon Anda."),
+        CashAdvanceRefusal::OverCeiling => {
+            invalid!(principal => "Jumlah melebihi sisa batas kasbon Anda. Kasbon yang belum lunas ikut dihitung.")
+        }
+        CashAdvanceRefusal::NoLongerWithinCeiling => {
+            invalid!(decision => "Bersama kasbon lain yang belum lunas, jumlah ini tidak lagi dalam batas kasbon karyawan. Tolak pengajuannya.")
+        }
         CashAdvanceRefusal::BadTenor => invalid!(tenor => "Lama cicilan melebihi batas yang berlaku."),
         CashAdvanceRefusal::TooManyOpen => invalid!(principal => "Kasbon Anda sebelumnya belum lunas."),
         CashAdvanceRefusal::BadTerms => invalid!(ceiling_months => "Aturan kasbon tidak masuk akal."),
@@ -83,6 +88,12 @@ fn refuse(refusal: CashAdvanceRefusal) -> laravel::Result<()> {
         CashAdvanceRefusal::NotTheirs => invalid!(advance => "Anda tidak bisa membatalkan kasbon ini."),
         CashAdvanceRefusal::NotApproved => invalid!(reference => "Hanya kasbon yang disetujui yang bisa dicairkan."),
         CashAdvanceRefusal::NotActive => invalid!(reference => "Kasbon ini tidak sedang dicicil."),
+        CashAdvanceRefusal::Departed => {
+            invalid!(
+                reference => "Karyawan ini sudah tidak aktif, jadi kasbon tidak bisa dicairkan.",
+                decision => "Karyawan ini sudah tidak aktif. Tolak pengajuannya."
+            )
+        }
         CashAdvanceRefusal::InPayroll => {
             invalid!(reference => "Ada cicilan yang sedang masuk periode payroll. Selesaikan periodenya dulu.")
         }
@@ -153,6 +164,10 @@ pub mod cash_advances {
             Vec::new()
         };
         let policy = request_cash_advance::policy(&ports, scope).await?;
+        let available = match &me {
+            Some(person) => request_cash_advance::available(&ports, scope, person).await?,
+            None => None,
+        };
         let outstanding = if keeps {
             request_cash_advance::outstanding(&ports, scope).await?
         } else {
@@ -165,6 +180,7 @@ pub mod cash_advances {
                 tenant => workspace.tenant.sso_tenant_id.clone(),
                 linked => me.is_some(),
                 advances => mine,
+                available => available,
                 book => book,
                 policy => PolicyView::from(policy),
                 outstanding => outstanding,

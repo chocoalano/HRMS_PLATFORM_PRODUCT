@@ -275,6 +275,8 @@ pub struct EmploymentChangeForm {
     pub affects_salary: Option<bool>,
     #[validate(invalid = "Dokumen tidak valid.", label = "Dokumen dasar")]
     pub document_id: Option<u64>,
+    /// Read only for a dismissal or a resignation.
+    pub never_started: Option<bool>,
 }
 
 impl EmploymentChangeForm {
@@ -298,6 +300,8 @@ impl EmploymentChangeForm {
             reason: self.reason,
             affects_salary: self.affects_salary.unwrap_or_default(),
             document_id: self.document_id,
+            // Like the end of a contract, it means nothing to a change that does not end the employment.
+            never_started: self.never_started.unwrap_or_default() && movement.ends().is_some(),
         }
     }
 }
@@ -359,6 +363,8 @@ pub struct ApiEmploymentChangeForm {
     pub affects_salary: Option<bool>,
     #[validate(invalid = "Dokumen tidak valid.", label = "Dokumen dasar")]
     pub document_id: Option<u64>,
+    /// Read only for a dismissal or a resignation.
+    pub never_started: Option<bool>,
 }
 
 impl From<ApiEmploymentChangeForm> for EmploymentChangeForm {
@@ -375,6 +381,7 @@ impl From<ApiEmploymentChangeForm> for EmploymentChangeForm {
             reason: sent.reason,
             affects_salary: sent.affects_salary,
             document_id: sent.document_id,
+            never_started: sent.never_started,
         }
     }
 }
@@ -581,7 +588,7 @@ pub struct DocumentUpload {
     pub file: UploadedFile,
     #[validate(
         required.message("Pilih jenis dokumen."),
-        one_of("ktp", "npwp", "kk", "contract", "sp1", "sp2", "sp3", "kitas", "passport")
+        one_of("ktp", "npwp", "kk", "contract", "sp1", "sp2", "sp3", "kitas", "passport", "cv")
             .message("Jenis dokumen tidak valid."),
         label = "Jenis dokumen"
     )]
@@ -601,6 +608,7 @@ impl DocumentUpload {
             "sp2" => DocumentKind::Sp2,
             "sp3" => DocumentKind::Sp3,
             "kitas" => DocumentKind::Kitas,
+            "cv" => DocumentKind::Cv,
             _ => DocumentKind::Passport,
         }
     }
@@ -634,7 +642,10 @@ pub struct IdentityExportForm {
     pub purpose: String,
     #[validate(one_of("xlsx", "csv").message("Format harus xlsx atau csv."), label = "Format")]
     pub format: Option<String>,
-    #[validate(one_of("active", "inactive", "terminated", "resigned").message("Status tidak valid."), label = "Status")]
+    #[validate(
+        one_of("active", "inactive", "terminated", "resigned", "incoming").message("Status tidak valid."),
+        label = "Status"
+    )]
     pub status: Option<String>,
 }
 
@@ -645,6 +656,7 @@ impl IdentityExportForm {
             "inactive" => Some(EmployeeStatus::Inactive),
             "terminated" => Some(EmployeeStatus::Terminated),
             "resigned" => Some(EmployeeStatus::Resigned),
+            "incoming" => Some(EmployeeStatus::Incoming),
             _ => None,
         });
 
@@ -787,7 +799,7 @@ pub async fn employee_form(
             wrong(
                 &mut fields,
                 "status",
-                "Status harus ACTIVE, INACTIVE, RESIGNED, atau TERMINATED.",
+                "Status harus ACTIVE, INACTIVE, RESIGNED, TERMINATED, atau INCOMING.",
             );
             EmployeeStatus::Active
         }),
@@ -956,6 +968,7 @@ pub fn api_status(word: &str) -> Option<EmployeeStatus> {
         "INACTIVE" => Some(EmployeeStatus::Inactive),
         "RESIGNED" => Some(EmployeeStatus::Resigned),
         "TERMINATED" => Some(EmployeeStatus::Terminated),
+        "INCOMING" => Some(EmployeeStatus::Incoming),
         _ => None,
     }
 }

@@ -44,7 +44,7 @@ fn promotion() -> Value {
         "movement": "promotion",
         "employment_type": "permanent",
         "position": "Manajer",
-        "effective_date": laravel::now().date().to_string(),
+        "effective_date": crate::shared::tenancy::today().to_string(),
         "reason": "Promosi tahunan",
     })
 }
@@ -131,4 +131,28 @@ async fn asking_by_token_takes_the_permission_to_change_records(app: Application
         .await
         .assert_status(403);
     assert!(changes().await.is_empty());
+}
+
+#[laravel::test(app = create)]
+async fn the_mark_of_someone_who_never_came_is_kept_for_an_ending_and_ignored_for_the_rest(app: Application) {
+    let _fake = bearer(SUB);
+    allow_bearer(&app, SUB, &[permission::EMPLOYEES_UPDATE]).await;
+    let andi = andi().await;
+
+    let mut leaving = promotion();
+    leaving["movement"] = json!("termination");
+    leaving["never_started"] = json!(true);
+    ask(&app, andi.id, "movement-key-000007", &leaving)
+        .await
+        .assert_status(201)
+        .assert_json(json!({ "data": { "movement": "termination", "never_started": true } }));
+
+    let mut staying = promotion();
+    staying["never_started"] = json!(true);
+    ask(&app, andi.id, "movement-key-000008", &staying)
+        .await
+        .assert_status(201)
+        .assert_json(json!({ "data": { "movement": "promotion", "never_started": false } }));
+    let kept = changes().await;
+    assert_eq!(kept.iter().filter(|change| change.never_started).count(), 1);
 }

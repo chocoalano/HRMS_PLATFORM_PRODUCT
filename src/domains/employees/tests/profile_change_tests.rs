@@ -1,16 +1,21 @@
 //! A person asks for their record to change; someone else decides.
 
 use laravel::http::client::Attachment;
+use laravel::model::update;
 use laravel::storage;
+use laravel::stream::TryStreamExt;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
+use laravel::time::civil::Date;
 use serde_json::{Value, json};
 use sso_sas::testing::FakePlatform;
 
+use crate::domains::employees::EmployeeStatus;
+use crate::domains::employees::records::Employee;
 use crate::shared::auth::access::permission;
 use crate::testing::fixtures::api::{body, delete, get, put};
 use crate::testing::fixtures::workforce::{Person, employee, joins, suspends, told_to, waits_at_most};
-use crate::testing::fixtures::{bearers, create, platform, token_of};
+use crate::testing::fixtures::{bearers, break_audit, create, in_tenant, platform, token_of};
 
 const HR: [&str; 3] = [
     permission::SELF_VIEW,
@@ -336,4 +341,84 @@ async fn a_change_left_too_long_is_brought_up_again_until_it_is_decided(app: App
         .await
         .assert_redirect();
     assert!(told_to("sub-sari").await.iter().all(|(_, dealt)| *dealt));
+}
+
+/// A request that could not be written leaves no paper behind.
+#[laravel::test(app = create)]
+async fn the_paper_of_a_request_that_failed_is_not_left_behind(app: Application) {
+    let _disk = storage::fake("local").unwrap();
+    let platform = platform();
+    let _web = platform.serve();
+    let office = office(&app, &platform).await;
+
+    break_audit("maju-jaya", true);
+    office
+        .budi
+        .upload(&app, "/profile/changes", account(), "proof", paper())
+        .await
+        .assert_status(500);
+    break_audit("maju-jaya", false);
+
+    let left: Vec<String> = storage::disk("local")
+        .unwrap()
+        .all_files("tenants")
+        .try_collect()
+        .await
+        .unwrap();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// The one thing someone may ask for before their first day: their own details, bank account
+/// included, so that the first pay has somewhere to go. HR still decides.
+#[laravel::test(app = create)]
+async fn someone_yet_to_start_may_ask_for_their_bank_details_and_hr_decides(app: Application) {
+    let _disk = storage::fake("local").unwrap();
+    let platform = platform();
+    let web = platform.serve();
+    let office = office(&app, &platform).await;
+    in_tenant("maju-jaya", async || {
+        update!(Employee::query().filter(Employee::employee_number.eq("E-1".to_owned())) {
+            status: EmployeeStatus::Incoming,
+            hire_date: Some("2027-01-04".parse::<Date>().unwrap()),
+        })
+        .await
+        .unwrap();
+    })
+    .await;
+
+    office
+        .budi
+        .upload(&app, "/profile/changes", account(), "proof", paper())
+        .await
+        .assert_redirect()
+        .assert_session_missing("errors");
+    let listed = waiting(&app, &office.sari).await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(profile(&app, &office.budi, "identity").await, Value::Null);
+    let id = listed[0]["id"].as_u64().unwrap();
+    office
+        .sari
+        .post(
+            &app,
+            &format!("/profile-changes/{id}/decision"),
+            json!({ "approve": true }),
+        )
+        .await
+        .assert_redirect()
+        .assert_session_missing("errors");
+    assert_eq!(
+        profile(&app, &office.budi, "identity").await["bank_account"],
+        "******7890"
+    );
+
+    drop(web);
+    let _api = bearers();
+    let sent = app
+        .post("/api/v1/hrms/profile-changes")
+        .token(token_of("sub-budi"))
+        .header("accept", "application/json")
+        .header("idempotency-key", "incoming-change-1")
+        .attach("proof", paper())
+        .form([("npwp".to_owned(), "123456789012345".to_owned())]);
+    sent.await.assert_status(201);
 }

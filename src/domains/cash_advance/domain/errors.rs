@@ -8,6 +8,8 @@ pub enum CashAdvanceRefusal {
     NoSalary,
     BadAmount,
     OverCeiling,
+    /// With what else is still owed, it no longer fits under the ceiling, so it may not be agreed to.
+    NoLongerWithinCeiling,
     BadTenor,
     TooManyOpen,
     BadTerms,
@@ -18,6 +20,8 @@ pub enum CashAdvanceRefusal {
     NotTheirs,
     NotApproved,
     NotActive,
+    /// Whoever it is about no longer works here, or may not sign in.
+    Departed,
     /// An installment is carried by a payroll period, which settles it.
     InPayroll,
     /// Only a failed installment may be moved or waived.

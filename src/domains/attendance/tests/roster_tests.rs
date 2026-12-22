@@ -216,6 +216,144 @@ async fn copying_last_week_fills_the_same_weekdays(app: Application) {
     );
 }
 
+/// What is copied is which shift is worked on which day; the hours are the shift's own, as they are
+/// now.
+#[laravel::test(app = create)]
+async fn copying_last_week_takes_each_shifts_hours_as_they_are_now(app: Application) {
+    app.travel_to(at(MONDAY, "06:00"));
+    let platform = platform();
+    let _fake = platform.serve();
+    let hr = Person::with(&app, &platform, "sub-sari", &HR).await;
+    let andi = employee("E-1", "Andi").await;
+    let id = shift(&app, &hr, morning()).await;
+    hr.post(&app, "/attendance/roster", weekdays(&[andi.id], id))
+        .await
+        .assert_redirect();
+    let mut later = morning();
+    later["starts"] = json!("09:00");
+    later["ends"] = json!("18:00");
+    hr.put(&app, &format!("/attendance/shifts/{id}"), later)
+        .await
+        .assert_redirect();
+
+    hr.post(
+        &app,
+        "/attendance/roster-copies",
+        json!({ "week": "2026-12-21", "employee_ids": [andi.id] }),
+    )
+    .await
+    .assert_redirect_back_without_errors();
+
+    let next = prop(&app, &hr, "/attendance/roster?week=2026-12-23", "entries").await;
+    let labels: Vec<&str> = next.iter().map(|one| one["label"].as_str().unwrap()).collect();
+    assert_eq!(labels, ["Pagi 09:00–18:00"; 5]);
+    // The week copied from stays as it was rostered.
+    let before = prop(&app, &hr, WEEK, "entries").await;
+    assert!(before.iter().all(|one| one["label"] != "Pagi 09:00–18:00"));
+}
+
+/// Hours changed since can make two shifts of one day meet; nothing is copied then.
+#[laravel::test(app = create)]
+async fn copying_a_week_is_refused_when_the_hours_of_now_overlap(app: Application) {
+    app.travel_to(at(MONDAY, "06:00"));
+    let platform = platform();
+    let _fake = platform.serve();
+    let hr = Person::with(&app, &platform, "sub-sari", &HR).await;
+    let andi = employee("E-1", "Andi").await;
+    let morning_id = shift(&app, &hr, morning()).await;
+    let evening = json!({ "code": "SORE", "name": "Sore", "starts": "18:00", "ends": "22:00",
+        "break_minutes": 0, "tolerance_minutes": 0 });
+    let evening_id = shift(&app, &hr, evening.clone()).await;
+    for (shift, split) in [(morning_id, false), (evening_id, true)] {
+        let monday = json!({ "employee_ids": [andi.id], "from": MONDAY, "to": MONDAY, "weekdays": [1],
+            "shift": shift.to_string(), "split": split });
+        hr.post(&app, "/attendance/roster", monday).await.assert_redirect();
+    }
+    let mut earlier = evening;
+    earlier["starts"] = json!("12:00");
+    hr.put(&app, &format!("/attendance/shifts/{evening_id}"), earlier)
+        .await
+        .assert_redirect();
+
+    hr.post(
+        &app,
+        "/attendance/roster-copies",
+        json!({ "week": "2026-12-21", "employee_ids": [andi.id] }),
+    )
+    .await
+    .assert_redirect_back_with_errors(&["shift"]);
+    assert!(
+        prop(&app, &hr, "/attendance/roster?week=2026-12-23", "entries")
+            .await
+            .is_empty()
+    );
+}
+
+#[laravel::test(app = create)]
+async fn copying_a_week_leaves_out_shifts_archived_since(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let hr = Person::with(&app, &platform, "sub-sari", &HR).await;
+    let andi = employee("E-1", "Andi").await;
+    let morning = shift(&app, &hr, morning()).await;
+    let evening = shift(
+        &app,
+        &hr,
+        json!({ "code": "SORE", "name": "Sore", "starts": "18:00", "ends": "22:00",
+            "break_minutes": 0, "tolerance_minutes": 0 }),
+    )
+    .await;
+    for (shift, split) in [(morning, false), (evening, true)] {
+        let monday = json!({ "employee_ids": [andi.id], "from": MONDAY, "to": MONDAY, "weekdays": [1],
+            "shift": shift.to_string(), "split": split });
+        hr.post(&app, "/attendance/roster", monday).await.assert_redirect();
+    }
+    hr.delete(&app, &format!("/attendance/shifts/{morning}"))
+        .await
+        .assert_redirect();
+
+    let copy = json!({ "week": "2026-12-21", "employee_ids": [andi.id] });
+    hr.post(&app, "/attendance/roster-copies", copy).await.assert_redirect();
+
+    let next = prop(&app, &hr, "/attendance/roster?week=2026-12-21", "entries").await;
+    let labels: Vec<&str> = next.iter().map(|one| one["label"].as_str().unwrap()).collect();
+    assert_eq!(labels, ["Sore 18:00–22:00"]);
+}
+
+#[laravel::test(app = create)]
+async fn filling_again_after_a_shifts_hours_changed_takes_the_new_ones(app: Application) {
+    app.travel_to(at(MONDAY, "06:00"));
+    let platform = platform();
+    let _fake = platform.serve();
+    let hr = Person::with(&app, &platform, "sub-sari", &HR).await;
+    let andi = employee("E-1", "Andi").await;
+    let id = shift(&app, &hr, morning()).await;
+    let fill = |day: &str, weekday: u8, split: bool| {
+        json!({ "employee_ids": [andi.id], "from": day, "to": day, "weekdays": [weekday],
+            "shift": id.to_string(), "split": split })
+    };
+    for body in [fill(MONDAY, 1, false), fill("2026-12-15", 2, false)] {
+        hr.post(&app, "/attendance/roster", body).await.assert_redirect();
+    }
+    let mut later = morning();
+    later["starts"] = json!("09:00");
+    later["ends"] = json!("18:00");
+    hr.put(&app, &format!("/attendance/shifts/{id}"), later)
+        .await
+        .assert_redirect();
+
+    // A split adds other shifts to a day; the same one with old hours is not another.
+    for body in [fill(MONDAY, 1, false), fill("2026-12-15", 2, true)] {
+        hr.post(&app, "/attendance/roster", body)
+            .await
+            .assert_redirect_back_without_errors();
+    }
+
+    let entries = prop(&app, &hr, WEEK, "entries").await;
+    let labels: Vec<&str> = entries.iter().map(|one| one["label"].as_str().unwrap()).collect();
+    assert_eq!(labels, ["Pagi 09:00–18:00", "Pagi 09:00–18:00"]);
+}
+
 #[laravel::test(app = create)]
 async fn a_day_already_worked_cannot_be_rearranged(app: Application) {
     app.travel_to(at(MONDAY, "07:55"));

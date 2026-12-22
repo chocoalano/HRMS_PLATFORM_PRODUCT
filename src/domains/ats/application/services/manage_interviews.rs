@@ -7,16 +7,17 @@ use laravel::db;
 use laravel::time::civil::Date;
 use serde_json::{Value, json};
 
+use super::manage_candidates::{self, Download};
 use super::manage_pipeline::{covered, person};
 use crate::domains::ats::application::ports::{Journal, Ports, Team};
 use crate::domains::ats::domain::repositories::{
     CandidateRepository, InterviewRepository, PipelineRepository, RequisitionRepository,
 };
 use crate::domains::ats::domain::{
-    Application, AuditAction, AuditEntry, Candidate, Change, Criterion, INTERVIEW_CANCELLED, INTERVIEW_SCHEDULED,
-    Interview, Invite, MAX_INTERVIEWERS, NewInterview, NewScorecard, PipelineRefusal, Requisition, SCORECARD_SUBMITTED,
-    Scorecard, Stage, StageChange, Viewer, calendar_file, clock, criteria, may_change, scored, visible_scores,
-    weighted_score,
+    Application, AuditAction, AuditEntry, Candidate, CandidateStatus, Change, Criterion, INTERVIEW_CANCELLED,
+    INTERVIEW_RESCHEDULED, INTERVIEW_SCHEDULED, Interview, Invite, MAX_INTERVIEWERS, Moved, NewInterview, NewScorecard,
+    PipelineRefusal, Requisition, SCORECARD_SUBMITTED, Scorecard, Stage, StageChange, Viewer, calendar_file, clock,
+    criteria, may_change, scored, visible_scores, weighted_score,
 };
 use crate::domains::organization::{People as _, Person, Ports as _};
 use crate::shared::auth::User;
@@ -97,6 +98,10 @@ fn key(interview_id: u64, employee_id: u64) -> String {
     format!("ats:interview:{interview_id}:{employee_id}")
 }
 
+fn scorecard_key(interview_id: u64, employee_id: u64) -> String {
+    format!("{}:scorecard", key(interview_id, employee_id))
+}
+
 async fn record(
     ports: &impl Ports,
     tenant: &Tenant,
@@ -128,7 +133,7 @@ async fn staff(ports: &impl Ports, scope: TenantScope) -> laravel::Result<HashMa
         .all(scope)
         .await?
         .into_iter()
-        .filter(|one| !one.has_left)
+        .filter(|one| one.here())
         .map(|one| (one.id, one))
         .collect())
 }
@@ -153,6 +158,32 @@ fn text(typed: &str) -> String {
     typed.replace('\0', "").trim().to_owned()
 }
 
+/// Where and when, checked: an end after the start, a place, and a note of reasonable length.
+fn moment(date: Date, starts: &str, ends: &str, place: &str, note: &str) -> Done<Moved> {
+    let (Some(starts), Some(ends)) = (clock(starts), clock(ends)) else {
+        return Ok(Err(PipelineRefusal::BadTime));
+    };
+    if ends <= starts {
+        return Ok(Err(PipelineRefusal::BadTime));
+    }
+    let zone = tenancy::zone::zone();
+    let place = text(place);
+    if place.is_empty() || place.chars().count() > 200 {
+        return Ok(Err(PipelineRefusal::BadPlace));
+    }
+    let note = text(note);
+    if note.chars().count() > 1000 {
+        return Ok(Err(PipelineRefusal::BadNote));
+    }
+
+    Ok(Ok(Moved {
+        starts_at: zone.instant(date.at(starts.0, starts.1, 0, 0))?,
+        ends_at: zone.instant(date.at(ends.0, ends.1, 0, 0))?,
+        place,
+        note,
+    }))
+}
+
 /// Arranges an interview for a running application and rings each interviewer's bell. A form sent
 /// twice arranges one.
 pub async fn schedule(
@@ -163,23 +194,15 @@ pub async fn schedule(
     asked: Scheduling,
 ) -> Done<Scheduled> {
     let scope = TenantScope::of(tenant);
-    let (Some(starts), Some(ends)) = (clock(&asked.starts), clock(&asked.ends)) else {
-        return Ok(Err(PipelineRefusal::BadTime));
+    let Moved {
+        starts_at,
+        ends_at,
+        place,
+        note,
+    } = match moment(asked.date, &asked.starts, &asked.ends, &asked.place, &asked.note)? {
+        Ok(moved) => moved,
+        Err(refusal) => return Ok(Err(refusal)),
     };
-    if ends <= starts {
-        return Ok(Err(PipelineRefusal::BadTime));
-    }
-    let zone = tenancy::zone::zone();
-    let starts_at = zone.instant(asked.date.at(starts.0, starts.1, 0, 0))?;
-    let ends_at = zone.instant(asked.date.at(ends.0, ends.1, 0, 0))?;
-    let place = text(&asked.place);
-    if place.is_empty() || place.chars().count() > 200 {
-        return Ok(Err(PipelineRefusal::BadPlace));
-    }
-    let note = text(&asked.note);
-    if note.chars().count() > 1000 {
-        return Ok(Err(PipelineRefusal::BadNote));
-    }
     let asked_criteria = match criteria(asked.criteria) {
         Ok(kept) => kept,
         Err(refusal) => return Ok(Err(refusal)),
@@ -302,42 +325,273 @@ pub async fn call_off(ports: &impl Ports, tenant: &Tenant, user: &User, intervie
         if interview.cancelled_at.is_some() {
             return Ok(Ok(()));
         }
-        let cards = ports
-            .interviews()
-            .scorecards(scope, &[interview.application_id])
-            .await?;
-        if cards.iter().any(|card| card.interview_id == interview_id) {
+        if scored_at_all(ports, scope, &interview).await? {
             return Ok(Err(PipelineRefusal::Scored));
         }
-        ports
-            .interviews()
-            .call_off(scope, interview_id, laravel::now().timestamp())
-            .await?;
-        let staff = staff(ports, scope).await?;
-        let title = format!("Wawancara pada {} dibatalkan", tenancy::stamp(interview.starts_at));
-        for &employee in &interview.interviewers {
-            let asked = key(interview_id, employee);
-            ports.team().settle(tenant, &asked).await?;
-            if let Some(account) = staff.get(&employee).and_then(|one| one.user_id) {
-                let told = format!("{asked}:cancelled");
-                ports.team().notify(tenant, account, &told, &title, None).await?;
-            }
-        }
-        let payload = json!({ "interview_id": interview_id, "application_id": interview.application_id });
-        record(
-            ports,
-            tenant,
-            user,
-            AuditAction::InterviewCancelled,
-            INTERVIEW_CANCELLED,
-            interview_id,
-            payload,
-        )
-        .await?;
+        cancel(ports, tenant, user, &interview).await?;
 
         Ok(Ok(()))
     })
     .await
+}
+
+async fn scored_at_all(ports: &impl Ports, scope: TenantScope, interview: &Interview) -> laravel::Result<bool> {
+    Ok(ports
+        .interviews()
+        .scorecards(scope, &[interview.application_id])
+        .await?
+        .iter()
+        .any(|card| card.interview_id == interview.id))
+}
+
+/// Marks the interview called off and tells its interviewers. Call it in the transaction.
+async fn cancel(ports: &impl Ports, tenant: &Tenant, user: &User, interview: &Interview) -> laravel::Result<()> {
+    let scope = TenantScope::of(tenant);
+    ports
+        .interviews()
+        .call_off(scope, interview.id, laravel::now().timestamp())
+        .await?;
+    let staff = staff(ports, scope).await?;
+    let title = format!("Wawancara pada {} dibatalkan", tenancy::stamp(interview.starts_at));
+    for &employee in &interview.interviewers {
+        let asked = key(interview.id, employee);
+        ports.team().settle(tenant, &asked).await?;
+        if let Some(account) = staff.get(&employee).and_then(|one| one.user_id) {
+            let told = format!("{asked}:cancelled");
+            ports.team().notify(tenant, account, &told, &title, None).await?;
+        }
+    }
+    let payload = json!({ "interview_id": interview.id, "application_id": interview.application_id });
+
+    record(
+        ports,
+        tenant,
+        user,
+        AuditAction::InterviewCancelled,
+        INTERVIEW_CANCELLED,
+        interview.id,
+        payload,
+    )
+    .await
+}
+
+/// Calls off the interviews of an application that are still to come and were not scored: it has
+/// ended. Call it in the transaction that ends it, which holds the candidates lock.
+pub(super) async fn call_off_coming(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    user: &User,
+    application_id: u64,
+) -> laravel::Result<()> {
+    let scope = TenantScope::of(tenant);
+    let now = laravel::now().timestamp();
+    let coming: Vec<Interview> = ports
+        .interviews()
+        .of_applications(scope, &[application_id])
+        .await?
+        .into_iter()
+        .filter(|one| one.cancelled_at.is_none() && one.starts_at > now)
+        .collect();
+    for interview in coming {
+        if !scored_at_all(ports, scope, &interview).await? {
+            cancel(ports, tenant, user, &interview).await?;
+        }
+    }
+
+    Ok(())
+}
+
+/// Where and when an interview is moved to, as the form asks. The times are the company's clocks'.
+pub struct Rescheduling {
+    pub date: Date,
+    pub starts: String,
+    pub ends: String,
+    pub place: String,
+    pub note: String,
+}
+
+/// Moves an interview that was not scored, and tells its interviewers again. Who interviews and what
+/// is judged stay; the same place and time again changes nothing.
+pub async fn reschedule(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    user: &User,
+    interview_id: u64,
+    asked: Rescheduling,
+) -> Done<u64> {
+    let scope = TenantScope::of(tenant);
+    let moved = match moment(asked.date, &asked.starts, &asked.ends, &asked.place, &asked.note)? {
+        Ok(moved) => moved,
+        Err(refusal) => return Ok(Err(refusal)),
+    };
+    let today = tenancy::today();
+
+    db::transaction(async |_| {
+        ports.candidates().lock(scope).await?;
+        let Some(interview) = ports.interviews().find(scope, interview_id).await? else {
+            return Ok(Err(PipelineRefusal::Unknown));
+        };
+        if interview.cancelled_at.is_some() {
+            return Ok(Err(PipelineRefusal::Cancelled));
+        }
+        let Some(application) = ports.pipeline().application(scope, interview.application_id).await? else {
+            return Ok(Err(PipelineRefusal::Unknown));
+        };
+        let was = Moved {
+            starts_at: interview.starts_at,
+            ends_at: interview.ends_at,
+            place: interview.place.clone(),
+            note: interview.note.clone(),
+        };
+        if was == moved {
+            return Ok(Ok(application.id));
+        }
+        if scored_at_all(ports, scope, &interview).await? {
+            return Ok(Err(PipelineRefusal::Scored));
+        }
+        ports.requisitions().lock(scope, application.requisition_id).await?;
+        let Some(requisition) = ports.requisitions().find(scope, application.requisition_id).await? else {
+            return Ok(Err(PipelineRefusal::Unknown));
+        };
+        if let Err(refusal) = may_change(requisition.status, Change::Forward) {
+            return Ok(Err(refusal));
+        }
+        if !application.status.runs() {
+            return Ok(Err(PipelineRefusal::Ended));
+        }
+        let Some(candidate) = person(ports, scope, application.candidate_id).await? else {
+            return Ok(Err(PipelineRefusal::Unknown));
+        };
+        if !covered(ports, scope, candidate.id, today).await? {
+            return Ok(Err(PipelineRefusal::NoConsent));
+        }
+        ports.interviews().reschedule(scope, interview.id, &moved).await?;
+        // What was told of the old time goes, and is said again of the new one.
+        ports
+            .team()
+            .forget(tenant, &format!("ats:interview:{}:", interview.id))
+            .await?;
+        let title = format!(
+            "Jadwal wawancara {} diubah menjadi {}",
+            candidate.details.full_name,
+            tenancy::stamp(moved.starts_at)
+        );
+        let staff = staff(ports, scope).await?;
+        let evaluators = ports.team().evaluators(tenant).await?;
+        for &employee in &interview.interviewers {
+            if let Some(account) = staff.get(&employee).and_then(|one| one.user_id) {
+                let link = evaluators.contains(&account).then_some(MINE);
+                ports
+                    .team()
+                    .notify(tenant, account, &key(interview.id, employee), &title, link)
+                    .await?;
+            }
+        }
+        let payload = json!({
+            "interview_id": interview.id,
+            "application_id": application.id,
+            "revision": interview.revision + 1,
+        });
+        record(
+            ports,
+            tenant,
+            user,
+            AuditAction::InterviewRescheduled,
+            INTERVIEW_RESCHEDULED,
+            interview.id,
+            payload,
+        )
+        .await?;
+
+        Ok(Ok(application.id))
+    })
+    .await
+}
+
+/// Reminds, once, those who interviewed before today and have not scored a running application.
+/// Returns how many were told.
+pub async fn remind_scorecards(ports: &impl Ports, tenant: &Tenant) -> laravel::Result<usize> {
+    let scope = TenantScope::of(tenant);
+    let today = tenancy::today();
+    let midnight = tenancy::zone::zone().instant(today.at(0, 0, 0, 0))?;
+    let waiting = ports.interviews().unreminded(scope, midnight).await?;
+    if waiting.is_empty() {
+        return Ok(0);
+    }
+    let staff = staff(ports, scope).await?;
+    let evaluators = ports.team().evaluators(tenant).await?;
+    let mut told = 0;
+    for (interview, employees) in waiting {
+        told += db::transaction(async |_| {
+            let Some(application) = ports.pipeline().application(scope, interview.application_id).await? else {
+                return Ok::<_, laravel::Error>(0);
+            };
+            if !application.status.runs() {
+                return Ok(0);
+            }
+            let Some(candidate) = person(ports, scope, application.candidate_id).await? else {
+                return Ok(0);
+            };
+            if candidate.purged_on.is_some() {
+                return Ok(0);
+            }
+            let cards = ports.interviews().scorecards(scope, &[application.id]).await?;
+            let mut sent = 0;
+            for &employee in &employees {
+                let scored = cards
+                    .iter()
+                    .any(|card| card.interview_id == interview.id && card.evaluator_employee_id == employee);
+                let account = staff
+                    .get(&employee)
+                    .and_then(|one| one.user_id)
+                    .filter(|id| evaluators.contains(id));
+                let (false, Some(account)) = (scored, account) else {
+                    continue;
+                };
+                let title = format!(
+                    "Penilaian wawancara {} pada {} belum diisi",
+                    candidate.details.full_name,
+                    tenancy::stamp(interview.starts_at)
+                );
+                let key = scorecard_key(interview.id, employee);
+                ports.team().notify(tenant, account, &key, &title, Some(MINE)).await?;
+                ports
+                    .interviews()
+                    .reminded(scope, interview.id, employee, today)
+                    .await?;
+                sent += 1;
+            }
+
+            Ok(sent)
+        })
+        .await?;
+    }
+
+    Ok(told)
+}
+
+/// The CV without contacts of an application, for a recruiter or someone who interviews for it,
+/// noting who took it. `None` where there is none for this looker.
+pub async fn shared_cv(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    user: &User,
+    looker: Looker,
+    application_id: u64,
+) -> laravel::Result<Option<Download>> {
+    let scope = TenantScope::of(tenant);
+    let Some(application) = ports.pipeline().application(scope, application_id).await? else {
+        return Ok(None);
+    };
+    let interviews = ports.interviews().of_applications(scope, &[application_id]).await?;
+    if !concerns(looker, &assigned(looker, &interviews)) {
+        return Ok(None);
+    }
+    if !covered(ports, scope, application.candidate_id, tenancy::today()).await? {
+        return Ok(None);
+    }
+
+    manage_candidates::download_shared_cv(ports, tenant, user, application.candidate_id).await
 }
 
 /// Takes the scorecard of one interviewer for one interview, once. Anyone not on the interview is
@@ -368,6 +622,16 @@ pub async fn submit_scorecard(
             return Ok(Err(PipelineRefusal::Cancelled));
         }
         let application_id = interview.application_id;
+        let Some(application) = ports.pipeline().application(scope, application_id).await? else {
+            return Ok(Err(PipelineRefusal::Unknown));
+        };
+        // A note written now would never be cleared again.
+        let Some(candidate) = person(ports, scope, application.candidate_id).await? else {
+            return Ok(Err(PipelineRefusal::Unknown));
+        };
+        if candidate.purged_on.is_some() {
+            return Ok(Err(PipelineRefusal::Cleared));
+        }
         let scores = match scored(&interview.criteria, &asked.scores) {
             Ok(scores) => scores,
             Err(refusal) => return Ok(Err(refusal)),
@@ -397,6 +661,10 @@ pub async fn submit_scorecard(
         };
         ports.interviews().add_scorecard(scope, new).await?;
         ports.team().settle(tenant, &key(interview_id, employee_id)).await?;
+        ports
+            .team()
+            .settle(tenant, &scorecard_key(interview_id, employee_id))
+            .await?;
         let payload = json!({
             "interview_id": interview_id,
             "application_id": application_id,
@@ -514,7 +782,11 @@ pub async fn mine(ports: &impl Ports, scope: TenantScope, employee_id: u64) -> l
         let Some(application) = applications.get(&interview.application_id) else {
             continue;
         };
-        let Some(candidate) = candidates.get(&application.candidate_id) else {
+        // One whose data was removed is nobody to interview any more.
+        let Some(candidate) = candidates
+            .get(&application.candidate_id)
+            .filter(|one| one.status != CandidateStatus::Anonymized)
+        else {
             continue;
         };
         let Some(requisition) = ports.requisitions().find(scope, application.requisition_id).await? else {
@@ -563,6 +835,7 @@ pub async fn invitation(
 
     Ok(Some(calendar_file(&Invite {
         uid: format!("wawancara-{interview_id}@{}", tenant.sso_tenant_id),
+        sequence: interview.revision,
         made_at: laravel::now().timestamp(),
         starts_at: interview.starts_at,
         ends_at: interview.ends_at,

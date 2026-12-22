@@ -45,6 +45,7 @@ impl EmploymentRepository for PostgresEmploymentRepository {
             recorded_by_sub: recorded_by,
             affects_salary: terms.affects_salary,
             document_id: terms.document_id,
+            never_started: terms.never_started,
             movement: terms.movement,
             branch_id: terms.branch_id,
             branch: terms.branch,
@@ -139,6 +140,16 @@ impl EmploymentRepository for PostgresEmploymentRepository {
         let rows = Row::query().filter(applied).get().await?;
 
         Ok(rows.into_iter().map(EmploymentChange::from).collect())
+    }
+
+    async fn redate(&self, scope: TenantScope, id: u64, day: Date) -> laravel::Result<bool> {
+        let waiting = Row::tenant_id.eq(scope.id()) & Row::id.eq(id) & Row::applied_at.is_null();
+        let written = update!(Row::query().filter(waiting & Row::cancelled_at.is_null()) {
+            effective_date: day,
+        })
+        .await?;
+
+        Ok(written > 0)
     }
 
     async fn mark_applied(&self, scope: TenantScope, id: u64) -> laravel::Result<bool> {

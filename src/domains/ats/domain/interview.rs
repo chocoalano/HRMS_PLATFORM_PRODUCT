@@ -30,6 +30,17 @@ pub struct Interview {
     /// Employee ids.
     pub interviewers: Vec<u64>,
     pub cancelled_at: Option<Timestamp>,
+    /// How many times it was moved.
+    pub revision: u32,
+}
+
+/// Where and when a moved interview is now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Moved {
+    pub starts_at: Timestamp,
+    pub ends_at: Timestamp,
+    pub place: String,
+    pub note: String,
 }
 
 #[derive(Clone, Debug)]

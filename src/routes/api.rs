@@ -4,6 +4,7 @@
 use laravel::http::middleware::Throttle;
 use laravel::routing::Router;
 
+use crate::domains::analytics::delivery::http::handlers::{api_report_exports, api_report_runs};
 use crate::domains::approvals::delivery::http::handlers::api_approvals;
 use crate::domains::attendance::delivery::http::handlers::{
     api_attendance, api_attendance_approvals, api_clock_ins, api_clock_outs, api_correction_decisions,
@@ -16,8 +17,9 @@ use crate::domains::earned_wage::delivery::http::handlers::{
 };
 use crate::domains::employees::delivery::http::handlers::{
     api_employee_app_access, api_employee_app_access_revocations, api_employee_exports, api_employee_imports,
-    api_employees, api_employment_changes, api_profile, api_profile_changes, signature_webhooks,
+    api_employees, api_employment_changes, api_profile, api_profile_changes,
 };
+use crate::domains::integrations::delivery::http::handlers::inbound_webhooks;
 use crate::domains::leave::delivery::http::handlers::{
     api_collective_days, api_time_off_balances, api_time_off_calendar, api_time_off_decisions, api_time_off_requests,
     api_time_off_types, time_off_attachments,
@@ -56,7 +58,7 @@ pub fn routes(route: &mut Router) {
     route
         .middleware((api_errors, Throttle::per_minute(60).bucket("esign")))
         .group(|route| {
-            route.post("/v1/hrms/integrations/webhooks/{provider}", signature_webhooks::store);
+            route.post("/v1/hrms/integrations/webhooks/{provider}", inbound_webhooks::store);
         });
     // Nor has an attendance machine: its own secret signs what it sends.
     route
@@ -111,6 +113,20 @@ pub fn routes(route: &mut Router) {
                 api_swap_decisions::update,
             );
             route.get("/v1/hrms/approvals", api_approvals::index);
+            route.post("/v1/hrms/reports/{report}/runs", api_report_runs::store);
+            route.get("/v1/hrms/reports/{report}/runs/{run}", api_report_runs::show);
+            route.post(
+                "/v1/hrms/reports/{report}/runs/{run}/exports",
+                api_report_exports::store,
+            );
+            route.put(
+                "/v1/hrms/reports/{report}/runs/{run}/exports/{export}",
+                api_report_exports::update,
+            );
+            route.get(
+                "/v1/hrms/reports/{report}/runs/{run}/exports/{export}/file",
+                api_report_exports::show,
+            );
             route.get("/v1/hrms/profile", api_profile::index);
             route.put("/v1/hrms/profile", api_profile::update);
             route.post("/v1/hrms/profile-changes", api_profile_changes::store);

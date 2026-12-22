@@ -7,7 +7,7 @@ use super::{manage_offers, manage_pipeline};
 use crate::domains::approvals::{Actor, ApprovalRefusal, Check, Reply, State, Subject, Submission, run_approvals};
 use crate::domains::ats::application::commands::{Drafting, Move};
 use crate::domains::ats::application::ports::{Journal, Ports};
-use crate::domains::ats::domain::repositories::RequisitionRepository;
+use crate::domains::ats::domain::repositories::{OnboardingRepository, RequisitionRepository};
 use crate::domains::ats::domain::{
     APPROVED, Action, AuditAction, AuditEntry, CANCELLED, CLOSED, CREATED, Details, FILLED, HEADCOUNT_CHANGED, HELD,
     NewRequisition, OPENED, REJECTED, RESUMED, Reach, Requisition, RequisitionRefusal, RequisitionStatus, SUBMITTED,
@@ -557,7 +557,60 @@ async fn shrink(ports: &impl Ports, tenant: &Tenant, user: &User, found: &Requis
     Ok(Ok(()))
 }
 
-/// Counts one person hired against an open requisition, which fills it with the last one. The
+/// Gives back the seat of someone taken on who will not come: removed or let go before their first
+/// day. Once for each conversion, which stays as history. A filled requisition goes back to where it
+/// stood; one closed or cancelled by hand only counts one less. Call it in the transaction that
+/// removes or ends the record.
+pub async fn return_seat(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    actor: Option<&User>,
+    employee_id: u64,
+) -> laravel::Result<()> {
+    let scope = TenantScope::of(tenant);
+
+    laravel::db::transaction(async |_| {
+        let Some(conversion) = ports.onboarding().latest_conversion_of(scope, employee_id).await? else {
+            return Ok(());
+        };
+        let id = conversion.requisition_id;
+        ports.requisitions().lock(scope, id).await?;
+        let Some(found) = ports.requisitions().find(scope, id).await? else {
+            return Ok(());
+        };
+        let now = laravel::now().timestamp();
+        if !ports.onboarding().give_seat_back(scope, conversion.id, now).await? {
+            return Ok(());
+        }
+        let hired = found.hired_count.saturating_sub(1);
+        let to = match found.status {
+            RequisitionStatus::Filled if found.filled_while_held => RequisitionStatus::OnHold,
+            RequisitionStatus::Filled => RequisitionStatus::Open,
+            other => other,
+        };
+        if !ports
+            .requisitions()
+            .set_counts(scope, id, found.status, found.details.headcount, hired, to)
+            .await?
+        {
+            return Err(laravel::Error::msg(
+                "the requisition moved while its seat was given back",
+            ));
+        }
+        let change = Change {
+            action: AuditAction::SeatReturned,
+            event: None,
+            meta: json!({ "hired_count": hired, "conversion_id": conversion.id, "status": to }),
+            payload: Value::Null,
+            actor,
+        };
+
+        record(ports, tenant, id, change).await
+    })
+    .await
+}
+
+/// Counts one person hired against a requisition, which fills it with the last one. The
 /// conversion of a candidate calls this in its own transaction.
 pub async fn register_hire(ports: &impl Ports, tenant: &Tenant, user: &User, id: u64) -> Done<()> {
     let scope = TenantScope::of(tenant);
@@ -570,19 +623,15 @@ pub async fn register_hire(ports: &impl Ports, tenant: &Tenant, user: &User, id:
         if found.hired_count >= found.details.headcount {
             return Ok(Err(RequisitionRefusal::OverHeadcount));
         }
-        if found.status != RequisitionStatus::Open {
+        // Someone picked before it was put on hold or closed is still taken on.
+        let recruiting = matches!(found.status, RequisitionStatus::Open | RequisitionStatus::OnHold);
+        if !recruiting && found.status != RequisitionStatus::Closed {
             return Ok(Err(RequisitionRefusal::BadStatus));
         }
         let hired = found.hired_count + 1;
-        let full = hired == found.details.headcount;
-        let to = if full {
-            match next_status(found.status, Action::Fill) {
-                Ok(to) => to,
-                Err(refusal) => return Ok(Err(refusal)),
-            }
-        } else {
-            found.status
-        };
+        // A closed one stays closed.
+        let full = recruiting && hired == found.details.headcount;
+        let to = if full { RequisitionStatus::Filled } else { found.status };
         if !ports
             .requisitions()
             .set_counts(scope, id, found.status, found.details.headcount, hired, to)

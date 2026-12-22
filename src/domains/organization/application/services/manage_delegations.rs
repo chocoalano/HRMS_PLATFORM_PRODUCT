@@ -23,7 +23,7 @@ pub async fn person_of(ports: &impl Ports, scope: TenantScope, user_id: u64) -> 
 
     Ok(people
         .into_iter()
-        .find(|person| person.user_id == Some(user_id) && !person.has_left))
+        .find(|person| person.user_id == Some(user_id) && person.here()))
 }
 
 pub async fn add(ports: &impl Ports, tenant: &Tenant, actor: &User, delegation: NewDelegation) -> Outcome {
@@ -38,7 +38,7 @@ pub async fn add(ports: &impl Ports, tenant: &Tenant, actor: &User, delegation: 
     db::transaction(async |_| {
         ports.structure().lock(scope).await?;
         let people = ports.people().all(scope).await?;
-        let here = |id: u64| people.iter().any(|person| person.id == id && !person.has_left);
+        let here = |id: u64| people.iter().any(|person| person.id == id && person.here());
         if !here(delegation.manager_id) || !here(delegation.delegate_id) {
             return Ok(Err(DelegationRefusal::Gone));
         }

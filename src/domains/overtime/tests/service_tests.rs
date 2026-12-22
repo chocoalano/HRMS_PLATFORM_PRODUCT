@@ -73,10 +73,10 @@ fn pays_the_shorter_of_what_was_approved_and_what_attendance_saw() {
     let at = |time: &str| format!("2026-12-14T{time}:00Z").parse::<Timestamp>().unwrap();
     let window = (at("10:00"), at("13:00"));
 
-    assert_eq!(counted(window, Some(at("01:00")), Some(at("12:00"))), (120, None));
-    assert_eq!(counted(window, Some(at("01:00")), Some(at("15:00"))), (180, None));
-    assert_eq!(counted(window, Some(at("11:00")), Some(at("12:30"))), (90, None));
-    assert_eq!(counted(window, Some(at("01:00")), Some(at("09:00"))), (0, None));
-    assert_eq!(counted(window, Some(at("01:00")), None), (180, Some(Flag::NoClockOut)));
-    assert_eq!(counted(window, None, None), (0, Some(Flag::NoAttendance)));
+    assert_eq!(counted(window, &[(at("01:00"), Some(at("12:00")))]), (120, None));
+    assert_eq!(counted(window, &[(at("01:00"), Some(at("15:00")))]), (180, None));
+    assert_eq!(counted(window, &[(at("11:00"), Some(at("12:30")))]), (90, None));
+    assert_eq!(counted(window, &[(at("01:00"), Some(at("09:00")))]), (0, None));
+    assert_eq!(counted(window, &[(at("01:00"), None)]), (180, Some(Flag::NoClockOut)));
+    assert_eq!(counted(window, &[]), (0, Some(Flag::NoAttendance)));
 }

@@ -186,3 +186,104 @@ Kartu **Offer** di halaman lamaran (`/ats/applications/{application}`), keputusa
 - Menarik offer otomatis saat permintaan ditutup.
 - Konversi menjadi karyawan (A4).
 
+
+## Fase A4: yang dibangun (2026-12-17)
+
+Tombol **Jadikan karyawan** di halaman lamaran (`/ats/applications/{application}/conversion`), papan kesiapan `/ats/onboarding`, halaman per karyawan baru, `/ats/onboarding-tasks`, templat `/ats/onboarding-templates`, dan `ats:onboarding-due`. Panduan pemakaian ada di README Task 008.
+
+### Status karyawan sebelum hari pertama
+
+Diperiksa lebih dulu: `Inactive` sudah berarti "karyawan yang ada tetapi sedang tidak aktif" (masuk hitungan dan laporan karyawan), jadi tidak dipakai. Ditambah status baru **`incoming` ("Belum mulai")**, milik domain `employees`:
+
+- Hanya sah dengan tanggal masuk hari ini atau sesudahnya; karyawan yang sudah bekerja tidak bisa dikembalikan ke status ini.
+- Menjadi `active` oleh `employees:start` (tiap jam, menurut tanggal zona perusahaan) pada tanggal masuk, atau lebih awal lewat **Aktifkan sekarang** (tanggal masuk menjadi hari ini). Keduanya menulis audit, riwayat, dan event.
+- Undangan masuk baru bisa dikirim mulai 7 hari sebelum tanggal masuk.
+- `organization::Person` mendapat `incoming` dan `here()` (bekerja sekarang = belum keluar dan bukan `incoming`).
+
+Kueri yang diperiksa dan **mengecualikan** `incoming`:
+
+| Domain | Yang dikecualikan |
+|---|---|
+| employees | hitungan "semua", pemeriksaan data hilang (pengawasan), laporan turnover, rekonsiliasi "belum tertaut", pencarian atasan untuk pengingat dan laporan perhatian, undangan sebelum H-7 |
+| organization | penyetuju delegasi, rute garis atasan, audiens pengumuman dan cabang, angka ringkasan dan laporan organisasi |
+| approvals | penyetuju, kepala departemen, akun penyetuju, laporan persetujuan |
+| leave | akrual saldo, cuti bersama (hari sebelum tanggal masuk), laporan cuti, kalender tim, daftar pilihan |
+| attendance | punch mesin dan kiosk, tinjauan pengajuan, peringatan, tukar shift, "diri sendiri" di roster |
+| payroll, overtime, cash_advance, reimbursement, analytics, ats | dasar akrual upah dipercepat, daftar pilihan karyawan, pengajuan klaim, "sudah ada karyawan" di Mulai di sini, pewawancara |
+
+Sengaja **tetap menyertakan** `incoming`, karena HR menyiapkan hari pertamanya: perencanaan roster dan penugasan, lokasi absen, wajah, garis atasan yang akan berlaku, struktur organisasi, cakupan kehadiran (memakai tanggal), gaji pokok dan simulasi payroll (berbasis tanggal, prorata), BPJS/PPh, penautan akun, dan pemeriksaan duplikat.
+
+### Keputusan pelaksana
+
+1. **Syarat konversi.** Lamaran di tahap Hired, kandidat belum menjadi karyawan lewat lamaran lain, persetujuan data berlaku, permintaan disetujui/dibuka/ditahan/ditutup (bukan ditolak, dibatalkan, atau belum disetujui), dan masih ada kursi termasuk yang dipegang offer `accepted` lain. Tanpa offer diterima boleh, dengan penegasan. Kursi diperiksa lebih dulu daripada penegasan.
+2. **Satu kali.** Konversi terkunci pada kandidat dan permintaan; dikirim dua kali mengembalikan hasil yang pertama. Semuanya satu transaksi: penolakan di tengah jalan tidak meninggalkan apa pun.
+3. **Duplikat** dicocokkan menurut NIK, lalu email, lalu telepon (ternormalisasi). Bila ada yang masih bekerja, data baru ditolak. Bila semuanya sudah keluar, data baru butuh penegasan. **Tautkan** hanya ke data yang cocok menurut email atau telepon, dan tidak pernah menimpa isinya; bekas karyawan mendapat tugas "Aktifkan kembali data karyawan lama" (dipekerjakan kembali tetap lewat halaman karyawan).
+4. **Validasi karyawan** sama persis dengan formulir karyawan; tidak dilonggarkan. NIK hanya diminta dari pemegang `employees.sensitive`.
+5. **Izin.** Halaman dan tindakan butuh `ats.manage`; membuat data baru butuh juga `employees.create`, menautkan `employees.view`, mengundang `employees.invite`.
+6. **Gaji.** Ditulis lewat antarmuka `payroll` hanya bila pelaku berizin `payroll.manage` dan menegaskannya; selain itu menjadi tugas HR "Masukkan gaji karyawan baru ke payroll" berisi angkanya.
+7. **Data kandidat setelah konversi.** Kontak, hash, tanggal lahir, dan catatan dihapus dari rekrutmen; nama, tahap, sumber, dan tanggal tinggal. Lamaran lain yang masih berjalan dicatat mundur dengan alasan "Sudah diterima di lowongan lain".
+8. **CV** dipindahkan ke dokumen karyawan (jenis baru "Daftar riwayat hidup") bila HR memilih dan berizin `employees.sensitive`. Selain itu CV (dan bukti persetujuan) **tetap tersimpan di rekrutmen sampai masa simpan habis**, dihitung dari tanggal konversi, lalu dihapus `ats:retention` (§6a butir 4). *Dikoreksi di A5: versi A4 menghapusnya saat konversi.*
+9. **Kursi terisi** dihitung saat konversi. Permintaan yang ditahan menjadi terpenuhi bila penuh; yang ditutup tetap ditutup. Kursi dibuka lagi sekali per konversi bila karyawannya dihapus atau diberhentikan sebelum mulai, atau diakhiri dengan penanda HR "Tidak pernah masuk kerja" (pemutusan/pengunduran diri, berlaku saat perubahan diterapkan, juga bagi yang sudah diaktifkan otomatis).
+10. **Templat** satu per departemen ditambah satu "umum"; departemen karyawan (atau permintaan) menentukan, lalu umum, lalu bawaan (6 tugas). Mengubah templat tidak menyentuh tugas yang sudah dibuat. Tenggat -90 sampai +365 hari dari tanggal mulai, paling banyak 50 tugas, prasyarat tidak boleh melingkar.
+11. **Pemilik tugas.** Karyawan baru: tugasnya sendiri. Atasan: kepala departemen, selain itu pengaju permintaan. HR: pemilik di templat, selain itu yang mengonversi. IT/GA: pemilik di templat; bila tidak ada, menunggu diberikan. HR/IT/GA hanya untuk pemegang `onboarding.work` atau `ats.manage`. Pemegang `ats.manage` melihat dan bisa menyelesaikan semua tugas, termasuk milik karyawan yang belum bisa masuk.
+12. **Siapa melihat apa.** Pemilik tugas hanya melihat tugasnya di **Tugas onboarding** (menu ada untuk semua karyawan, karena karyawan baru dan atasan juga pemilik); nomor tugas orang lain menjawab 404. Jumlah gaji hanya dikirim kepada `ats.manage`/`payroll.manage`.
+13. **Bukti** PDF/PNG/JPG sampai 5 MB, jenis dibaca dari isi, disimpan di vault terenkripsi; setiap unduhan diaudit. Catatan sampai 500 karakter, terenkripsi.
+14. **Pengingat.** `ats:onboarding-due` pukul 07.15 WIB: lonceng ke pemilik sehari sebelum tenggat (sekali); setelah lewat, pemilik dan pemegang `ats.manage` diberi tahu (sekali). Tidak mengejar karyawan yang sudah keluar.
+
+### Penyimpangan dari rencana
+
+- Rencana menyebut karyawan "draf"; yang dipakai status `incoming` di atas.
+
+### Belum dikerjakan di A4
+
+- Integrasi tiket IT/GA, penyediaan email atau perangkat otomatis.
+- Mengubah judul, tenggat, atau prasyarat satu tugas yang sudah dibuat; menambah tugas lepas; membuka lagi tugas yang sudah selesai.
+- Membatalkan konversi (kandidat batal hadir): HR menghentikan hubungan kerja atau menghapus data karyawan di halaman karyawan.
+- Laporan onboarding terlambat dan ekspor (A5).
+
+## Fase A5: yang dibangun (2026-12-17)
+
+Halaman **Laporan rekrutmen** (`/ats/reports`) dan **Retensi data kandidat** (`/ats/retention-settings`); kartu **Penyimpanan data** dan **CV tanpa kontak** di halaman kandidat; kartu **Publikasi lowongan** dan **Lamaran yang masih berjalan** di halaman permintaan; **Ubah jadwal** wawancara; perintah `ats:retention` (01.00 WIB) dan `ats:scorecards-due` (08.00 WIB); jawaban offer dari webhook penyedia tanda tangan. Migrasi `2026_12_17_150000_create_ats_reporting_and_retention`. Panduan pemakaian ada di README Task 008.
+
+### Arti angka di laporan
+
+Periode bawaan 12 bulan terakhir, menurut tanggal zona perusahaan.
+
+| Tabel | Yang dihitung |
+|---|---|
+| Corong dan drop-off | Lamaran yang masuk pada periode. Tahap bernama sama di permintaan berbeda disatukan. Tahap penolakan bukan langkah: yang ditolak berakhir di tahap sebelumnya. Drop-off = (ditolak + mundur) / yang sampai, dicatat pada tahap terakhirnya |
+| Waktu merekrut | Konversi pada periode: rata-rata hari sejak permintaan dibuka dan sejak melamar sampai konversi |
+| Sumber kandidat | Lamaran pada periode, yang menjadi karyawan, persentasenya, biaya yang tanggalnya pada periode, dan biaya per karyawan (kosong bila tidak ada biaya atau tidak ada yang diterima) |
+| Umur pipeline / permintaan | Keadaan sekarang: hari sejak lamaran aktif terakhir pindah tahap; hari sejak permintaan yang dibuka/ditahan dibuka |
+| Offer | Versi terakhir yang terkirim per lamaran, pada periode. Penerimaan = diterima / (diterima + ditolak + kedaluwarsa + tidak dijawab) |
+| Onboarding | Tugas yang belum selesai dan yang terlambat per kelompok (sekarang). Kesiapan hari pertama: karyawan yang mulai sejak awal periode; "siap" = tidak ada tugas bertenggat sampai hari pertama yang belum selesai |
+
+Izin: `ats.manage` melihat semua; `ats.recruit` hanya corong dan biaya per sumber (mencatat dan menghapusnya). CSV memakai `safe_cell`, setiap unduhan diaudit (`ats.report_exported`), dan tidak memuat nama kandidat atau karyawan.
+
+### Keputusan pelaksana
+
+1. **Masa simpan 1 sampai 12 bulan**, bawaan 12, mode bawaan *anonimkan*. Atasnya dibatasi 12 karena teks persetujuan menjanjikan paling lama itu. Menurunkan angka atau memilih *hapus* meminta penegasan.
+2. **Teks persetujuan menjadi `kandidat-v2`** ("paling lama 12 bulan setelah proses berakhir"). Persetujuan `kandidat-v1` hanya menjanjikan 12 bulan sejak diperoleh, jadi catatan itu tidak disimpan lebih lama daripada masa berlaku persetujuannya.
+3. **Hitungan.** Masa simpan mulai dari yang lebih baru antara hari proses berakhir (atau hari dicatat bila tidak pernah diproses) dan persetujuan terakhir yang tidak dicabut. Dibuang hanya bila hari ini *sesudah* hari terakhirnya. Selama ada lamaran berjalan tidak pernah jatuh tempo (kecuali kandidat yang sudah dipekerjakan).
+4. **Yang dibuang** (semua mode): CV, CV tanpa kontak, bukti persetujuan, alasan dan catatan lamaran, penilaian, surat dan gaji offer, teks di persetujuan offer, serta lonceng yang memuat nama atau gaji. *Anonimkan* menyisakan tahap, sumber, dan tanggal; *hapus* membuang barisnya, termasuk catatan yang dulu dilebur. Catatan permintaan kandidat tetap ada. Kandidat yang dipekerjakan tidak pernah dihapus: nama, tahap, sumber, dan tanggal tinggal.
+5. **Aman diulang.** Tiap catatan diperiksa ulang di bawah kunci; berkas dihapus sebelum barisnya, sehingga kegagalan dicoba lagi pada jalannya berikutnya. Satu catatan yang gagal tidak menghentikan yang lain. Catatan yang sudah dianonimkan tidak punya halaman (404) dan di papan tampil "Data dihapus" tanpa tautan.
+6. **Permintaan kandidat** dicatat `ats.recruit`: persetujuan langsung tidak berlaku, lamaran berjalan diakhiri, wawancara dan offer yang hidup dibatalkan, keluar dari talent pool; datanya dibuang pada jalannya retensi berikutnya. Salah catat bisa dibatalkan sebelum dijalankan (yang sudah diakhiri tetap berakhir). Persetujuan baru bertanggal sesudah permintaan menggantikannya.
+7. **CV kandidat yang dipekerjakan** disimpan sampai masa simpan habis kecuali dipindahkan menjadi dokumen karyawan (mengoreksi A4 butir 8).
+8. **CV tanpa kontak** adalah unggahan terpisah dan opsional; recruiter dan pewawancara yang ditugaskan bisa mengunduhnya, setiap unduhan diaudit. Isinya tidak diperiksa aplikasi.
+9. **Menutup permintaan** tidak mengakhiri apa pun sendiri. Permintaan yang ditutup, terpenuhi, atau dibatalkan menawarkan **Akhiri semuanya**: lamaran berjalan ditolak, offer ditarik, wawancara mendatang dibatalkan. Tahap Hired dan offer yang sudah diterima tidak disentuh.
+10. **Ubah jadwal** ditolak bila sudah ada penilaian, wawancaranya dibatalkan, atau lamarannya berakhir; `.ics` membawa `SEQUENCE` yang naik.
+11. **Pengingat scorecard** sekali per pewawancara, lewat lonceng, untuk wawancara hari sebelumnya atau lebih lama yang lamarannya masih berjalan.
+12. **Webhook offer** memakai jalur dan tanda tangan webhook dokumen karyawan: `employees` menerima, dan bila tidak ada surat karyawan yang cocok, meneruskannya lewat trait `OtherSignatures` yang diimplementasikan `ats` (didaftarkan di `src/app.rs`). `signed` mencatat diterima, `declined` mencatat ditolak, `viewed` diabaikan; kiriman ulang dikenali dari status offer. Bila diterima tidak mungkin (kursi penuh, persetujuan habis), pengirim offer diberi tahu.
+
+### Penyimpangan dari rencana
+
+- "Menutup permintaan menawarkan penutupan" berupa kartu di halaman permintaan sesudah ditutup, bukan pilihan di dialog tutup. Pembatalan hanya mungkin selama draf atau menunggu, ketika belum ada lamaran.
+- Masa simpan dibatasi paling lama 12 bulan (butir 1).
+
+### Belum dikerjakan dan batasannya
+
+- Surel atau berkas yang sudah diunduh dan diteruskan di luar aplikasi, serta salinan di penyedia tanda tangan, tidak terjangkau retensi.
+- Lamaran yang dibiarkan berjalan pada permintaan yang macet tidak pernah diakhiri otomatis, sehingga datanya tidak jatuh tempo.
+- Penyedia tanda tangan masih simulasi; webhook offer belum diuji terhadap penyedia nyata dan tidak menyimpan id peristiwa.
+- Kandidat tidak punya permukaan sendiri: pencabutan dan permintaan hapus selalu dicatat staf.
+- Gerbang akhir §7 (`cargo test` penuh dan `npm test`) tidak dijalankan atas permintaan pengguna; hanya tes modul yang diubah.

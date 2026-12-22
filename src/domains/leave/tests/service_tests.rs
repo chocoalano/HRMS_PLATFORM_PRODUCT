@@ -157,7 +157,7 @@ fn moved(kind: EntryKind, days: i64, on: laravel::time::civil::Date, period: Opt
 }
 
 fn owed(kind: &LeaveType, book: &[LedgerEntry], on: laravel::time::civil::Date) -> Vec<(String, Days)> {
-    due(kind, book, on, true)
+    due(kind, book, on, true, &[])
         .into_iter()
         .map(|one| (one.period, one.days))
         .collect()
@@ -232,5 +232,26 @@ fn an_automatic_quota_is_given_once_a_period_from_when_it_starts() {
         owed(&kind, &[], date(2027, 2, 14)),
         [("accrual:2027-02".to_owned(), Days::whole(1))]
     );
-    assert!(due(&kind, &[], date(2027, 2, 14), false).is_empty());
+    assert!(due(&kind, &[], date(2027, 2, 14), false, &[]).is_empty());
+}
+
+#[test]
+fn a_year_whose_quota_changes_how_it_arrives_is_given_once() {
+    let mut kind = annual();
+    kind.details.accrual = Accrual::Monthly;
+    kind.details.accrues_from = Some(date(2027, 6, 1));
+    let whole = [moved(EntryKind::Grant, 12, date(2027, 1, 1), Some("accrual:2027"))];
+    assert!(owed(&kind, &whole, date(2027, 6, 1)).is_empty());
+
+    kind.details.accrual = Accrual::Yearly;
+    let months: Vec<_> = (1..=5)
+        .map(|month| {
+            let period = format!("accrual:2027-{month:02}");
+            moved(EntryKind::Grant, 1, date(2027, month, 1), Some(&period))
+        })
+        .collect();
+    assert_eq!(
+        owed(&kind, &months, date(2027, 6, 1)),
+        [("accrual:2027".to_owned(), Days::whole(7))]
+    );
 }

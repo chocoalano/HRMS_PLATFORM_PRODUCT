@@ -87,18 +87,37 @@ pub enum Flag {
     NoAttendance,
 }
 
-/// The minutes to pay: the part of the approved window someone was seen at work, and nothing when
-/// nobody was. Without a clock-out there is nothing to compare, so the approved minutes stand and are
-/// flagged.
-pub fn counted(
-    window: (Timestamp, Timestamp),
-    came: Option<Timestamp>,
-    left: Option<Timestamp>,
-) -> (u32, Option<Flag>) {
-    let span = |from: Timestamp, to: Timestamp| u32::try_from((to.as_second() - from.as_second()) / 60).unwrap_or(0);
-    match (came, left) {
-        (Some(came), Some(left)) => (span(window.0.max(came), window.1.min(left)), None),
-        (Some(_), None) => (span(window.0, window.1), Some(Flag::NoClockOut)),
-        (None, _) => (0, Some(Flag::NoAttendance)),
+/// The minutes to pay: the part of the approved window someone was seen at work, stretch by stretch,
+/// so that the time between two is not paid, and nothing when nobody was. A stretch without a
+/// clock-out has nothing to compare: the approved minutes stand from where it began, and all of them
+/// when no stretch was closed. Either is flagged.
+pub fn counted(window: (Timestamp, Timestamp), stretches: &[(Timestamp, Option<Timestamp>)]) -> (u32, Option<Flag>) {
+    let minutes = |seconds: i64| u32::try_from(seconds / 60).unwrap_or(0);
+    if stretches.is_empty() {
+        return (0, Some(Flag::NoAttendance));
     }
+    if stretches.iter().all(|(_, left)| left.is_none()) {
+        return (
+            minutes(window.1.as_second() - window.0.as_second()),
+            Some(Flag::NoClockOut),
+        );
+    }
+    let mut seen: Vec<_> = stretches
+        .iter()
+        .map(|&(came, left)| (came.max(window.0), left.unwrap_or(window.1).min(window.1)))
+        .collect();
+    seen.sort_unstable();
+    // Two stretches may cover the same time, which counts once.
+    let mut reached = window.0;
+    let mut seconds = 0;
+    for (from, to) in seen {
+        let from = from.max(reached);
+        if to > from {
+            seconds += to.as_second() - from.as_second();
+            reached = to;
+        }
+    }
+    let open = stretches.iter().any(|(_, left)| left.is_none());
+
+    (minutes(seconds), open.then_some(Flag::NoClockOut))
 }

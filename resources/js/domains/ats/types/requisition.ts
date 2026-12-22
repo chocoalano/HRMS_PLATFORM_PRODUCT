@@ -57,7 +57,14 @@ export type Allowed = {
     decide: number | null;
     /** There is a pipeline to open, and they recruit. */
     pipeline: boolean;
+    /** Publications may be written down. */
+    post: boolean;
+    /** Applications still run although the requisition is finished. */
+    end_remaining: boolean;
 };
+
+/** Where a requisition was published. Nothing was sent there by this application. */
+export type ChannelPost = { id: number; channel: string; link: string | null; posted_on: string };
 
 /** The form's fields, all as the person types them. */
 export type Draft = {

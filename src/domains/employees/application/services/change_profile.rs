@@ -4,6 +4,7 @@
 use laravel::db;
 use serde_json::json;
 
+use super::manage_documents::take_back;
 use super::{manage_identity, update_employee};
 use crate::domains::employees::application::ports::{Files, Journal, Notices, Ports};
 use crate::domains::employees::domain::repositories::{
@@ -51,6 +52,7 @@ pub async fn submit(
         return Ok(Err(ProfileRefusal::ProofRequired));
     }
     // The file first: should the row not be written it is taken away again below.
+    let mut written = false;
     let evidence = match paper {
         Some(paper) => Some(Evidence {
             path: ports.files().put(tenant, &paper.contents).await?,
@@ -86,17 +88,21 @@ pub async fn submit(
             .notices()
             .profile_waiting(tenant, employee.id, &key(request.id), &title, aside)
             .await?;
+        written = true;
 
         Ok::<_, laravel::Error>(Ok(request))
     })
-    .await?;
-    if added.is_err()
-        && let Some(evidence) = &evidence
-    {
-        ports.files().remove(&evidence.path).await?;
+    .await;
+    // Once everything is written only the commit can fail, and it may have saved the row after all.
+    let unnamed = match &added {
+        Ok(outcome) => outcome.is_err(),
+        Err(_) => !written,
+    };
+    if unnamed && let Some(evidence) = &evidence {
+        take_back(ports, &evidence.path).await;
     }
 
-    Ok(added)
+    added
 }
 
 /// Takes back a request of one's own that still waits, with its paper.

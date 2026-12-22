@@ -36,6 +36,7 @@ mod application {
         pub mod report_attendance;
         pub mod review_requests;
         pub mod send_alerts;
+        pub mod share_figures;
         pub mod swap_shifts;
     }
 }
@@ -66,12 +67,16 @@ mod domain {
     };
     pub use calendar::{DayKind, Holiday, WEEK_DAYS, WorkCalendar, day_kind};
     pub use correction::{CORRECTION_DAYS, Correction, CorrectionStatus, corrected, correction_times};
-    pub use day::{Away, Punched, Session, SessionStatus, Target, evaluate, excuse, still_open, target_for_in};
+    pub use day::{
+        Away, Punched, Session, SessionStatus, Target, after_the_days_work, evaluate, excuse, still_open, target_for_in,
+    };
     pub use errors::{
         CalendarRefusal, CorrectionRefusal, DecisionRefusal, FaceRefusal, KioskRefusal, LogRefusal, MachineRefusal,
         PunchRefusal, RosterRefusal, ShiftRefusal, SiteRefusal, SwapRefusal, TapRefusal,
     };
-    pub use events::{AuditAction, AuditEntry, CLOCKED_IN, CLOCKED_OUT, CORRECTION_APPROVED, EXCEPTION};
+    pub use events::{
+        AuditAction, AuditEntry, CLOCKED_IN, CLOCKED_OUT, CORRECTION_APPROVED, CORRECTION_DECIDED, EXCEPTION,
+    };
     pub use kiosk::{CODE_SECONDS, Identifier, Kiosk, StoredFace};
     pub use log_mapping::{
         Cell, Column, DateOrder, DirectionMode, LogMapping, LogRow, MappingFault, StatusColumn, TimeColumns,
@@ -84,7 +89,7 @@ mod domain {
         AccessPoint, Connection, NetworkFault, NetworkRule, SiteNetwork, access_point, admits, networks, on_network,
         wifi_name,
     };
-    pub use pairing::{Placed, Tap, Verdict, place, reviews as machine_reviews};
+    pub use pairing::{DEBOUNCE_SECONDS, Placed, Tap, Verdict, place, reviews as machine_reviews};
     pub use policies::{Reviewer, may_decide, reviews};
     pub use protocol::{MachineCommand, MachineProtocolAdapter, Upload};
     pub use punch::{Direction, LOW_ACCURACY_M, Punch, Review, Source, judge, kept_time};
@@ -140,7 +145,7 @@ pub use application::ports::{Directory, Journal, KioskCodes, KioskDirectory, Out
 pub use application::services::{
     device_push, import_machine_log, kiosk_punch, machine_punches, manage_calendar, manage_faces, manage_kiosks,
     manage_roster, manage_shifts, manage_sites, purge_old, record_punch, report_attendance, review_requests,
-    swap_shifts,
+    share_figures, swap_shifts,
 };
 pub use domain::repositories::{
     CalendarRepository, CorrectionRepository, FaceRepository, KioskRepository, MachineRepository, PunchRepository,
@@ -331,6 +336,7 @@ mod tests {
     mod correction_tests;
     mod day_tests;
     mod device_tests;
+    mod event_tests;
     mod import_tests;
     mod kiosk_tests;
     mod machine_tests;
@@ -344,6 +350,7 @@ mod tests {
     mod roster_tests;
     mod self_service_api_tests;
     mod service_tests;
+    mod share_figures_tests;
     mod site_tests;
     mod swap_tests;
 }

@@ -40,6 +40,7 @@ function details(change: EmploymentChange) {
         change.branch && `Cabang: ${change.branch}`,
         change.manager_id && `Atasan baru: ${name(change.manager_id)}`,
         change.contract_end && `Berakhir ${formatDate(change.contract_end)}`,
+        change.never_started && 'Tidak pernah masuk kerja: kursi lowongan asalnya dibuka lagi',
     ].filter(Boolean);
 }
 

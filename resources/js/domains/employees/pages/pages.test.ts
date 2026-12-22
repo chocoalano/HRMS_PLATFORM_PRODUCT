@@ -4,6 +4,7 @@ import { createSSRApp, type Component, h } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 
 import EmploymentCard from '../components/EmploymentCard.vue';
+import HistoryCard from '../components/HistoryCard.vue';
 import type { Employee } from '../types';
 import AssetsPage from './company-assets/Index.vue';
 import TemplatesPage from './document-templates/Index.vue';
@@ -686,6 +687,25 @@ const signedLetter = {
 };
 const template = { id: 3, name: 'Perjanjian PKWT', kind: 'contract', body: 'Kami mengangkat {{full_name}}.' };
 
+describe('change history', () => {
+    it('dates when a change was recorded by the company day, not the UTC one', async () => {
+        // 06.30 on the 15th in Jakarta.
+        const entry = {
+            id: 1,
+            effective_date: '2026-12-01',
+            reason: 'Promosi',
+            source: 'form',
+            actor: 'Sari',
+            created_at: '2026-12-14T23:30:00Z',
+            changes: [],
+        };
+
+        const { text } = await render(HistoryCard, { entries: [entry] });
+
+        expect(text).toContain('dicatat 15 Desember 2026');
+    });
+});
+
 describe('letters to sign', () => {
     beforeEach(() => {
         inertia.errors = {};
@@ -1251,6 +1271,13 @@ describe('approvals page', () => {
         expect(text).toContain('Setujui');
     });
 
+    it('tells the one who decides that the person never came to work', async () => {
+        const left = { ...asked, change: { ...asked.change, movement: 'termination', never_started: true } };
+        const { text } = await render(ApprovalsPage, { ...none, changes: [left], people });
+
+        expect(text).toContain('Tidak pernah masuk kerja');
+    });
+
     it('offers no decision on one’s own request', async () => {
         const { text } = await render(ApprovalsPage, {
             ...none,
@@ -1302,6 +1329,27 @@ describe('employment changes', () => {
 
         expect(text).toContain('Mengirim…');
         expect(text).toContain('Isi akhir kontrak untuk jenis ini.');
+    });
+
+    it('asks whether someone never came only when the change ends the employment', async () => {
+        inertia.url = '/employees/1?movement=termination';
+        const leaving = await render(EmploymentCard, props);
+
+        expect(leaving.text).toContain('Tidak pernah masuk kerja');
+        expect(leaving.text).toContain('kursi lowongan');
+
+        inertia.url = '/employees/1?movement=resignation';
+        expect((await render(EmploymentCard, props)).text).toContain('Tidak pernah masuk kerja');
+
+        inertia.url = '/employees/1?movement=renewal';
+        expect((await render(EmploymentCard, props)).text).not.toContain('Tidak pernah masuk kerja');
+    });
+
+    it('says in the history which ending was marked as never started', async () => {
+        const ended = { ...props.employment.history[0], id: 8, movement: 'termination', never_started: true };
+        const { text } = await render(EmploymentCard, { ...props, employment: { current: null, history: [ended] } });
+
+        expect(text).toContain('Tidak pernah masuk kerja');
     });
 
     it('shows calling a change off as under way and why it was refused', async () => {

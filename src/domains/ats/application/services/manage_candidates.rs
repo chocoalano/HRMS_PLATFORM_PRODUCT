@@ -9,16 +9,16 @@ use laravel::time::civil::Date;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use super::manage_pipeline;
+use super::{manage_pipeline, manage_retention};
 use crate::domains::ats::application::commands::{Consenting, Registration, Upload};
 use crate::domains::ats::application::ports::{Journal, Ports, Vault};
-use crate::domains::ats::domain::repositories::CandidateRepository;
+use crate::domains::ats::domain::repositories::{CandidateRepository, RetentionRepository};
 use crate::domains::ats::domain::{
     AuditAction, AuditEntry, CANDIDATE_CREATED, CANDIDATE_UPDATED, CANDIDATES_MERGED, CONSENT_RECORDED,
     CONSENT_VERSION, CV_UPLOADED, Candidate, CandidateDetails, CandidateFilter, CandidateRefusal, CandidateStatus,
-    Consent, ConsentMethod, ConsentTerm, Cv, Evidence, FileType, Identity, Match, NewCandidate, NewConsent, Search,
-    TALENT_POOL_CHANGED, consent_covers, consent_expiry, download_name, duplicate_of, file_type, normalize_email,
-    normalize_phone, prepare,
+    Consent, ConsentMethod, ConsentTerm, Cv, DataRequest, Evidence, FileType, Identity, Match, NewCandidate,
+    NewConsent, Search, TALENT_POOL_CHANGED, consent_covers, consent_expiry, download_name, duplicate_of, file_type,
+    normalize_email, normalize_phone, prepare,
 };
 use crate::shared::auth::User;
 use crate::shared::tenancy::{self, Tenant, TenantScope};
@@ -349,9 +349,13 @@ pub async fn record_consent(
         {
             return Ok(Err(CandidateRefusal::Unknown));
         }
+        if let Err(refusal) = manage_retention::superseded(ports, tenant, user, id, term.obtained_on).await? {
+            return Ok(Err(refusal));
+        }
         let kept = ports.candidates().consents(scope, &[id]).await?;
         let again = kept.iter().any(|one| {
-            one.method == consent.method
+            !one.withdrawn
+                && one.method == consent.method
                 && one.term == term
                 && one.text_version == CONSENT_VERSION
                 && one.evidence.as_ref().map(|evidence| &evidence.sha256) == sha256.as_ref()
@@ -427,42 +431,84 @@ pub async fn evidence(
     }))
 }
 
-/// Puts a CV on the record, in place of the one before. The same file again changes nothing.
-pub async fn attach_cv(ports: &impl Ports, tenant: &Tenant, user: &User, id: u64, upload: Upload) -> Done<()> {
+/// Which of a candidate's two CVs: the one as they sent it, or the one with no way to reach them in
+/// it, which those who interview may read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Which {
+    Whole,
+    Shared,
+}
+
+impl Which {
+    fn of(self, candidate: &Candidate) -> Option<&Cv> {
+        match self {
+            Self::Whole => candidate.cv.as_ref(),
+            Self::Shared => candidate.shared_cv.as_ref(),
+        }
+    }
+}
+
+async fn set(ports: &impl Ports, scope: TenantScope, id: u64, which: Which, cv: Option<&Cv>) -> laravel::Result<()> {
+    match which {
+        Which::Whole => ports.candidates().set_cv(scope, id, cv).await,
+        Which::Shared => ports.candidates().set_shared_cv(scope, id, cv).await,
+    }
+}
+
+/// Puts a file on the record in place of the one before, or takes it away with `None`. The same file
+/// again changes nothing.
+async fn replace_cv(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    user: &User,
+    id: u64,
+    which: Which,
+    upload: Option<Upload>,
+) -> Done<()> {
     let scope = TenantScope::of(tenant);
-    let kind = match file_type(&upload.contents) {
-        Some(kind @ (FileType::Pdf | FileType::Docx)) if upload.contents.len() <= MAX_FILE_BYTES => kind,
-        _ => return Ok(Err(CandidateRefusal::BadCv)),
+    let kind = match &upload {
+        None => None,
+        Some(upload) => match file_type(&upload.contents) {
+            Some(kind @ (FileType::Pdf | FileType::Docx)) if upload.contents.len() <= MAX_FILE_BYTES => Some(kind),
+            _ => return Ok(Err(CandidateRefusal::BadCv)),
+        },
     };
-    let sha256 = digest(&upload.contents);
+    let file = upload
+        .zip(kind)
+        .map(|(upload, kind)| (digest(&upload.contents), upload, kind));
 
     let replaced = db::transaction(async |_| {
         ports.candidates().lock(scope).await?;
         let Some(found) = ports.candidates().find(scope, id).await?.filter(holds_a_person) else {
             return Ok(Err(CandidateRefusal::Unknown));
         };
-        if found.cv.as_ref().is_some_and(|cv| cv.sha256 == sha256) {
+        let old = which.of(&found).cloned();
+        let same = match &file {
+            Some((sha256, ..)) => old.as_ref().is_some_and(|cv| &cv.sha256 == sha256),
+            None => old.is_none(),
+        };
+        if same {
             return Ok(Ok(None));
         }
-        let cv = Cv {
-            path: ports.vault().put(tenant, &upload.contents).await?,
-            name: download_name(&upload.name, kind, "cv"),
-            mime: kind.mime().to_owned(),
-            sha256: sha256.clone(),
+        let cv = match &file {
+            Some((sha256, upload, kind)) => Some(Cv {
+                path: ports.vault().put(tenant, &upload.contents).await?,
+                name: download_name(&upload.name, *kind, "cv"),
+                mime: kind.mime().to_owned(),
+                sha256: sha256.clone(),
+            }),
+            None => None,
         };
-        ports.candidates().set_cv(scope, id, Some(&cv)).await?;
-        record(
-            ports,
-            tenant,
-            user,
-            AuditAction::CvUploaded,
-            Some(CV_UPLOADED),
-            id,
-            json!({ "replaced": found.cv.is_some() }),
-        )
-        .await?;
+        set(ports, scope, id, which, cv.as_ref()).await?;
+        let (action, event) = match (which, &cv) {
+            (Which::Whole, _) => (AuditAction::CvUploaded, Some(CV_UPLOADED)),
+            (Which::Shared, Some(_)) => (AuditAction::SharedCvUploaded, None),
+            (Which::Shared, None) => (AuditAction::SharedCvRemoved, None),
+        };
+        let meta = json!({ "replaced": old.is_some() });
+        record(ports, tenant, user, action, event, id, meta).await?;
 
-        Ok::<_, laravel::Error>(Ok(found.cv))
+        Ok::<_, laravel::Error>(Ok(old))
     })
     .await?;
 
@@ -478,12 +524,26 @@ pub async fn attach_cv(ports: &impl Ports, tenant: &Tenant, user: &User, id: u64
     }
 }
 
-/// The CV, noting who took it. `None` when there is none.
-pub async fn download_cv(
+/// Puts a CV on the record, in place of the one before. The same file again changes nothing.
+pub async fn attach_cv(ports: &impl Ports, tenant: &Tenant, user: &User, id: u64, upload: Upload) -> Done<()> {
+    replace_cv(ports, tenant, user, id, Which::Whole, Some(upload)).await
+}
+
+/// The same of the CV without contacts.
+pub async fn attach_shared_cv(ports: &impl Ports, tenant: &Tenant, user: &User, id: u64, upload: Upload) -> Done<()> {
+    replace_cv(ports, tenant, user, id, Which::Shared, Some(upload)).await
+}
+
+pub async fn remove_shared_cv(ports: &impl Ports, tenant: &Tenant, user: &User, id: u64) -> Done<()> {
+    replace_cv(ports, tenant, user, id, Which::Shared, None).await
+}
+
+async fn download(
     ports: &impl Ports,
     tenant: &Tenant,
     user: &User,
     id: u64,
+    which: Which,
 ) -> laravel::Result<Option<Download>> {
     let scope = TenantScope::of(tenant);
     let Some(cv) = ports
@@ -491,18 +551,42 @@ pub async fn download_cv(
         .find(scope, id)
         .await?
         .filter(holds_a_person)
-        .and_then(|candidate| candidate.cv)
+        .and_then(|candidate| which.of(&candidate).cloned())
     else {
         return Ok(None);
     };
     let contents = ports.vault().get(&cv.path).await?;
-    record(ports, tenant, user, AuditAction::CvDownloaded, None, id, json!({})).await?;
+    let meta = match which {
+        Which::Whole => json!({}),
+        Which::Shared => json!({ "without_contacts": true }),
+    };
+    record(ports, tenant, user, AuditAction::CvDownloaded, None, id, meta).await?;
 
     Ok(Some(Download {
         name: cv.name,
         mime: cv.mime,
         contents,
     }))
+}
+
+/// The CV, noting who took it. `None` when there is none.
+pub async fn download_cv(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    user: &User,
+    id: u64,
+) -> laravel::Result<Option<Download>> {
+    download(ports, tenant, user, id, Which::Whole).await
+}
+
+/// The CV without contacts, noting who took it.
+pub async fn download_shared_cv(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    user: &User,
+    id: u64,
+) -> laravel::Result<Option<Download>> {
+    download(ports, tenant, user, id, Which::Shared).await
 }
 
 /// Folds the record `other` into `keep`: its consents and applications move over, what `keep` lacks
@@ -523,7 +607,7 @@ pub async fn merge(ports: &impl Ports, tenant: &Tenant, user: &User, keep: u64, 
             return Ok(Err(CandidateRefusal::Unknown));
         };
         if gone.merged_into_id == Some(keep) {
-            return Ok(Ok((None, 0)));
+            return Ok(Ok((Vec::new(), 0)));
         }
         if !holds_a_person(&gone) {
             return Ok(Err(CandidateRefusal::Unknown));
@@ -534,23 +618,35 @@ pub async fn merge(ports: &impl Ports, tenant: &Tenant, user: &User, keep: u64, 
         if duplicate_of(&gone.details.identity(), &kept.details.identity()).is_none() {
             return Ok(Err(CandidateRefusal::NotDuplicate));
         }
+        // A request left on the emptied record is never carried out, and one on the record kept would
+        // end what the other one brings.
+        for id in [keep, other] {
+            let requests = ports.retention().requests_of(scope, id).await?;
+            if requests.iter().any(DataRequest::waits) {
+                return Ok(Err(CandidateRefusal::MergeWaiting));
+            }
+        }
 
         let filled = filled_from(&kept.details, &gone.details);
         let fields = changed(&kept.details, &filled);
         if !fields.is_empty() {
             ports.candidates().save_details(scope, keep, &filled).await?;
         }
-        let spare_cv = match (&kept.cv, gone.cv) {
-            (None, Some(cv)) => {
-                ports.candidates().set_cv(scope, keep, Some(&cv)).await?;
-                None
+        let mut spare = Vec::new();
+        for (which, theirs, own) in [
+            (Which::Whole, gone.cv, &kept.cv),
+            (Which::Shared, gone.shared_cv, &kept.shared_cv),
+        ] {
+            match (own, theirs) {
+                (None, Some(cv)) => set(ports, scope, keep, which, Some(&cv)).await?,
+                (_, cv) => spare.extend(cv),
             }
-            (_, cv) => cv,
-        };
+        }
         if gone.talent_pool && !kept.talent_pool {
             ports.candidates().set_talent_pool(scope, keep, true).await?;
         }
         ports.candidates().move_consents(scope, other, keep).await?;
+        ports.retention().move_requests(scope, other, keep).await?;
         // The retention clock of the merged record runs from the later of the two ends.
         if gone.closed_on > kept.closed_on {
             ports
@@ -572,13 +668,13 @@ pub async fn merge(ports: &impl Ports, tenant: &Tenant, user: &User, keep: u64, 
         )
         .await?;
 
-        Ok::<_, laravel::Error>(Ok((spare_cv, combined.len())))
+        Ok::<_, laravel::Error>(Ok((spare, combined.len())))
     })
     .await?;
 
     match dropped {
         Ok((spare, combined)) => {
-            if let Some(cv) = spare {
+            for cv in spare {
                 ports.vault().remove(&cv.path).await?;
             }
 
@@ -629,6 +725,9 @@ pub async fn list(
     let ids: Vec<u64> = found.items().iter().map(|one| one.id).collect();
     let mut latest: HashMap<u64, Consent> = HashMap::new();
     for consent in ports.candidates().consents(scope, &ids).await? {
+        if consent.withdrawn {
+            continue;
+        }
         let longer = latest
             .get(&consent.candidate_id)
             .is_none_or(|held| consent.term.expires_on > held.term.expires_on);

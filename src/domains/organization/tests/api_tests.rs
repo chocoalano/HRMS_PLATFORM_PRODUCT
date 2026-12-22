@@ -23,7 +23,7 @@ fn line(employee: u64, manager: u64) -> Value {
         "employee_id": employee,
         "manager_id": manager,
         "kind": "primary",
-        "effective_from": laravel::now().date().to_string(),
+        "effective_from": crate::shared::tenancy::today().to_string(),
         "reason": "Susunan tim baru",
     })
 }

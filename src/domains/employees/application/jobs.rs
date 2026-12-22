@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 
 use crate::domains::employees::application::ports::{Answer, AppAccess, Ports};
 use crate::domains::employees::application::services::{
-    change_profile, export_identities, manage_access, manage_employment, purge_former, send_reminders,
+    change_profile, export_identities, manage_access, manage_employment, purge_former, send_reminders, start_incoming,
 };
 use crate::domains::employees::domain::AccessStatus;
 use crate::domains::employees::domain::repositories::{AccessRepository, AccountDirectory, EmployeeRepository};
@@ -235,10 +235,31 @@ fn schedule(schedule: &mut Schedule) {
     schedule.command("employees:chase").hourly();
     // Soon after the day begins, so that the record is right by the time anyone opens it.
     schedule.command("employment:apply").daily_at("00:10");
+    // Hourly, so that a first day begins soon after midnight in every company's zone.
+    schedule.command("employees:start").hourly();
     // Before the workday, and after the day's changes have been applied.
     schedule.command("hr:remind").daily_at("07:00");
     // In the small hours in Indonesia, after the files were backed up.
     schedule.command("employees:retention").daily_at("19:15");
+}
+
+/// Sets to work those whose first day has come, in every tenant.
+#[command("employees:start")]
+async fn start_employees(console: &mut Console) -> laravel::Result<u8> {
+    let ports = ports();
+    let (mut started, mut failed) = (0, false);
+    for tenant in ports.accounts().tenants().await? {
+        match tenancy::run(&tenant, async || start_incoming::due(&ports, &tenant).await).await {
+            Ok(count) => started += count,
+            Err(error) => {
+                failed = true;
+                tracing::warn!(tenant_id = %tenant.sso_tenant_id, "new employees not started: {error}");
+            }
+        }
+    }
+    console.line(format!("{started} karyawan mulai bekerja."));
+
+    Ok(u8::from(failed))
 }
 
 /// Emails what is about to run out to those who may act on it, in every tenant.

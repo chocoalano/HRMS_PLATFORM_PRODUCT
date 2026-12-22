@@ -10,4 +10,13 @@ impl Wages for RegisteredWages {
     fn monthly(&self, scope: TenantScope, employee_id: u64) -> Answering<'_, Option<i64>> {
         Box::pin(async move { laravel::resolve::<dyn Wages>().await?.monthly(scope, employee_id).await })
     }
+
+    fn paid_off(&self, scope: TenantScope, installment_ids: Vec<u64>, by_sub: String) -> Answering<'_, ()> {
+        Box::pin(async move {
+            laravel::resolve::<dyn Wages>()
+                .await?
+                .paid_off(scope, installment_ids, by_sub)
+                .await
+        })
+    }
 }

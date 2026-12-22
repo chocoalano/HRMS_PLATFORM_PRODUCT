@@ -1,14 +1,26 @@
 use crate::testing::fixtures as common;
 
+/// The one that adds the analytics and audit permissions.
+#[allow(clippy::duplicate_mod)]
+#[path = "../../../../database/tenant/2026_12_18_130100_grant_analytics_and_audit_permissions.rs"]
+mod grant_analytics_and_audit_permissions;
 /// The one that adds recruitment permissions.
 #[allow(clippy::duplicate_mod)]
 #[path = "../../../../database/tenant/2026_12_16_140100_grant_ats_permissions.rs"]
 mod grant_ats_permissions;
+/// The one that adds the learning permission.
+#[allow(clippy::duplicate_mod)]
+#[path = "../../../../database/tenant/2026_12_17_240100_grant_lms_permission.rs"]
+mod grant_lms_permission;
 /// The migration that tops up roles made before attendance, leave, overtime and payroll.
 // Also in the harness's `migrations!`, which gives no way to run one migration by itself.
 #[allow(clippy::duplicate_mod)]
 #[path = "../../../../database/tenant/2026_12_14_280000_grant_new_permissions_to_default_roles.rs"]
 mod grant_new_permissions;
+/// The one that adds the performance permission.
+#[allow(clippy::duplicate_mod)]
+#[path = "../../../../database/tenant/2026_12_17_200100_grant_performance_permission.rs"]
+mod grant_performance_permission;
 /// The one that adds reimbursement and cash advance permissions.
 #[allow(clippy::duplicate_mod)]
 #[path = "../../../../database/tenant/2026_12_15_990200_grant_task_007_permissions.rs"]
@@ -93,6 +105,7 @@ async fn default_roles_hold_the_documented_permissions(_app: Application) -> lar
         assert_eq!(
             holds(&tenant, "hr_officer").await?,
             [
+                "analytics.view",
                 "announcements.manage",
                 "ats.recruit",
                 "ats.request",
@@ -112,6 +125,9 @@ async fn default_roles_hold_the_documented_permissions(_app: Application) -> lar
         assert_eq!(
             holds(&tenant, "hr_manager").await?,
             [
+                "analytics.export",
+                "analytics.manage",
+                "analytics.view",
                 "announcements.manage",
                 "ats.manage",
                 "ats.recruit",
@@ -127,9 +143,11 @@ async fn default_roles_hold_the_documented_permissions(_app: Application) -> lar
                 "employees.update",
                 "employees.view",
                 "leave.manage",
+                "lms.manage",
                 "notifications.manage",
                 "overtime.manage",
                 "payroll.manage",
+                "performance.manage",
                 "reimbursement.manage",
                 "statutory.manage",
             ]
@@ -398,11 +416,11 @@ async fn ensure_tenant_is_idempotent(_app: Application) -> laravel::Result<()> {
 
         assert_eq!(role_count(&tenant).await?, 3);
         assert_eq!(role_count(&other).await?, 3);
-        assert_eq!(holds(&tenant, "hr_manager").await?.len(), 20);
-        assert_eq!(holds(&other, "hr_manager").await?.len(), 20);
+        assert_eq!(holds(&tenant, "hr_manager").await?.len(), 25);
+        assert_eq!(holds(&other, "hr_manager").await?.len(), 25);
 
         let permissions = spatie_permission::Permission::query().count().await?;
-        assert_eq!(permissions, 31);
+        assert_eq!(permissions, 38);
 
         Ok(())
     })
@@ -548,8 +566,8 @@ async fn ensure_tenant_completes_the_permissions_a_role_already_partly_holds(_ap
 
         access::ensure_tenant(&tenant).await?;
 
-        assert_eq!(holds(&tenant, "hr_manager").await?.len(), 20);
-        assert_eq!(holds(&tenant, "hr_officer").await?.len(), 14);
+        assert_eq!(holds(&tenant, "hr_manager").await?.len(), 25);
+        assert_eq!(holds(&tenant, "hr_officer").await?.len(), 15);
         assert_eq!(holds(&tenant, "employee").await?, ["self.update", "self.view"]);
         assert_eq!(role_count(&tenant).await?, 3);
 
@@ -646,9 +664,9 @@ async fn roles_made_earlier_are_given_the_newer_permissions_by_migration(_app: A
         laravel::db::query!("DELETE FROM permissions WHERE name ~ '^(attendance|leave|overtime|payroll)[.]'")
             .statement()
             .await?;
-        // `announcements.manage`, `notifications.manage`, `statutory.manage` and the three `ats.*`
-        // stay: later migrations grant them.
-        assert_eq!(holds(&tenant, "hr_manager").await?.len(), 14);
+        // `announcements.manage`, `notifications.manage`, `statutory.manage`, `performance.manage`,
+        // `lms.manage`, the three `ats.*` and the three `analytics.*` stay: later migrations grant them.
+        assert_eq!(holds(&tenant, "hr_manager").await?.len(), 19);
 
         // Twice, for a migration must not mind what is already there.
         let mut tx = laravel::db::begin().await?;
@@ -737,4 +755,153 @@ async fn roles_made_earlier_are_given_recruitment_by_migration(_app: Application
         Ok(())
     })
     .await
+}
+
+#[laravel::test(app = create)]
+async fn roles_made_earlier_are_given_performance_by_migration(_app: Application) -> laravel::Result<()> {
+    common::in_tenant("maju-jaya", async || -> laravel::Result<()> {
+        let tenant = tenant(tenant_id("maju-jaya")).await?;
+        access::ensure_tenant(&tenant).await?;
+        let officer = holds(&tenant, "hr_officer").await?;
+        let manager = holds(&tenant, "hr_manager").await?;
+        laravel::db::query!("DELETE FROM permissions WHERE name = 'performance.manage'")
+            .statement()
+            .await?;
+        assert_eq!(holds(&tenant, "hr_manager").await?.len(), manager.len() - 1);
+
+        let mut tx = laravel::db::begin().await?;
+        grant_performance_permission::migrate(&mut tx).await?;
+        grant_performance_permission::migrate(&mut tx).await?;
+        tx.commit().await?;
+
+        assert_eq!(holds(&tenant, "hr_officer").await?, officer);
+        assert_eq!(holds(&tenant, "hr_manager").await?, manager);
+
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test(app = create)]
+async fn roles_made_earlier_are_given_learning_by_migration(_app: Application) -> laravel::Result<()> {
+    common::in_tenant("maju-jaya", async || -> laravel::Result<()> {
+        let tenant = tenant(tenant_id("maju-jaya")).await?;
+        access::ensure_tenant(&tenant).await?;
+        let officer = holds(&tenant, "hr_officer").await?;
+        let manager = holds(&tenant, "hr_manager").await?;
+        laravel::db::query!("DELETE FROM permissions WHERE name = 'lms.manage'")
+            .statement()
+            .await?;
+        assert_eq!(holds(&tenant, "hr_manager").await?.len(), manager.len() - 1);
+
+        let mut tx = laravel::db::begin().await?;
+        grant_lms_permission::migrate(&mut tx).await?;
+        grant_lms_permission::migrate(&mut tx).await?;
+        tx.commit().await?;
+
+        assert_eq!(holds(&tenant, "hr_officer").await?, officer);
+        assert_eq!(holds(&tenant, "hr_manager").await?, manager);
+
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test(app = create)]
+async fn roles_made_earlier_are_given_analytics_by_migration(_app: Application) -> laravel::Result<()> {
+    common::in_tenant("maju-jaya", async || -> laravel::Result<()> {
+        let tenant = tenant(tenant_id("maju-jaya")).await?;
+        access::ensure_tenant(&tenant).await?;
+        let officer = holds(&tenant, "hr_officer").await?;
+        let manager = holds(&tenant, "hr_manager").await?;
+        laravel::db::query!("DELETE FROM permissions WHERE name ~ '^(analytics|audit)[.]'")
+            .statement()
+            .await?;
+        assert_eq!(holds(&tenant, "hr_officer").await?.len(), officer.len() - 1);
+        assert_eq!(holds(&tenant, "hr_manager").await?.len(), manager.len() - 3);
+
+        // Twice, for a migration must not mind what is already there.
+        let mut tx = laravel::db::begin().await?;
+        grant_analytics_and_audit_permissions::migrate(&mut tx).await?;
+        grant_analytics_and_audit_permissions::migrate(&mut tx).await?;
+        tx.commit().await?;
+
+        assert_eq!(holds(&tenant, "hr_officer").await?, officer);
+        assert_eq!(holds(&tenant, "hr_manager").await?, manager);
+        // The five exist to be granted by hand; no role holds an `audit.*`.
+        assert_eq!(spatie_permission::Permission::query().count().await?, 38);
+        for role in role::ALL {
+            assert!(
+                holds(&tenant, role)
+                    .await?
+                    .iter()
+                    .all(|name| !name.starts_with("audit."))
+            );
+        }
+
+        Ok(())
+    })
+    .await
+}
+
+#[laravel::test(app = create)]
+async fn the_analytics_migration_adds_nothing_to_a_tenant_without_roles(_app: Application) -> laravel::Result<()> {
+    common::in_tenant("maju-jaya", async || -> laravel::Result<()> {
+        let mut tx = laravel::db::begin().await?;
+        grant_analytics_and_audit_permissions::migrate(&mut tx).await?;
+        tx.commit().await?;
+
+        assert_eq!(spatie_permission::Permission::query().count().await?, 0);
+
+        Ok(())
+    })
+    .await
+}
+
+#[test]
+fn analytics_and_audit_permissions_are_counted_and_scoped() {
+    assert_eq!(permission::ALL.len(), 38);
+    for name in [
+        permission::ANALYTICS_VIEW,
+        permission::ANALYTICS_MANAGE,
+        permission::ANALYTICS_EXPORT,
+        permission::AUDIT_VIEW,
+        permission::AUDIT_MANAGE,
+    ] {
+        assert!(permission::ALL.contains(&name), "{name} is not in ALL");
+    }
+    // What changes the catalog, exports or reads the whole trail reaches the whole company, so that
+    // someone limited to branches never holds it; seeing figures stays within the branches.
+    for name in [
+        permission::ANALYTICS_MANAGE,
+        permission::ANALYTICS_EXPORT,
+        permission::AUDIT_VIEW,
+        permission::AUDIT_MANAGE,
+    ] {
+        assert!(access::company_wide(name), "{name} should be company wide");
+    }
+    assert!(!access::company_wide(permission::ANALYTICS_VIEW));
+}
+
+#[test]
+fn a_default_role_holds_what_the_table_says_and_another_name_holds_nothing() {
+    assert!(access::role_permissions(role::HR_MANAGER).contains(&permission::ANALYTICS_EXPORT));
+    assert!(access::role_permissions(role::HR_MANAGER).contains(&permission::PAYROLL_MANAGE));
+    assert!(access::role_permissions(role::HR_OFFICER).contains(&permission::EMPLOYEES_EXPORT));
+    assert!(!access::role_permissions(role::HR_OFFICER).contains(&permission::ANALYTICS_EXPORT));
+    assert_eq!(
+        access::role_permissions(role::EMPLOYEE),
+        [permission::SELF_VIEW, permission::SELF_UPDATE]
+    );
+    for name in ["", "admin", "HR_MANAGER", "hr-manager"] {
+        assert!(access::role_permissions(name).is_empty(), "{name:?}");
+    }
+    // No role gives the permissions of the trail.
+    for name in role::ALL {
+        let held = access::role_permissions(name);
+        assert!(
+            !held.contains(&permission::AUDIT_VIEW) && !held.contains(&permission::AUDIT_MANAGE),
+            "{name}"
+        );
+    }
 }

@@ -51,7 +51,7 @@ pub async fn tap(ports: &impl Ports, tenant: &Tenant, kiosk: &Kiosk, tap: Tap<'_
             .map(|one| one.employee_id),
         Identifier::Code(code) => ports.kiosk_codes().read(tenant, code, now),
     };
-    let Some(person) = employee_id.and_then(|id| people.into_iter().find(|one| one.id == id && !one.has_left)) else {
+    let Some(person) = employee_id.and_then(|id| people.into_iter().find(|one| one.id == id && one.here())) else {
         return Ok(Err(TapRefusal::Unknown));
     };
 

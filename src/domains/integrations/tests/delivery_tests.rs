@@ -15,7 +15,8 @@ use serde_json::{Value, json};
 
 use crate::domains::integrations::application::ports::{Call, Ports, Receiver};
 use crate::domains::integrations::{
-    Delivery, DeliveryStatus, Draft, IntegrationRefusal, Target, deliver_events, ports, ports_with, signature,
+    Delivery, DeliveryStatus, Draft, IntegrationRefusal, SignedHttp, Silence, Target, deliver_events, ports,
+    ports_with, signature,
 };
 use crate::shared::auth::User;
 use crate::shared::auth::access::permission;
@@ -390,4 +391,97 @@ async fn in_production_a_name_that_leads_into_the_platforms_network_is_not_calle
         assert!(!outcome.is_accepted(), "{url}");
     }
     assert_eq!(hits.load(Ordering::SeqCst), 0);
+}
+
+/// A run that has been sending for a while still holds and signs each try from the moment it makes
+/// it, not from when the run began.
+#[laravel::test(app = create)]
+async fn each_try_is_timed_and_signed_at_the_moment_it_is_made(app: Application) {
+    office(&app, true).await;
+    assert!(enqueue("k-1").await);
+    assert!(enqueue("k-2").await);
+    let clock = app.clone();
+    let fake = client::fake().with("akuntansi.example.test/*", move |_: &Request| {
+        // Every try takes ten minutes, longer than a try is held for.
+        clock.travel(10.minutes());
+        ok()
+    });
+
+    assert_eq!(run_after(&app, 0).await.accepted, 2);
+
+    let signed: Vec<i64> = sent(&fake)
+        .iter()
+        .map(|request| request.header("x-hrms-timestamp").unwrap().parse().unwrap())
+        .collect();
+    assert_eq!(signed[1] - signed[0], 600, "{signed:?}");
+}
+
+/// A tenant's own endpoint may answer with anything, of any size. Only the start is read.
+#[laravel::test(app = create)]
+async fn an_endless_answer_is_read_no_further_than_what_is_kept(app: Application) {
+    drop(app);
+    const OFFERED: usize = 64 * 1024 * 1024;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let receiver_side = thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).ok();
+        stream.set_write_timeout(Some(Duration::from_secs(5))).ok();
+        let mut buffer = [0u8; 8192];
+        assert!(stream.read(&mut buffer).is_ok_and(|read| read > 0), "no call came");
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n")
+            .unwrap();
+        let chunk = [b'a'; 64 * 1024];
+        let mut written = 0;
+        while written < OFFERED && stream.write_all(&chunk).is_ok() {
+            written += chunk.len();
+        }
+
+        written
+    });
+    let target = Target {
+        url: format!("http://127.0.0.1:{port}/hook"),
+        secret: SECRET.to_owned(),
+    };
+
+    let answer = SignedHttp { strict: false }
+        .deliver(&target.url, &call("{}", "sha256=00"))
+        .await
+        .expect("an answer");
+
+    assert_eq!((answer.status, answer.body.len()), (200, 256 * 1024));
+    let written = receiver_side.join().unwrap();
+    assert!(written < OFFERED / 2, "{written} bytes were taken off the wire");
+}
+
+/// The ten seconds cover the whole answer, not only the wait for it to begin.
+#[laravel::test(app = create)]
+async fn an_answer_that_trickles_is_given_up_on_in_time(app: Application) {
+    drop(app);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).ok();
+        let mut buffer = [0u8; 8192];
+        assert!(stream.read(&mut buffer).is_ok_and(|read| read > 0), "no call came");
+        stream
+            .write_all(b"HTTP/1.1 200 OK\r\nconnection: close\r\n\r\n")
+            .unwrap();
+        for _ in 0..25 {
+            if stream.write_all(b"a").is_err() {
+                break;
+            }
+            thread::sleep(Duration::from_secs(1));
+        }
+    });
+
+    let started = std::time::Instant::now();
+    let answer = SignedHttp { strict: false }
+        .deliver(&format!("http://127.0.0.1:{port}/hook"), &call("{}", "sha256=00"))
+        .await;
+
+    assert!(matches!(answer, Err(Silence::TimedOut)), "answered");
+    assert!(started.elapsed() < Duration::from_secs(20), "{:?}", started.elapsed());
 }

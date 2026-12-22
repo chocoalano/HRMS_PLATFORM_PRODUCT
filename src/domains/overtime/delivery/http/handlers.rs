@@ -35,7 +35,7 @@ async fn me(ports: &impl Ports, workspace: &Workspace) -> laravel::Result<Option
     Ok(
         manage_delegations::person_of(ports.organization(), workspace.scope(), workspace.user.id)
             .await?
-            .filter(|person| !person.has_left),
+            .filter(|person| person.here()),
     )
 }
 
@@ -115,6 +115,21 @@ fn refuse(refusal: OvertimeRefusal) -> laravel::Result<()> {
         }
         OvertimeRefusal::InsideShift => {
             invalid!(starts => "Jam itu masih di dalam shift Anda. Lembur dihitung di luar jam kerja.")
+        }
+        OvertimeRefusal::PeriodClosed => {
+            invalid!(
+                work_date => "Periode payroll untuk tanggal itu sudah dikunci, jadi lembur tidak bisa diajukan lagi. Hubungi HR atau bagian payroll."
+            )
+        }
+        OvertimeRefusal::ClosedDecision => {
+            invalid!(
+                decision => "Periode payroll untuk tanggal itu sudah dikunci. Tolak pengajuannya, atau minta bagian payroll membuka kembali periode itu lebih dulu."
+            )
+        }
+        OvertimeRefusal::ClosedVoid => {
+            invalid!(
+                request => "Periode payroll untuk tanggal itu sudah dikunci, jadi lembur yang sudah disetujui tidak bisa dibatalkan. Buka kembali periodenya lebih dulu."
+            )
         }
         OvertimeRefusal::UnknownRequest => invalid!(request => "Pengajuan itu tidak ada."),
         OvertimeRefusal::NotPending => invalid!(request => "Pengajuan ini sudah diputuskan atau dibatalkan."),

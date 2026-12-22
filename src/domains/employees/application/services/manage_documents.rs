@@ -29,8 +29,8 @@ pub async fn of_employee(
     ports.documents().of_employee(scope, employee.id).await
 }
 
-/// The file goes to disk first: should the row not be written, a file nobody can reach is left,
-/// never a row without its file.
+/// The file goes to disk first, so that there is never a row without its file, and it is taken away
+/// again when the row could not be written.
 pub async fn add(
     ports: &impl Ports,
     tenant: &Tenant,
@@ -52,12 +52,29 @@ pub async fn add(
         expires_on: upload.expires_on,
     };
 
-    db::transaction(async |_| {
+    let mut written = false;
+    let added = db::transaction(async |_| {
         let document = ports.documents().add(scope, employee.id, &details, &actor.sub).await?;
         let entry = entry(AuditAction::DocumentUploaded, employee, &document);
-        ports.journal().audit(tenant, Some(actor), entry).await
+        ports.journal().audit(tenant, Some(actor), entry).await?;
+        written = true;
+
+        Ok(())
     })
-    .await
+    .await;
+    // Once everything is written only the commit can fail, and it may have saved the row after all.
+    if added.is_err() && !written {
+        take_back(ports, &details.path).await;
+    }
+
+    added
+}
+
+/// Removes a file that no row names. Whatever left it so is the failure to report, not this one.
+pub(super) async fn take_back(ports: &impl Ports, path: &str) {
+    if let Err(error) = ports.files().remove(path).await {
+        tracing::warn!("a file no row names was left on the disk: {error}");
+    }
 }
 
 /// The file of one of the employee's papers. `None` when there is no such paper of theirs.

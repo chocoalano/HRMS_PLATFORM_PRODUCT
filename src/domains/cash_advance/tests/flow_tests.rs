@@ -5,14 +5,14 @@ use laravel::time::Timestamp;
 use serde_json::{Value, json};
 use sso_sas::testing::FakePlatform;
 
-use crate::domains::cash_advance::CashAdvanceRepository as _;
 use crate::domains::cash_advance::infrastructure::postgres_cash_advance_repository::PostgresCashAdvanceRepository;
+use crate::domains::cash_advance::{AdvanceStatus, CashAdvanceRepository as _};
 use crate::shared::audit::AuditEvent;
 use crate::shared::auth::access::permission;
 use crate::shared::events::OutboxEvent;
 use crate::shared::tenancy::TenantScope;
 use crate::testing::fixtures::api::{body, get};
-use crate::testing::fixtures::workforce::{Person, SELF, employee, joins, reports_to, tenant};
+use crate::testing::fixtures::workforce::{Person, SELF, employee, joins, leaves, reports_to, tenant};
 use crate::testing::fixtures::{bearers, create, in_tenant, platform};
 
 const HR: [&str; 2] = [permission::CASH_ADVANCE_MANAGE, permission::SELF_VIEW];
@@ -191,6 +191,154 @@ async fn a_request_is_held_to_the_ceiling_the_tenor_and_one_open_advance(app: Ap
     post(ask(1_000_000, 2))
         .await
         .assert_redirect_back_with_errors(&["principal"]);
+}
+
+/// Several may be open at once, up to 3, under a ceiling of 3 times 10 million.
+async fn several_at_once(app: &Application, office: &Office, ceiling_months: u8) {
+    office
+        .hr
+        .put(
+            app,
+            "/cash-advances/policy",
+            json!({ "ceiling_months": ceiling_months, "max_tenor": 12, "max_open": 3, "min_service_months": 3, "deduction_percent": 50 }),
+        )
+        .await
+        .assert_redirect_back_without_errors();
+}
+
+async fn available(app: &Application, who: &Person) -> Value {
+    who.get(app, "/cash-advances")
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .prop("available")
+        .cloned()
+        .expect("the room left")
+}
+
+#[laravel::test(app = create)]
+async fn what_is_asked_agreed_and_still_owed_counts_against_one_ceiling(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let office = office(&app, &platform).await;
+    several_at_once(&app, &office, 3).await;
+    let post = |amount: i64| office.budi.post(&app, "/cash-advances/requests", ask(amount, 2));
+    assert_eq!(available(&app, &office.budi).await, 30_000_000);
+
+    // Agreed to and not paid out.
+    let first = agreed(&app, &office, 20_000_000, 2).await;
+    assert_eq!(available(&app, &office.budi).await, 10_000_000);
+    post(10_000_001).await.assert_redirect_back_with_errors(&["principal"]);
+    // Waiting.
+    post(4_000_000).await.assert_redirect_back_without_errors();
+    assert_eq!(available(&app, &office.budi).await, 6_000_000);
+    post(6_000_001).await.assert_redirect_back_with_errors(&["principal"]);
+
+    // Being taken back: only what is still owed of its principal counts.
+    office
+        .finance
+        .post(&app, &format!("/cash-advances/disbursements/{first}"), payout())
+        .await
+        .assert_redirect_back_without_errors();
+    assert_eq!(available(&app, &office.budi).await, 6_000_000);
+    in_tenant("maju-jaya", async || {
+        let scope = TenantScope::of(&tenant().await);
+        let rows = PostgresCashAdvanceRepository
+            .installments_of(scope, &[first])
+            .await
+            .unwrap();
+        PostgresCashAdvanceRepository
+            .attach(scope, &[rows[0].id], 1)
+            .await
+            .unwrap();
+        PostgresCashAdvanceRepository.deduct(scope, 1).await.unwrap();
+    })
+    .await;
+    assert_eq!(available(&app, &office.budi).await, 16_000_000);
+    post(16_000_000).await.assert_redirect_back_without_errors();
+    assert_eq!(available(&app, &office.budi).await, 0);
+}
+
+#[laravel::test(app = create)]
+async fn what_is_left_to_borrow_is_told_to_the_borrower_only(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let office = office(&app, &platform).await;
+    office
+        .budi
+        .post(&app, "/cash-advances/requests", ask(3_000_000, 3))
+        .await
+        .assert_redirect_back_without_errors();
+
+    // HR keeps the book and has no record of their own.
+    let book = office
+        .hr
+        .get(&app, "/cash-advances")
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .prop("book")
+        .cloned()
+        .unwrap()
+        .to_string();
+    assert!(!book.contains("27000000"), "{book}");
+    assert_eq!(available(&app, &office.hr).await, Value::Null);
+    // No salary on record, so no ceiling.
+    assert_eq!(available(&app, &office.andi).await, Value::Null);
+}
+
+#[laravel::test(app = create)]
+async fn agreeing_is_held_to_the_ceiling_too(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let office = office(&app, &platform).await;
+    several_at_once(&app, &office, 3).await;
+    for amount in [6_000_000, 7_000_000] {
+        office
+            .budi
+            .post(&app, "/cash-advances/requests", ask(amount, 2))
+            .await
+            .assert_redirect_back_without_errors();
+    }
+    // The terms are tightened to 10 million while both wait.
+    several_at_once(&app, &office, 1).await;
+    let waiting = office.andi.list(&app, "/approvals", "waiting").await;
+    let urls: Vec<String> = waiting
+        .iter()
+        .map(|one| one["decide_url"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(urls.len(), 2);
+    let ids: Vec<u64> = urls
+        .iter()
+        .map(|url| url.rsplit('/').next().unwrap().parse().unwrap())
+        .collect();
+
+    for url in &urls {
+        office
+            .andi
+            .put(&app, url, json!({ "approved": true, "level": 1 }))
+            .await
+            .assert_redirect_back_with_errors(&["decision"]);
+    }
+    assert_eq!(status_of(ids[0]).await, AdvanceStatus::Pending);
+    assert_eq!(status_of(ids[1]).await, AdvanceStatus::Pending);
+
+    // Turning one down is never held back, and the other then fits.
+    office
+        .andi
+        .put(
+            &app,
+            &urls[0],
+            json!({ "approved": false, "level": 1, "note": "Melewati batas" }),
+        )
+        .await
+        .assert_redirect_back_without_errors();
+    office
+        .andi
+        .put(&app, &urls[1], json!({ "approved": true, "level": 1 }))
+        .await
+        .assert_redirect_back_without_errors();
+    assert_eq!(status_of(ids[1]).await, AdvanceStatus::Approved);
 }
 
 #[laravel::test(app = create)]
@@ -878,4 +1026,107 @@ async fn a_postponed_installment_comes_back_at_the_end_with_the_same_share_of_in
     let last = rows(&line).pop().unwrap();
     assert_eq!(last, (1_030_000, 1_000_000, 30_000));
     assert_eq!(line["installments"].as_array().unwrap().len(), 4);
+}
+
+/// Whoever answers need not be allowed to know what the person earns, and the ceiling is a
+/// multiple of it.
+#[laravel::test(app = create)]
+async fn what_an_approver_reads_does_not_give_the_salary_away(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let office = office(&app, &platform).await;
+    office
+        .budi
+        .post(&app, "/cash-advances/requests", ask(3_000_000, 3))
+        .await
+        .assert_redirect_back_without_errors();
+
+    let waiting = office.andi.list(&app, "/approvals", "waiting").await;
+    let read = waiting[0].to_string();
+    // Three times 10 million.
+    assert!(!read.contains("30.000.000") && !read.contains("30000000"), "{read}");
+    assert_eq!(
+        waiting[0]["checks"][0],
+        json!({ "label": "Batas kasbon", "value": "Rp 3.000.000, masih dalam batas", "ok": true })
+    );
+}
+
+async fn status_of(id: u64) -> AdvanceStatus {
+    in_tenant("maju-jaya", async || {
+        let scope = TenantScope::of(&tenant().await);
+
+        PostgresCashAdvanceRepository
+            .find(scope, id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status
+    })
+    .await
+}
+
+#[laravel::test(app = create)]
+async fn nothing_more_is_lent_to_someone_who_has_left(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let office = office(&app, &platform).await;
+    office
+        .hr
+        .put(
+            &app,
+            "/cash-advances/policy",
+            json!({ "ceiling_months": 3, "max_tenor": 12, "max_open": 3, "min_service_months": 3, "deduction_percent": 50 }),
+        )
+        .await
+        .assert_redirect_back_without_errors();
+    let paid = agreed(&app, &office, 1_000_000, 2).await;
+    office
+        .finance
+        .post(&app, &format!("/cash-advances/disbursements/{paid}"), payout())
+        .await
+        .assert_redirect_back_without_errors();
+    office
+        .budi
+        .post(&app, "/cash-advances/requests", ask(2_000_000, 2))
+        .await
+        .assert_redirect_back_without_errors();
+    let waiting = office.andi.list(&app, "/approvals", "waiting").await;
+    let decide = waiting[0]["decide_url"].as_str().unwrap().to_owned();
+    office
+        .andi
+        .put(&app, &decide, json!({ "approved": true, "level": 1 }))
+        .await
+        .assert_redirect_back_without_errors();
+    let agreed_to: u64 = decide.rsplit('/').next().unwrap().parse().unwrap();
+    office
+        .budi
+        .post(&app, "/cash-advances/requests", ask(3_000_000, 2))
+        .await
+        .assert_redirect_back_without_errors();
+    let waiting = office.andi.list(&app, "/approvals", "waiting").await;
+    let decide = waiting[0]["decide_url"].as_str().unwrap().to_owned();
+    let asked: u64 = decide.rsplit('/').next().unwrap().parse().unwrap();
+
+    // Budi is the first employee on record.
+    leaves(1).await;
+
+    office
+        .finance
+        .post(&app, &format!("/cash-advances/disbursements/{agreed_to}"), payout())
+        .await
+        .assert_redirect_back_with_errors(&["reference"]);
+    office
+        .andi
+        .put(&app, &decide, json!({ "approved": true, "level": 1 }))
+        .await
+        .assert_redirect_back_with_errors(&["decision"]);
+    assert_eq!(status_of(agreed_to).await, AdvanceStatus::Approved);
+
+    app.command("cash-advances:close-departed").await.assert_successful();
+
+    assert_eq!(status_of(agreed_to).await, AdvanceStatus::Cancelled);
+    assert_eq!(status_of(asked).await, AdvanceStatus::Cancelled);
+    // What was paid out is still owed.
+    assert_eq!(status_of(paid).await, AdvanceStatus::Active);
+    assert!(office.andi.list(&app, "/approvals", "waiting").await.is_empty());
 }

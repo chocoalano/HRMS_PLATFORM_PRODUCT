@@ -11,13 +11,15 @@ use crate::domains::approvals::{
 };
 use crate::domains::leave::application::commands::Asking;
 use crate::domains::leave::application::ports::{Calendar, Journal, Ports, PrivateFiles};
+use crate::domains::leave::application::services::collective_leave;
 use crate::domains::leave::domain::repositories::LeaveRepository;
 use crate::domains::leave::domain::{
-    AuditAction, AuditEntry, BACKDATE_DAYS, Days, EntryKind, Ineligible, LeaveRefusal, LeaveRequest, LeaveStatus,
-    LeaveType, LedgerEntry, Portion, available, clashes, expiring, ineligibility, working_days,
+    APPROVED, AuditAction, AuditEntry, BACKDATE_DAYS, CANCELLED, Days, EntryKind, Ineligible, LeaveRefusal,
+    LeaveRequest, LeaveStatus, LeaveType, LedgerEntry, Portion, REJECTED, REQUESTED, available, clashes, expiring,
+    ineligibility, lapsing_before, working_days,
 };
 use crate::domains::organization::{
-    People as _, Person, Ports as _, manage_delegations, manage_reporting, manager_on, reporting_to,
+    PayCalendar as _, People as _, Person, Ports as _, manage_delegations, manage_reporting, manager_on, reporting_to,
 };
 use crate::shared::auth::User;
 use crate::shared::tenancy;
@@ -162,6 +164,15 @@ pub async fn request(ports: &impl Ports, tenant: &Tenant, actor: &User, asked: A
     };
     let outcome = laravel::db::transaction(async |_| {
         ports.leave().lock(scope, person.id).await?;
+        if !kind.details.paid
+            && ports
+                .organization()
+                .pay()
+                .closed(scope, asked.starts_on, asked.ends_on)
+                .await?
+        {
+            return Ok(Err(LeaveRefusal::PeriodClosed));
+        }
         let requests = ports.leave().requests_of(scope, person.id).await?;
         let taken = requests.iter().any(|one| {
             matches!(one.status, LeaveStatus::Pending | LeaveStatus::Approved)
@@ -175,8 +186,10 @@ pub async fn request(ports: &impl Ports, tenant: &Tenant, actor: &User, asked: A
         }
         let mut checks = Vec::new();
         if kind.details.has_balance {
-            let balance = balance_of(ports, scope, person.id, kind.id).await?;
-            let free = available(balance, waiting_days(&requests, kind.id));
+            let book = book_of(ports, scope, person.id, kind.id).await?;
+            let balance: Days = book.iter().map(|entry| entry.days).sum();
+            let lost = lost_before(&kind, &book, &requests, asked.starts_on);
+            let free = available(balance, waiting_days(&requests, kind.id)) - lost;
             if free < days {
                 return Ok(Err(LeaveRefusal::Insufficient(free.max(Days::default()))));
             }
@@ -249,6 +262,7 @@ pub async fn request(ports: &impl Ports, tenant: &Tenant, actor: &User, asked: A
             }),
         };
         ports.journal().audit(tenant, Some(actor), entry).await?;
+        announce(ports, tenant, Some(actor), REQUESTED, &made, None).await?;
 
         Ok(Ok(made))
     })
@@ -332,6 +346,10 @@ pub async fn decide(
     };
 
     laravel::db::transaction(async |_| {
+        // A no may give a collective day its turn, so it waits for declarations first.
+        if !reply.approved {
+            ports.leave().lock(scope, 0).await?;
+        }
         ports.leave().lock(scope, found.employee_id).await?;
         let waiting = run_approvals::of(ports.approvals(), scope, Subject::Leave, &[id]).await?;
         let Some(approval) = waiting.first() else {
@@ -410,6 +428,7 @@ pub async fn close_departed(ports: &impl Ports, tenant: &Tenant) -> laravel::Res
             continue;
         }
         closed += laravel::db::transaction(async |_| {
+            ports.leave().lock(scope, 0).await?;
             ports.leave().lock(scope, found.employee_id).await?;
             if !ports
                 .leave()
@@ -421,12 +440,14 @@ pub async fn close_departed(ports: &impl Ports, tenant: &Tenant) -> laravel::Res
             if let Err(refused) = run_approvals::close(ports.approvals(), tenant, Subject::Leave, found.id).await? {
                 return Err(laravel::Error::msg(format!("closing a leave request: {refused:?}")));
             }
+            collective_leave::take_uncovered(ports, scope, &found, run_approvals::SYSTEM).await?;
             let entry = AuditEntry {
                 action: AuditAction::Cancelled,
                 subject: format!("leave_request:{}", found.id),
                 meta: json!({ "employee_id": found.employee_id, "days": found.days, "departed": true }),
             };
             ports.journal().audit(tenant, None, entry).await?;
+            announce(ports, tenant, None, CANCELLED, &found, Some(LeaveStatus::Pending)).await?;
 
             Ok(1)
         })
@@ -447,9 +468,9 @@ async fn apply(
 ) -> laravel::Result<Result<(), Refused>> {
     let scope = TenantScope::of(tenant);
     let id = found.id;
-    let (status, action) = match state {
-        State::Approved => (LeaveStatus::Approved, AuditAction::Approved),
-        State::Rejected => (LeaveStatus::Rejected, AuditAction::Rejected),
+    let (status, action, event) = match state {
+        State::Approved => (LeaveStatus::Approved, AuditAction::Approved, APPROVED),
+        State::Rejected => (LeaveStatus::Rejected, AuditAction::Rejected, REJECTED),
         State::Pending | State::Cancelled => return Ok(Ok(())),
     };
     if !ports
@@ -462,7 +483,12 @@ async fn apply(
     if status == LeaveStatus::Approved && found.has_balance {
         let days = -found.days;
         let by_sub = by.map_or(run_approvals::SYSTEM, |user| user.sub.as_str());
-        move_balance(ports, scope, found, EntryKind::Used, days, by_sub).await?;
+        // On the day the leave starts, not the day of the yes: that decides what carried days it used.
+        move_balance(ports, scope, found, EntryKind::Used, days, found.starts_on, by_sub).await?;
+    }
+    if status == LeaveStatus::Rejected {
+        let by_sub = by.map_or(run_approvals::SYSTEM, |user| user.sub.as_str());
+        collective_leave::take_uncovered(ports, scope, found, by_sub).await?;
     }
     let entry = AuditEntry {
         action,
@@ -470,8 +496,49 @@ async fn apply(
         meta: json!({ "employee_id": found.employee_id, "days": found.days }),
     };
     ports.journal().audit(tenant, by, entry).await?;
+    announce(ports, tenant, by, event, found, None).await?;
 
     Ok(Ok(()))
+}
+
+/// Tells the rest of the platform what became of a request: who, which type, which days, never the
+/// reason or the paper. Call it in the transaction that changed the request. `was` is what a
+/// cancelled request had been.
+async fn announce(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    by: Option<&User>,
+    name: &'static str,
+    request: &LeaveRequest,
+    was: Option<LeaveStatus>,
+) -> laravel::Result<()> {
+    let mut payload = json!({
+        "request_id": request.id,
+        "employee_id": request.employee_id,
+        "leave_type_id": request.leave_type_id,
+        "starts_on": request.starts_on.to_string(),
+        "ends_on": request.ends_on.to_string(),
+        "days": request.days,
+    });
+    if let Some(was) = was {
+        payload["was"] = json!(was);
+    }
+    let subject = format!("leave_request:{}", request.id);
+
+    ports.journal().publish(tenant, by, name, &subject, payload).await
+}
+
+/// Whether this is leave without pay on days of a locked payroll period. Paid leave changes no pay.
+async fn closed(ports: &impl Ports, scope: TenantScope, request: &LeaveRequest) -> laravel::Result<bool> {
+    if request.paid {
+        return Ok(false);
+    }
+
+    ports
+        .organization()
+        .pay()
+        .closed(scope, request.starts_on, request.ends_on)
+        .await
 }
 
 /// What has changed since it was asked that stands in the way of approving it.
@@ -483,28 +550,48 @@ async fn no_longer_holds(
     if stopped_before(ports, scope, request).await? {
         return Ok(Some(LeaveRefusal::Departed));
     }
+    if closed(ports, scope, request).await? {
+        return Ok(Some(LeaveRefusal::ClosedDecision));
+    }
     if !request.has_balance {
         return Ok(None);
     }
-    let balance = balance_of(ports, scope, request.employee_id, request.leave_type_id).await?;
+    let book = book_of(ports, scope, request.employee_id, request.leave_type_id).await?;
+    let mut balance: Days = book.iter().map(|entry| entry.days).sum();
+    let types = ports.leave().types(scope).await?;
+    if let Some(kind) = types.iter().find(|one| one.id == request.leave_type_id) {
+        let requests = ports.leave().requests_of(scope, request.employee_id).await?;
+        balance = balance - lost_before(kind, &book, &requests, request.starts_on);
+    }
 
     Ok((balance < request.days).then_some(LeaveRefusal::Short(balance.max(Days::default()))))
 }
 
-async fn balance_of(
+async fn book_of(
     ports: &impl Ports,
     scope: TenantScope,
     employee_id: u64,
     leave_type_id: u64,
-) -> laravel::Result<Days> {
-    Ok(ports
-        .leave()
-        .ledger(scope, Some(employee_id))
-        .await?
+) -> laravel::Result<Vec<LedgerEntry>> {
+    let mut book = ports.leave().ledger(scope, Some(employee_id)).await?;
+    book.retain(|entry| entry.leave_type_id == leave_type_id);
+
+    Ok(book)
+}
+
+/// Days of the balance that leave starting on `starts_on` cannot draw on, because they will have
+/// lapsed by then. What waits to be taken before the deadline is expected to use some of them.
+fn lost_before(kind: &LeaveType, book: &[LedgerEntry], requests: &[LeaveRequest], starts_on: Date) -> Days {
+    let Some((lapsing, deadline)) = lapsing_before(kind, book, tenancy::today(), starts_on) else {
+        return Days::default();
+    };
+    let used_first: Days = requests
         .iter()
-        .filter(|entry| entry.leave_type_id == leave_type_id)
-        .map(|entry| entry.days)
-        .sum())
+        .filter(|one| one.status == LeaveStatus::Pending && one.leave_type_id == kind.id && one.starts_on <= deadline)
+        .map(|one| one.days)
+        .sum();
+
+    (lapsing - used_first).max(Days::default())
 }
 
 /// Why an answer was not taken.
@@ -525,6 +612,7 @@ pub async fn cancel(ports: &impl Ports, tenant: &Tenant, user: &User, actor: &Ac
     let keeps = actor.manages.contains(&Subject::Leave) && branch_access::sees(found.employee_id);
 
     laravel::db::transaction(async |_| {
+        ports.leave().lock(scope, 0).await?;
         ports.leave().lock(scope, found.employee_id).await?;
         match found.status {
             LeaveStatus::Pending if own => {
@@ -540,6 +628,9 @@ pub async fn cancel(ports: &impl Ports, tenant: &Tenant, user: &User, actor: &Ac
                 }
             }
             LeaveStatus::Approved if keeps && !own => {
+                if closed(ports, scope, &found).await? {
+                    return Ok(Err(LeaveRefusal::ClosedVoid));
+                }
                 if !ports
                     .leave()
                     .set_status(scope, id, LeaveStatus::Approved, LeaveStatus::Cancelled)
@@ -548,28 +639,28 @@ pub async fn cancel(ports: &impl Ports, tenant: &Tenant, user: &User, actor: &Ac
                     return Ok(Err(LeaveRefusal::NotPending));
                 }
                 // What was actually taken comes back, whatever the type says today.
-                let taken: Days = ports
-                    .leave()
-                    .ledger(scope, Some(found.employee_id))
-                    .await?
-                    .iter()
-                    .filter(|entry| entry.request_id == Some(id))
-                    .map(|entry| entry.days)
-                    .sum();
-                if taken != Days::default() {
-                    move_balance(ports, scope, &found, EntryKind::Reversal, -taken, &actor.sub).await?;
+                let mut entries = ports.leave().ledger(scope, Some(found.employee_id)).await?;
+                entries.retain(|entry| entry.request_id == Some(id));
+                let taken: Days = entries.iter().map(|entry| entry.days).sum();
+                // Given back on the day it was taken from, so that the two cancel out.
+                if taken != Days::default()
+                    && let Some(on) = entries.first().map(|entry| entry.effective_on)
+                {
+                    move_balance(ports, scope, &found, EntryKind::Reversal, -taken, on, &actor.sub).await?;
                 }
                 run_approvals::voided(ports.approvals(), tenant, Subject::Leave, id).await?;
             }
             LeaveStatus::Pending | LeaveStatus::Approved => return Ok(Err(LeaveRefusal::NotTheirs)),
             LeaveStatus::Rejected | LeaveStatus::Cancelled => return Ok(Err(LeaveRefusal::NotPending)),
         }
+        collective_leave::take_uncovered(ports, scope, &found, &user.sub).await?;
         let entry = AuditEntry {
             action: AuditAction::Cancelled,
             subject: format!("leave_request:{id}"),
             meta: json!({ "employee_id": found.employee_id, "was": found.status, "days": found.days }),
         };
         ports.journal().audit(tenant, Some(user), entry).await?;
+        announce(ports, tenant, Some(user), CANCELLED, &found, Some(found.status)).await?;
 
         Ok(Ok(()))
     })
@@ -668,6 +759,7 @@ async fn move_balance(
     request: &LeaveRequest,
     kind: EntryKind,
     days: Days,
+    effective_on: Date,
     by_sub: &str,
 ) -> laravel::Result<()> {
     let entry = LedgerEntry {
@@ -675,7 +767,7 @@ async fn move_balance(
         leave_type_id: request.leave_type_id,
         kind,
         days,
-        effective_on: tenancy::today(),
+        effective_on,
         period: None,
         request_id: Some(request.id),
         note: None,

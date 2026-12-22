@@ -9,10 +9,14 @@ use zip::ZipArchive;
 
 use super::{
     ApplicationStatus, CandidateDetails, CandidateRefusal, CandidateStatus, ConsentTerm, Criterion, Details,
-    HiringReason, Identity, Match, OfferRefusal, OfferStatus, OfferTerms, PipelineRefusal, RequisitionRefusal,
-    RequisitionStatus, Score, Scorecard, StageKind, Viewer,
+    EmployeeContact, Held, HiringReason, Identity, MAX_RETENTION_MONTHS, Match, OfferRefusal, OfferStatus, OfferTerms,
+    OnboardingRefusal, PipelineRefusal, Readiness, Removal, RequisitionRefusal, RequisitionStatus, RetentionMode,
+    RetentionSettings, SameAs, Score, Scorecard, SourcingRefusal, StageKind, Task, TaskGroup, TaskKind, TaskNotice,
+    TaskStatus, Template, TemplateItem, Viewer,
 };
 
+/// The most rupiah one line of cost may be.
+pub const MAX_COST: i64 = 1_000_000_000_000;
 /// What one requisition may ask for at most.
 pub const MAX_HEADCOUNT: u32 = 1_000;
 /// Gross rupiah a month.
@@ -115,10 +119,13 @@ pub fn validate(details: &Details, today: Date) -> Result<(), RequisitionRefusal
 pub const CONSENT_MONTHS: i32 = 12;
 
 /// Which wording a consent recorded now is for. Change it whenever `CONSENT_TEXT` changes.
-pub const CONSENT_VERSION: &str = "kandidat-v1";
+pub const CONSENT_VERSION: &str = "kandidat-v2";
 pub const CONSENT_TEXT: &str = "Saya menyetujui perusahaan menyimpan dan memakai data pribadi saya (identitas, \
-    kontak, riwayat hidup, dan hasil seleksi) untuk proses rekrutmen, paling lama 12 bulan sejak persetujuan ini, \
-    dan saya dapat menarik persetujuan ini dengan menghubungi bagian HR.";
+    kontak, riwayat hidup, dan hasil seleksi) untuk proses rekrutmen selama proses berlangsung dan paling lama \
+    12 bulan setelah proses berakhir, dan saya dapat menarik persetujuan ini dengan menghubungi bagian HR.";
+/// The wording before, which promised no more than twelve months from the consent itself. Records
+/// consented under it are held to that.
+pub const TERM_BOUND_VERSION: &str = "kandidat-v1";
 
 /// What an uploaded file is, by what is in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -566,4 +573,325 @@ pub fn stays_on_merge(mine: (OfferStatus, u64), other: (OfferStatus, u64)) -> bo
     };
 
     (further(mine.0), mine.1) > (further(other.0), other.1)
+}
+
+/// Whether a candidate picked for it may still be made an employee: it was agreed to and has not
+/// been turned down or taken back. Whether a seat is left is judged apart.
+pub const fn takes_hires(status: RequisitionStatus) -> bool {
+    use RequisitionStatus as Status;
+
+    matches!(status, Status::Open | Status::OnHold | Status::Filled | Status::Closed)
+}
+
+/// `accepted_elsewhere` counts those who accepted an offer and are not yet employees, other than the
+/// one being hired.
+pub fn seat_free(headcount: u32, hired: u32, accepted_elsewhere: u32) -> bool {
+    hired.saturating_add(accepted_elsewhere) < headcount
+}
+
+/// Whether the first day of work is still ahead.
+pub fn starts_later(start: Date, today: Date) -> bool {
+    start > today
+}
+
+/// Which employee records are the person with this email, phone number or NIK, by id.
+pub fn same_person(
+    email: Option<&str>,
+    phone: Option<&str>,
+    nik_holders: &[u64],
+    others: &[EmployeeContact],
+) -> Vec<(u64, SameAs)> {
+    let email = email.and_then(normalize_email);
+    let phone = phone.and_then(normalize_phone);
+    others
+        .iter()
+        .filter_map(|other| {
+            let as_nik = nik_holders.contains(&other.id).then_some(SameAs::Nik);
+            let as_email =
+                (email.is_some() && other.email.as_deref().and_then(normalize_email) == email).then_some(SameAs::Email);
+            let as_phone =
+                (phone.is_some() && other.phone.as_deref().and_then(normalize_phone) == phone).then_some(SameAs::Phone);
+
+            as_nik.or(as_email).or(as_phone).map(|matched| (other.id, matched))
+        })
+        .collect()
+}
+
+/// The longest a template and a task of it may be.
+pub const MAX_TEMPLATE_ITEMS: usize = 50;
+/// The earliest and latest a task may be due, in days from the first day of work.
+pub const DUE_DAYS: std::ops::RangeInclusive<i32> = -90..=365;
+
+fn named(text: &str, longest: usize) -> bool {
+    let text = text.trim();
+
+    !text.is_empty() && text.chars().count() <= longest && !text.chars().any(char::is_control)
+}
+
+/// Whether the dependencies, by place from 1, come back to where they started.
+fn goes_round(items: &[TemplateItem]) -> bool {
+    // Takes away, over and over, the tasks that wait for nothing still there. What is left waits
+    // for itself.
+    let mut left: Vec<usize> = (1..=items.len()).collect();
+    loop {
+        let ready: Vec<usize> = left
+            .iter()
+            .copied()
+            .filter(|&place| {
+                items[place - 1]
+                    .depends_on
+                    .iter()
+                    .all(|&needed| !left.contains(&(needed as usize)))
+            })
+            .collect();
+        if ready.is_empty() {
+            return !left.is_empty();
+        }
+        left.retain(|place| !ready.contains(place));
+    }
+}
+
+pub fn validate_template(name: &str, items: &[TemplateItem]) -> Result<(), OnboardingRefusal> {
+    if !named(name, 120) {
+        return Err(OnboardingRefusal::BadName);
+    }
+    if items.is_empty() || items.len() > MAX_TEMPLATE_ITEMS {
+        return Err(OnboardingRefusal::BadItems);
+    }
+    for item in items {
+        if !named(&item.title, 150) {
+            return Err(OnboardingRefusal::BadTitle);
+        }
+        if !DUE_DAYS.contains(&item.due_days) {
+            return Err(OnboardingRefusal::BadDue);
+        }
+        if item
+            .depends_on
+            .iter()
+            .any(|&place| place == 0 || place as usize > items.len())
+        {
+            return Err(OnboardingRefusal::BadDependency);
+        }
+    }
+    if goes_round(items) {
+        return Err(OnboardingRefusal::Circular);
+    }
+
+    Ok(())
+}
+
+/// What a new employee starts with where the company has saved no template of its own.
+pub fn default_template() -> Template {
+    let item = |title: &str, group, kind, due_days, requires_evidence, depends_on: &[u32]| TemplateItem {
+        title: title.to_owned(),
+        group,
+        kind,
+        due_days,
+        owner_employee_id: None,
+        requires_evidence,
+        depends_on: depends_on.to_vec(),
+    };
+
+    Template {
+        id: None,
+        department_id: None,
+        name: "Templat bawaan".to_owned(),
+        items: vec![
+            item("Buat akun email kantor", TaskGroup::It, TaskKind::Email, -3, false, &[]),
+            item("Siapkan laptop", TaskGroup::It, TaskKind::Laptop, -1, true, &[1]),
+            item(
+                "Siapkan kartu akses",
+                TaskGroup::Ga,
+                TaskKind::AccessCard,
+                -1,
+                false,
+                &[],
+            ),
+            item(
+                "Serahkan dokumen karyawan (KTP, KK, NPWP, rekening)",
+                TaskGroup::Employee,
+                TaskKind::Documents,
+                0,
+                true,
+                &[],
+            ),
+            item(
+                "Orientasi hari pertama",
+                TaskGroup::Manager,
+                TaskKind::Orientation,
+                0,
+                false,
+                &[3],
+            ),
+            item(
+                "Lengkapi data karyawan",
+                TaskGroup::Hr,
+                TaskKind::Profile,
+                7,
+                false,
+                &[4],
+            ),
+        ],
+    }
+}
+
+pub fn due_date(start: Date, days: i32) -> Date {
+    start.checked_add(i64::from(days).days()).unwrap_or(start)
+}
+
+/// The tasks this one waits for that are not done.
+pub fn waiting_on(task: &Task, tasks: &[Task]) -> Vec<u64> {
+    task.depends_on
+        .iter()
+        .copied()
+        .filter(|id| {
+            tasks
+                .iter()
+                .any(|other| other.id == *id && other.status != TaskStatus::Done)
+        })
+        .collect()
+}
+
+/// Whether a task is this employee's to see and finish. The technical and facility work, and HR's,
+/// takes both the assignment and the right to do onboarding work; a manager's and the new person's
+/// own come with who they are.
+pub fn may_work(task: &Task, employee_id: u64, holds_work: bool) -> bool {
+    match task.group {
+        TaskGroup::Employee => task.employee_id == employee_id,
+        TaskGroup::Manager => task.owner_employee_id == Some(employee_id),
+        TaskGroup::Hr | TaskGroup::It | TaskGroup::Ga => holds_work && task.owner_employee_id == Some(employee_id),
+    }
+}
+
+pub fn may_complete(task: &Task, tasks: &[Task], has_evidence: bool) -> Result<(), OnboardingRefusal> {
+    if !waiting_on(task, tasks).is_empty() {
+        return Err(OnboardingRefusal::Waiting);
+    }
+    if task.requires_evidence && !has_evidence {
+        return Err(OnboardingRefusal::NeedsEvidence);
+    }
+
+    Ok(())
+}
+
+/// How far one thing of the first day is, over every task of its kind.
+pub fn readiness(tasks: &[Task], kind: TaskKind, today: Date) -> Readiness {
+    let mut of_kind = tasks.iter().filter(|task| task.kind == kind).peekable();
+    if of_kind.peek().is_none() {
+        return Readiness::Missing;
+    }
+    let mut state = Readiness::Done;
+    for task in of_kind.filter(|task| task.status != TaskStatus::Done) {
+        if task.due_on < today {
+            return Readiness::Late;
+        }
+        state = Readiness::Open;
+    }
+
+    state
+}
+
+/// What an open task is due a word about today, once each.
+pub fn due_notice(task: &Task, today: Date) -> Option<TaskNotice> {
+    if task.status == TaskStatus::Done {
+        return None;
+    }
+    if task.due_on < today {
+        return task.escalated_on.is_none().then_some(TaskNotice::Escalate);
+    }
+    let tomorrow = today.checked_add(1.days()).unwrap_or(today);
+
+    (task.due_on <= tomorrow && task.reminded_on.is_none()).then_some(TaskNotice::Remind)
+}
+
+/// The last day a record is kept whole: `months` after the later of the day they stopped being
+/// considered, or were taken on, and their latest consent. `None` when it is not to be removed.
+pub fn kept_until(held: &Held, months: u32) -> Option<Date> {
+    let done = match held.status {
+        CandidateStatus::Anonymized => return None,
+        // Hired: the employee record holds them now, so only what is left over goes.
+        CandidateStatus::Hired => held.purged,
+        _ => held.running,
+    };
+    if done {
+        return None;
+    }
+    let mut from = held.closed_on.unwrap_or(held.created_on);
+    if let Some((term, _)) = held.consent {
+        from = from.max(term.obtained_on);
+    }
+    let until = from.checked_add(i64::from(months).months()).ok()?;
+
+    Some(match held.consent {
+        Some((term, true)) => until.min(term.expires_on),
+        _ => until,
+    })
+}
+
+/// How a record leaves today, when it does: after the last day it is kept, or at once when the
+/// candidate asked.
+pub fn removal_due(held: &Held, settings: RetentionSettings, today: Date) -> Option<Removal> {
+    if held.status == CandidateStatus::Anonymized {
+        return None;
+    }
+    let lapsed = kept_until(held, settings.months).is_some_and(|until| today > until);
+    if !held.asked && !lapsed {
+        return None;
+    }
+
+    Some(match (held.status, settings.mode) {
+        // Someone hired is never deleted: the requisition's count and the conversion rest on them.
+        (CandidateStatus::Hired, _) => Removal::Purge,
+        (_, RetentionMode::Anonymize) => Removal::Anonymize,
+        (_, RetentionMode::Delete) => Removal::Delete,
+    })
+}
+
+/// How long records are kept is between one month and what the consent text promises.
+pub fn valid_months(months: u32) -> bool {
+    (1..=MAX_RETENTION_MONTHS).contains(&months)
+}
+
+/// A channel's name, its spaces put right.
+pub fn channel_name(typed: &str) -> Result<String, SourcingRefusal> {
+    let name = typed.replace('\0', "").split_whitespace().collect::<Vec<_>>().join(" ");
+    if name.is_empty() || name.chars().count() > 80 {
+        return Err(SourcingRefusal::BadChannel);
+    }
+
+    Ok(name)
+}
+
+/// The address of a publication: a web address or nothing, so that a link on the page can do no more
+/// than open one.
+pub fn channel_link(typed: Option<&str>) -> Result<Option<String>, SourcingRefusal> {
+    let link = typed.unwrap_or_default().trim();
+    if link.is_empty() {
+        return Ok(None);
+    }
+    let lower = link.to_ascii_lowercase();
+    let web = ["https://", "http://"]
+        .iter()
+        .any(|scheme| lower.strip_prefix(scheme).is_some_and(|rest| !rest.is_empty()));
+    if !web || link.chars().count() > 500 || link.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(SourcingRefusal::BadLink);
+    }
+
+    Ok(Some(link.to_owned()))
+}
+
+/// What a source cost: some rupiah, on a day that has come, with a short note.
+pub fn source_cost(amount: i64, spent_on: Date, note: &str, today: Date) -> Result<String, SourcingRefusal> {
+    if !(1..=MAX_COST).contains(&amount) {
+        return Err(SourcingRefusal::BadAmount);
+    }
+    if spent_on > today {
+        return Err(SourcingRefusal::BadDate);
+    }
+    let note = note.replace('\0', "").trim().to_owned();
+    if note.chars().count() > 200 {
+        return Err(SourcingRefusal::BadNote);
+    }
+
+    Ok(note)
 }

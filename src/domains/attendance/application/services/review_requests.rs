@@ -15,9 +15,9 @@ use crate::domains::attendance::domain::repositories::{
     CorrectionRepository, PunchRepository, RosterRepository, SiteRepository,
 };
 use crate::domains::attendance::domain::{
-    Assignment, AuditAction, AuditEntry, CORRECTION_APPROVED, CORRECTION_DAYS, Correction, CorrectionRefusal,
-    CorrectionStatus, DecisionRefusal, Direction, Punch, Punched, Review, Reviewer, RosterEntry, Shift, Site, Zone,
-    corrected, correction_times, may_decide, reviews,
+    Assignment, AuditAction, AuditEntry, CORRECTION_APPROVED, CORRECTION_DAYS, CORRECTION_DECIDED, Correction,
+    CorrectionRefusal, CorrectionStatus, DecisionRefusal, Direction, Punch, Punched, Review, Reviewer, RosterEntry,
+    Shift, Site, Zone, corrected, correction_times, may_decide, reviews,
 };
 use crate::domains::organization::{People as _, Ports as _, Route, manage_delegations, manage_reporting};
 use crate::shared::auth::User;
@@ -196,7 +196,7 @@ pub(super) async fn tell_deciders(
     let account = |id: u64| {
         people
             .iter()
-            .find(|one| one.id == id && !one.has_left)
+            .find(|one| one.id == id && one.here())
             .and_then(|one| one.user_id)
     };
     let manager = route
@@ -430,6 +430,12 @@ pub async fn decide_correction(
         ports
             .outreach()
             .notify(tenant, &found.requested_by_sub, &key, &title, "/attendance")
+            .await?;
+        let mut decided = meta.clone();
+        decided["decision"] = json!(if approved { "approved" } else { "rejected" });
+        ports
+            .journal()
+            .publish(tenant, Some(actor), CORRECTION_DECIDED, &subject, decided)
             .await?;
         if approved {
             ports

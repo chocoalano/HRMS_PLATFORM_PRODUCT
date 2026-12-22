@@ -2,6 +2,7 @@
 
 use laravel::http::client::Attachment;
 use laravel::model::{create, update};
+use laravel::stream::TryStreamExt;
 use laravel::testing::prelude::*;
 use laravel::testing::{TestRequest, TestResponse};
 use laravel::time::civil::Date;
@@ -135,7 +136,7 @@ async fn entries(action: &str) -> Vec<AuditEvent> {
 
 /// Days from today, as a form sends a date.
 fn day(from_today: i64) -> String {
-    let today: Date = laravel::now().date();
+    let today: Date = crate::shared::tenancy::today();
 
     today.checked_add(from_today.days()).unwrap().to_string()
 }
@@ -328,4 +329,28 @@ async fn a_file_about_to_expire_is_part_of_the_reminder(app: Application) {
         sent.html()
             .is_some_and(|html| html.contains("KITAS") && !html.contains("Paspor"))
     });
+}
+
+#[laravel::test(app = create)]
+async fn a_paper_that_could_not_be_written_down_is_not_left_on_the_disk(app: Application) {
+    let _disk = storage::fake("local").unwrap();
+    let platform = platform();
+    let _fake = platform.serve();
+    let hr = Hr::with(&app, &platform, &HR).await;
+    let sari = employee("E-001").await;
+
+    common::break_audit("maju-jaya", true);
+    hr.upload(&app, &sari, "ktp", "", "ktp.pdf", PDF)
+        .await
+        .assert_status(500);
+    common::break_audit("maju-jaya", false);
+
+    assert!(documents().await.is_empty());
+    let left: Vec<String> = storage::disk("local")
+        .unwrap()
+        .all_files("tenants")
+        .try_collect()
+        .await
+        .unwrap();
+    assert!(left.is_empty(), "{left:?}");
 }

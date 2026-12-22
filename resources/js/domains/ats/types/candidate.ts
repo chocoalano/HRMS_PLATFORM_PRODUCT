@@ -33,6 +33,8 @@ export type ConsentRecord = {
     obtained_on: string;
     expires_on: string;
     covers: boolean;
+    /** Taken back by the candidate. */
+    withdrawn: boolean;
     has_evidence: boolean;
     recorded_by: string;
 };
@@ -45,6 +47,8 @@ export type CandidateDetail = CandidateRow & {
     birth_date: string | null;
     source_note: string;
     cv: { name: string } | null;
+    /** The CV without contacts, for those who interview. */
+    shared_cv: { name: string } | null;
     consents: ConsentRecord[];
     duplicates: Duplicate[];
 };
@@ -75,3 +79,19 @@ export type ImportRow = {
 };
 
 export type ImportPreview = { new: number; duplicate: number; error: number; rows: ImportRow[] };
+
+export type DataRequestKind = 'withdrawal' | 'erasure';
+
+/** What a candidate asked to have removed, as someone of the company wrote it down. */
+export type DataRequest = {
+    id: number;
+    kind: DataRequestKind;
+    method: ConsentMethod;
+    received_on: string;
+    recorded_by: string;
+    state: 'waiting' | 'cancelled' | 'fulfilled';
+    ended_on: string | null;
+};
+
+/** The requests of one candidate, and until when their record is kept. */
+export type Keeping = { requests: DataRequest[]; kept_until: string | null };

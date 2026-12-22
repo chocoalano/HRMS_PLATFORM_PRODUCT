@@ -24,6 +24,7 @@ mod application {
         pub mod keep_leave;
         pub mod report_leave;
         pub mod request_leave;
+        pub mod share_figures;
         pub mod team_calendar;
     }
 }
@@ -36,14 +37,14 @@ mod domain {
     pub mod repositories;
 
     pub use errors::LeaveRefusal;
-    pub use events::{AuditAction, AuditEntry};
+    pub use events::{APPROVED, AuditAction, AuditEntry, CANCELLED, REJECTED, REQUESTED};
     pub use leave::{
         Accrual, CollectiveDay, Days, EntryKind, LeaveRequest, LeaveStatus, LeaveType, LedgerEntry, Portion,
         TypeDetails,
     };
     pub use policies::{
-        BACKDATE_DAYS, Due, Ineligible, available, clashes, default_types, due, expiring, ineligibility, monthly_share,
-        months_of_service, overlaps, working_days,
+        BACKDATE_DAYS, Due, Ineligible, available, clashes, default_types, due, expiring, ineligibility,
+        lapsing_before, monthly_share, months_of_service, overlaps, working_days,
     };
 }
 
@@ -70,7 +71,7 @@ use crate::domains::organization::OrganizationPorts;
 pub use application::commands::{Asking, Attachment, Declaring, Granting};
 pub use application::ports::{Calendar, Directory, Journal, Ports, PrivateFiles};
 pub use application::services::{
-    accrue_leave, collective_leave, keep_leave, report_leave, request_leave, team_calendar,
+    accrue_leave, collective_leave, keep_leave, report_leave, request_leave, share_figures, team_calendar,
 };
 pub use domain::repositories::LeaveRepository;
 pub use domain::{
@@ -142,11 +143,14 @@ impl Ports for Wired {
 #[cfg(test)]
 mod tests {
     mod api_tests;
+    mod carry_tests;
     mod deadline_tests;
     mod departed_tests;
+    mod event_tests;
     mod extra_turn_tests;
     mod flow_tests;
     mod inbox_tests;
     mod repository_tests;
     mod service_tests;
+    mod share_figures_tests;
 }

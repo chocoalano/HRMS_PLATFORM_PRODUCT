@@ -19,7 +19,7 @@ use crate::domains::approvals::{
 use crate::domains::ats::application::commands::{Outcome, Writing};
 use crate::domains::ats::application::ports::{Journal, Letters, Ports, Team};
 use crate::domains::ats::domain::repositories::{
-    CandidateRepository, OfferRepository, PipelineRepository, RequisitionRepository,
+    CandidateRepository, OfferRepository, OnboardingRepository, PipelineRepository, RequisitionRepository,
 };
 use crate::domains::ats::domain::{
     Application, ApplicationStatus, AuditAction, AuditEntry, Candidate, NewOffer, OFFER_ACCEPTED, OFFER_APPROVED,
@@ -27,6 +27,7 @@ use crate::domains::ats::domain::{
     OFFER_UPDATED, OFFER_WITHDRAWN, Offer, OfferAction, OfferRefusal, OfferStamp, OfferStatus, OfferTerms, Requisition,
     RequisitionStatus, needs_approval, next_offer_status, offer_lapsed, reminder_due, stays_on_merge, validate_offer,
 };
+use crate::domains::employees::{Applied, SignatureReport};
 use crate::domains::employees::{LetterValues, fill};
 use crate::shared::auth::User;
 use crate::shared::files::pdf::{self, Paper};
@@ -166,6 +167,20 @@ async fn standing_offers(
     Ok((applications, made, offers))
 }
 
+/// The accepted offers of a requisition whose candidate is not an employee yet: each holds a seat.
+pub(super) async fn accepted(
+    ports: &impl Ports,
+    scope: TenantScope,
+    requisition_id: u64,
+) -> laravel::Result<Vec<Offer>> {
+    let (_, made, offers) = standing_offers(ports, scope, requisition_id).await?;
+
+    Ok(offers
+        .into_iter()
+        .filter(|one| one.status == OfferStatus::Accepted && !made.contains(&one.application_id))
+        .collect())
+}
+
 fn counted(number: usize) -> u32 {
     u32::try_from(number).unwrap_or(u32::MAX)
 }
@@ -191,6 +206,7 @@ async fn seats(ports: &impl Ports, scope: TenantScope, requisition: &Requisition
 /// having accepted an offer. A requisition cannot ask for fewer.
 pub(super) async fn claimed(ports: &impl Ports, scope: TenantScope, requisition: &Requisition) -> laravel::Result<u32> {
     let (applications, _, offers) = standing_offers(ports, scope, requisition.id).await?;
+    let given_back = ports.onboarding().seats_given_back(scope, requisition.id).await?;
     let claiming: HashSet<u64> = applications
         .iter()
         .filter(|one| one.status == ApplicationStatus::Hired)
@@ -201,6 +217,7 @@ pub(super) async fn claimed(ports: &impl Ports, scope: TenantScope, requisition:
                 .filter(|one| one.status == OfferStatus::Accepted)
                 .map(|one| one.application_id),
         )
+        .filter(|application| !given_back.contains(application))
         .collect();
 
     Ok(seats(ports, scope, requisition)
@@ -691,7 +708,7 @@ fn reason_of(typed: Option<&str>) -> Result<Option<String>, OfferRefusal> {
 pub async fn respond(
     ports: &impl Ports,
     tenant: &Tenant,
-    user: &User,
+    actor: Option<&User>,
     offer_id: u64,
     outcome: Outcome,
     reason: Option<String>,
@@ -729,6 +746,10 @@ pub async fn respond(
         if let Err(refusal) = next_offer_status(offer.status, action) {
             return Ok(Err(refusal));
         }
+        // Nobody answers for a place already filled by them.
+        if converted(&set.candidate, &set.application) {
+            return Ok(Err(OfferRefusal::CandidateHired));
+        }
         if outcome == Outcome::Accepted {
             if offer_lapsed(offer.terms.expires_on, tenancy::today()) {
                 return Ok(Err(OfferRefusal::Expired));
@@ -748,10 +769,71 @@ pub async fn respond(
         }
         ports.team().settle(tenant, &reminder_key(offer.id)).await?;
         let reason = reason.clone().filter(|_| outcome != Outcome::Accepted);
+        let done = advance(ports, tenant, actor, &offer, &set, action, ended(reason), told).await?;
+        // Nobody at HR wrote this answer down, so whoever sent the offer is told of it.
+        if done.is_ok() && actor.is_none() {
+            let verb = if outcome == Outcome::Accepted {
+                "menerima"
+            } else {
+                "menolak"
+            };
+            let said = format!("{} {verb} offer lewat tanda tangan", set.candidate.details.full_name);
+            tell_sender(ports, tenant, &offer, &said).await?;
+        }
 
-        advance(ports, tenant, Some(user), &offer, &set, action, ended(reason), told).await
+        Ok(done)
     })
     .await
+}
+
+/// Says to whoever sent the offer what the signature provider brought back.
+async fn tell_sender(ports: &impl Ports, tenant: &Tenant, offer: &Offer, said: &str) -> laravel::Result<()> {
+    let Some(sender) = offer.sent_by_sub.as_deref() else {
+        return Ok(());
+    };
+    let key = format!("ats:offer:{}:answer", offer.id);
+    let link = format!("/ats/applications/{}", offer.application_id);
+
+    ports.team().tell(tenant, sender, &key, said, Some(&link)).await
+}
+
+/// What the signature provider says of an offer letter. `None` when the reference names no offer.
+/// A signature accepts the offer and a refusal declines it, both by the same rules as when HR
+/// writes the answer down; one that can no longer be taken is left to whoever sent the offer.
+pub async fn reported(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    reference: &str,
+    report: SignatureReport,
+    reason: Option<String>,
+) -> laravel::Result<Option<Applied>> {
+    let scope = TenantScope::of(tenant);
+    let Some(offer) = ports.offers().by_reference(scope, reference).await? else {
+        return Ok(None);
+    };
+    let (outcome, already, reason) = match report {
+        SignatureReport::Viewed => return Ok(Some(Applied::Ignored)),
+        SignatureReport::Signed => (Outcome::Accepted, OfferStatus::Accepted, None),
+        SignatureReport::Declined => {
+            let said = reason.filter(|text| !text.trim().is_empty());
+            let said = said.unwrap_or_else(|| "Ditolak lewat penyedia tanda tangan.".to_owned());
+
+            (Outcome::Declined, OfferStatus::Declined, Some(said))
+        }
+    };
+    if offer.status == already {
+        return Ok(Some(Applied::Duplicate));
+    }
+    if respond(ports, tenant, None, offer.id, outcome, reason).await?.is_ok() {
+        return Ok(Some(Applied::Done));
+    }
+    // A signature that cannot be taken must not be lost in silence.
+    if outcome == Outcome::Accepted && offer.status == OfferStatus::Sent {
+        let said = "Offer ditandatangani, tetapi tidak bisa diterima otomatis. Periksa offernya.";
+        tell_sender(ports, tenant, &offer, said).await?;
+    }
+
+    Ok(Some(Applied::Ignored))
 }
 
 /// Takes an offer back. Withdrawing what is withdrawn changes nothing.
@@ -790,13 +872,38 @@ pub(super) async fn end_for_application(
     application_id: u64,
     reason: &str,
 ) -> laravel::Result<()> {
+    take_back_where(ports, tenant, user, application_id, reason, OfferStatus::live).await
+}
+
+/// Takes back what still waits on an application that became an employee: an accepted offer is what
+/// was agreed and stays. Call it in the transaction that converts.
+pub(super) async fn end_unanswered(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    user: &User,
+    application_id: u64,
+) -> laravel::Result<()> {
+    let waits = |status: OfferStatus| status.live() && status != OfferStatus::Accepted;
+    let reason = "Kandidat sudah menjadi karyawan";
+
+    take_back_where(ports, tenant, user, application_id, reason, waits).await
+}
+
+async fn take_back_where(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    user: &User,
+    application_id: u64,
+    reason: &str,
+    wanted: impl Fn(OfferStatus) -> bool,
+) -> laravel::Result<()> {
     let scope = TenantScope::of(tenant);
     let live = ports
         .offers()
         .of_applications(scope, &[application_id])
         .await?
         .into_iter()
-        .filter(|one| one.status.live());
+        .filter(|one| wanted(one.status));
     for offer in live {
         let Some(set) = hold(ports, scope, application_id).await? else {
             return Ok(());
@@ -889,7 +996,7 @@ pub async fn of_application(
             submit: ready && draft && above_budget && offer.approval_request_id.is_none(),
             revise: blocked.is_none() && status.live() && status != OfferStatus::Accepted,
             withdraw: status.live(),
-            respond: status == OfferStatus::Sent,
+            respond: status == OfferStatus::Sent && !converted(&set.candidate, &set.application),
             approval: approvals.remove(&offer.id),
             above_budget,
             letter,

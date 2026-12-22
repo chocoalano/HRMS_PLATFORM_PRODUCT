@@ -34,6 +34,7 @@ const guide = computed(() => ({
             ? 'Anda bisa menjadwalkan semua karyawan.'
             : 'Anda bisa menjadwalkan karyawan yang langsung melapor kepada Anda.',
         'Isi jadwal: pilih orang, rentang tanggal, hari, lalu shift atau libur. Untuk split shift, centang shift kedua.',
+        'Salin minggu sebelumnya menyalin susunan shiftnya ke hari yang masih kosong, dengan jam shift yang berlaku sekarang. Shift yang diarsipkan dilewati.',
         'Shift malam dicatat pada tanggal mulainya.',
         'Hapus satu jadwal dengan tombol silang di tabel.',
     ],

@@ -261,7 +261,7 @@ async fn a_compared_file_opens_one_item_for_each_difference_with_a_week_to_settl
         (first.hrms_value.as_deref(), first.source_value.as_deref()),
         (Some("Keuangan"), Some("Pemasaran"))
     );
-    let today: Date = laravel::now().date();
+    let today: Date = crate::shared::tenancy::today();
     assert_eq!(first.due_on, today.checked_add(7.days()).unwrap());
 
     // Again with one difference gone: nothing doubles, and what is no longer there is settled.

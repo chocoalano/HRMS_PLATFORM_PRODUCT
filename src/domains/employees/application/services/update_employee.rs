@@ -2,13 +2,13 @@ use laravel::db;
 use serde_json::json;
 
 use super::{link_account as linking, manage_access};
-use crate::domains::employees::application::ports::{Journal, Ports};
+use crate::domains::employees::application::ports::{Journal, NoShows, Ports};
 use crate::domains::employees::domain::repositories::{
     EmployeeRepository, HistoryRepository, IdentityRepository, OffboardingRepository,
 };
 use crate::domains::employees::domain::{
-    AuditAction, AuditEntry, Conflict, Employee, EmployeeDetails, EmployeeEvent, EventName, FieldChange, HistorySource,
-    Note, conflicts, movement_only, nik_taken,
+    AuditAction, AuditEntry, Conflict, Employee, EmployeeDetails, EmployeeEvent, EmployeeStatus, EventName,
+    FieldChange, HistorySource, Note, conflicts, incoming_problem, movement_only, nik_taken,
 };
 use crate::domains::organization::{Ports as _, StructureRepository};
 use crate::shared::auth::User;
@@ -27,6 +27,10 @@ pub async fn run(
 ) -> laravel::Result<Result<(), Conflict>> {
     let scope = TenantScope::of(tenant);
     if let Some(conflict) = conflicts(ports.employees(), scope, &details, Some(employee.id)).await? {
+        return Ok(Err(conflict));
+    }
+
+    if let Some(conflict) = incoming_problem(Some(&employee), &details, tenancy::today()) {
         return Ok(Err(conflict));
     }
 
@@ -87,6 +91,9 @@ pub async fn run(
         let name = EventName::of_change(before.status, employee.status);
         let event = EmployeeEvent::new(name, &employee, fields);
         ports.journal().publish(tenant, Some(actor), event).await?;
+        if before.status == EmployeeStatus::Incoming && employee.status.has_left() {
+            ports.no_shows().never_started(tenant, Some(actor), employee.id).await?;
+        }
 
         manage_access::follow(ports, tenant, &before, &employee, &actor.sub)
             .await

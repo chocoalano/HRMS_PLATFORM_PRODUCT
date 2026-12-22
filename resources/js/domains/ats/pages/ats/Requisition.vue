@@ -18,10 +18,12 @@ import { useDecision } from '@/shared/composables/useDecision';
 import { formatDate, formatDateTime } from '@/shared/lib/format';
 import { pipelineRoutes } from '../../api/pipeline';
 import { requisitionRoutes } from '../../api/requisitions';
+import ChannelPostsCard from '../../components/ChannelPostsCard.vue';
+import RemainingCard from '../../components/RemainingCard.vue';
 import RequisitionForm from '../../components/RequisitionForm.vue';
 import { useRequisitionActions } from '../../composables/useRequisitions';
 import { filledOf, reasonLabels, salaryRange, statusLabels, statusVariant } from '../../schemas/labels';
-import type { Allowed, Department, Requisition } from '../../types/requisition';
+import type { Allowed, ChannelPost, Department, Requisition } from '../../types/requisition';
 
 const props = defineProps<{
     tenant: string;
@@ -29,6 +31,9 @@ const props = defineProps<{
     departments: Department[];
     today: string;
     can: Allowed;
+    /** Empty for whoever does not recruit, as is `remaining`. */
+    posts: ChannelPost[];
+    remaining: number;
 }>();
 
 const editing = ref(false);
@@ -41,7 +46,9 @@ const note = computed({
 });
 const errorsOf = (errors: object) => errors as Record<string, string | undefined>;
 const acts = computed(() =>
-    Object.entries(props.can).some(([name, allowed]) => !['decide', 'pipeline'].includes(name) && allowed),
+    Object.entries(props.can).some(
+        ([name, allowed]) => !['decide', 'pipeline', 'post', 'end_remaining'].includes(name) && allowed,
+    ),
 );
 
 const facts = computed(() => {
@@ -101,6 +108,16 @@ const guide = computed(() => ({
             title: 'Pipeline',
             text: 'Kandidat untuk permintaan ini, tahap demi tahap.',
         },
+        {
+            target: 'publikasi',
+            title: 'Publikasi lowongan',
+            text: 'Catat di mana lowongan ini dipasang, sebagai riwayat saja.',
+        },
+        {
+            target: 'sisa-lamaran',
+            title: 'Sisa lamaran',
+            text: 'Lamaran yang belum selesai setelah permintaan ditutup, bisa diakhiri sekaligus.',
+        },
     ],
     steps: [
         'Draf bisa diubah lalu diajukan. Setelah diajukan, isinya tetap; batalkan selama masih menunggu bila keliru.',
@@ -115,6 +132,10 @@ const guide = computed(() => ({
               ]
             : []),
         ...(props.can.decide ? ['Menolak butuh alasan, yang terlihat oleh pengaju.'] : []),
+        ...(props.can.post ? ['Catat publikasi hanya sebagai riwayat; aplikasi tidak memasang lowongan.'] : []),
+        ...(props.can.end_remaining
+            ? ['Akhiri lamaran yang masih berjalan supaya masa simpan data kandidatnya mulai dihitung.']
+            : []),
     ],
 }));
 </script>
@@ -298,6 +319,21 @@ const guide = computed(() => ({
                     </ConfirmDialog>
                 </CardContent>
             </Card>
+            <RemainingCard
+                v-if="can.end_remaining"
+                :tenant="tenant"
+                :today="today"
+                :requisition="requisition.id"
+                :remaining="remaining"
+            />
+
+            <ChannelPostsCard
+                v-if="can.post"
+                :tenant="tenant"
+                :today="today"
+                :requisition="requisition.id"
+                :posts="posts"
+            />
         </div>
     </div>
 

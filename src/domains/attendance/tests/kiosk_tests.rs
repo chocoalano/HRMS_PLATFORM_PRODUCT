@@ -4,14 +4,18 @@
 use laravel::http::client::Attachment;
 use laravel::testing::prelude::*;
 use laravel::testing::{TestRequest, TestResponse};
+use laravel::time::ToSpan;
 use serde_json::{Value, json};
 use sso_sas::testing::FakePlatform;
 
 use super::api_tests::{TOKEN, token_of};
-use super::clock_tests::{Office, PHOTO, morning, office, punches, roster_today};
-use super::common::{MONDAY, at, employee, entries};
+use super::clock_tests::{OFFICE, Office, PHOTO, here, morning, office, punches, roster_today, send};
+use super::common::{HR, MONDAY, at, employee, entries};
 use crate::domains::attendance::{Direction, FaceStatus, Review, Source};
-use crate::testing::fixtures::{self as common, create, platform};
+use crate::shared::auth::User;
+use crate::shared::auth::access;
+use crate::shared::tenancy::Tenant;
+use crate::testing::fixtures::{self as common, create, platform, sign_in, tenant_id};
 
 const KIOSKS: &str = "/attendance/kiosks";
 const TAP: &str = "/api/v1/hrms/kiosk/punches";
@@ -201,6 +205,117 @@ async fn a_pin_taps_in_then_out_and_the_server_picks_the_direction(app: Applicat
     assert!(kept.iter().all(|punch| punch.kiosk_id == Some(tablet.id)));
     assert_eq!(kept[0].direction, Direction::In);
     assert_eq!(kept[0].review, Review::None);
+}
+
+/// Someone unsure it registered taps again, or holds their code up past the answer.
+#[laravel::test(app = create)]
+async fn a_second_tap_moments_later_is_the_same_tap_not_the_way_back(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let _disk = laravel::storage::fake("local").unwrap();
+    let (_, tablet) = lobby(&app, &platform, "photo").await;
+    let mut taps = 0;
+    let mut tapped = async |day: &str, time: &str, later: i64| {
+        app.travel_to(at(day, time).checked_add(later.seconds()).unwrap());
+        taps += 1;
+        let key = format!("tap-twice-{taps:08}");
+        let answer = tap(&app, &tablet.token, &key, &[("pin", "4321")], face("")).await;
+        answer.assert_status(201);
+        let data = json_of(&answer)["data"].clone();
+
+        (
+            data["id"].as_u64().unwrap(),
+            data["direction"].as_str().unwrap().to_owned(),
+        )
+    };
+
+    let arrived = tapped(MONDAY, "07:55", 0).await;
+    assert_eq!(tapped(MONDAY, "07:55", 10).await, arrived);
+    let left = tapped(MONDAY, "17:05", 0).await;
+    assert_eq!(left.1, "out");
+    // The same at the door on the way home, which would otherwise open a session for tomorrow to close.
+    assert_eq!(tapped(MONDAY, "17:05", 10).await, left);
+    assert_eq!(tapped("2026-12-15", "07:55", 0).await.1, "in");
+
+    assert_eq!(punches().await.len(), 3);
+}
+
+/// Which way the kiosk takes a tap made then, leaving it to the server unless one is said.
+async fn way_at(app: &Application, tablet: &Tablet, day: &str, time: &str, said: Option<&str>) -> String {
+    app.travel_to(at(day, time));
+    let key = format!("tap-way-{day}-{time}");
+    let mut who = vec![("pin", "4321")];
+    who.extend(said.map(|direction| ("direction", direction)));
+    let answer = tap(app, &tablet.token, &key, &who, face("")).await;
+    answer.assert_status(201);
+
+    json_of(&answer)["data"]["direction"].as_str().unwrap().to_owned()
+}
+
+/// The day's work is done, and another tap opens a session nobody rostered. The next day does not
+/// close it, and it waits for HR.
+#[laravel::test(app = create)]
+async fn a_session_opened_after_the_days_work_is_not_closed_the_next_day(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let _disk = laravel::storage::fake("local").unwrap();
+    let (_, tablet) = lobby(&app, &platform, "photo").await;
+    let mut ways = Vec::new();
+    for (day, time) in [
+        (MONDAY, "07:55"),
+        (MONDAY, "17:05"),
+        (MONDAY, "23:30"),
+        ("2026-12-15", "00:30"),
+        ("2026-12-15", "09:00"),
+    ] {
+        ways.push(way_at(&app, &tablet, day, time, None).await);
+    }
+
+    assert_eq!(ways, ["in", "out", "in", "in", "out"]);
+    let kept = punches().await;
+    assert_eq!(kept[2].direction, Direction::In);
+    assert_eq!(kept[2].work_date.to_string(), MONDAY);
+    assert_eq!(kept[2].review, Review::Pending);
+    assert_eq!(kept[3].work_date.to_string(), "2026-12-15");
+}
+
+#[laravel::test(app = create)]
+async fn the_same_day_a_first_night_session_and_a_stated_way_still_close(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let _disk = laravel::storage::fake("local").unwrap();
+    let (_, tablet) = lobby(&app, &platform, "photo").await;
+
+    way_at(&app, &tablet, MONDAY, "07:55", None).await;
+    way_at(&app, &tablet, MONDAY, "17:05", None).await;
+    assert_eq!(way_at(&app, &tablet, MONDAY, "23:30", None).await, "in");
+    assert_eq!(way_at(&app, &tablet, MONDAY, "23:45", None).await, "out");
+    // Tuesday's only session, without a shift: a night worker leaves on Wednesday.
+    assert_eq!(way_at(&app, &tablet, "2026-12-15", "22:00", None).await, "in");
+    assert_eq!(way_at(&app, &tablet, "2026-12-16", "06:00", None).await, "out");
+
+    // Whoever says which way it is, is taken at their word.
+    way_at(&app, &tablet, "2026-12-16", "09:00", Some("in")).await;
+    way_at(&app, &tablet, "2026-12-16", "12:00", Some("out")).await;
+    way_at(&app, &tablet, "2026-12-16", "23:00", Some("in")).await;
+    assert_eq!(way_at(&app, &tablet, "2026-12-17", "00:30", Some("out")).await, "out");
+}
+
+#[laravel::test(app = create)]
+async fn a_tap_just_after_clocking_in_on_a_phone_does_not_clock_out(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let _disk = laravel::storage::fake("local").unwrap();
+    let (office, tablet) = lobby(&app, &platform, "photo").await;
+    send(&app, &office.andi, "in", here(OFFICE, "k1"))
+        .await
+        .assert_redirect_back_without_errors();
+
+    let answer = tap(&app, &tablet.token, "tap-0000000000001", &[("pin", "4321")], face("")).await;
+
+    answer.assert_status(201);
+    assert_eq!(json_of(&answer)["data"]["direction"], "in");
+    assert_eq!(punches().await.len(), 1);
 }
 
 #[laravel::test(app = create)]
@@ -555,4 +670,80 @@ async fn the_kiosk_calls_are_counted_by_who_is_claimed(app: Application) {
     tap(&app, &tablet.token, "tap-0000000000099", &[("pin", "4321")], face(""))
         .await
         .assert_status(201);
+}
+
+/// Another company's own tablet. Each database numbers from 1, and the limiter is central.
+async fn tablet_at_sentosa(app: &Application, platform: &FakePlatform) -> Tablet {
+    let cookies = sign_in(app, platform, "sub-sari").await;
+    app.post("/workspace")
+        .with_cookies_from(&cookies)
+        .form([("tenant", tenant_id("sentosa"))])
+        .await
+        .assert_redirect();
+    app.get("/dashboard").with_cookies_from(&cookies).await.assert_ok();
+    common::in_tenant("sentosa", async || {
+        let user = User::first_where(User::sub.eq("sub-sari")).await.unwrap().unwrap();
+        let tenant = Tenant::first_where(Tenant::sso_tenant_id.eq(tenant_id("sentosa")))
+            .await
+            .unwrap()
+            .unwrap();
+        let permissions = HR.map(str::to_owned);
+        access::sync_access(&user, &tenant, &[], &permissions).await.unwrap();
+    })
+    .await;
+    let post = async |path: &str, mut body: Value| {
+        body["tenant"] = json!(tenant_id("sentosa"));
+        let fields: Vec<(String, String)> = body
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(name, value)| {
+                let text = value.as_str().map_or_else(|| value.to_string(), str::to_owned);
+
+                (name.clone(), text)
+            })
+            .collect();
+
+        app.post(path)
+            .with_cookies_from(&cookies)
+            .from("/attendance/setup")
+            .form(fields)
+            .follow_redirects()
+            .await
+    };
+    let site = json!({ "name": "Kantor Sentosa", "latitude": OFFICE.0, "longitude": OFFICE.1,
+        "radius_m": 100, "zone": "wib" });
+    let page = post("/attendance/sites", site).await;
+    let site = page.assert_ok().assert_inertia().prop("sites").cloned().unwrap()[0]["id"].clone();
+    let page = post(KIOSKS, json!({ "name": "Tablet lobi", "site_id": site })).await;
+    let flash = page.assert_ok().assert_inertia().page().flash["kiosk_token"].clone();
+
+    Tablet {
+        id: flash["id"].as_u64().expect("the kiosk's id"),
+        token: flash["token"].as_str().expect("its token").to_owned(),
+    }
+}
+
+#[laravel::test(app = create)]
+async fn one_companys_wrong_pins_do_not_count_against_another(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let _disk = laravel::storage::fake("local").unwrap();
+    let (_, ours) = lobby(&app, &platform, "photo").await;
+    let theirs = tablet_at_sentosa(&app, &platform).await;
+    assert_eq!(ours.id, theirs.id, "both are their company's first kiosk");
+
+    let mut last = 0u16;
+    for turn in 0..11 {
+        let key = format!("tap-ours-{turn:08}");
+        last = tap(&app, &ours.token, &key, &[("pin", "7777")], face(""))
+            .await
+            .status()
+            .as_u16();
+    }
+    assert_eq!(last, 429);
+
+    tap(&app, &theirs.token, "tap-theirs-000001", &[("pin", "7777")], face(""))
+        .await
+        .assert_status(422);
 }

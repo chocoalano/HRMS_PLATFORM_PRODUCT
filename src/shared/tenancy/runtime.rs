@@ -29,7 +29,7 @@ const NOT_READY: &str = "Organisasi sedang disiapkan. Coba lagi sebentar.";
 const MISMATCH: &str = "tenant identity mismatch";
 /// The newest file in `database/tenant/`, which a database must have recorded to be served. A test
 /// holds this to the folder.
-pub const NEWEST_MIGRATION: &str = "2026_12_16_170000_create_ats_offers";
+pub const NEWEST_MIGRATION: &str = "2026_12_18_230000_create_dead_letter_actions";
 
 /// How to reach tenant databases. Only the database and the role differ between tenants.
 #[derive(Clone, Section)]

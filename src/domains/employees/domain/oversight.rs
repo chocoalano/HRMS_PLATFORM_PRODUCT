@@ -9,7 +9,7 @@ use laravel::time::civil::Date;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{AuditAction, Employee};
+use super::{AuditAction, Employee, EmployeeStatus};
 
 /// The audit actions the access log lists: seeing, taking or removing what is confidential.
 pub const SENSITIVE_ACTIONS: [AuditAction; 10] = [
@@ -26,7 +26,7 @@ pub const SENSITIVE_ACTIONS: [AuditAction; 10] = [
 ];
 
 /// The same, done in other modules. Their domains record these; only the names are known here.
-pub const SENSITIVE_ELSEWHERE: [&str; 9] = [
+pub const SENSITIVE_ELSEWHERE: [&str; 10] = [
     "payroll.salary_recorded",
     "payroll.exported",
     "leave.attachment_viewed",
@@ -36,6 +36,7 @@ pub const SENSITIVE_ELSEWHERE: [&str; 9] = [
     "ats.candidate_cv_downloaded",
     "ats.candidate_consent_evidence_viewed",
     "ats.offer_downloaded",
+    "ats.onboarding_evidence_viewed",
 ];
 
 /// One audit entry as the access log reads it.
@@ -160,7 +161,7 @@ pub fn compare(rows: &[SourceRow], employees: &[Employee]) -> Vec<Difference> {
     differences.extend(
         employees
             .iter()
-            .filter(|employee| !employee.status.has_left())
+            .filter(|employee| !employee.status.has_left() && employee.status != EmployeeStatus::Incoming)
             .filter(|employee| !listed.contains(&employee.employee_number.to_lowercase()))
             .map(|employee| Difference {
                 employee_number: employee.employee_number.clone(),

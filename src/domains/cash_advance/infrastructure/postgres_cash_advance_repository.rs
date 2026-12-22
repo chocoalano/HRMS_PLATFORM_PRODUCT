@@ -224,8 +224,13 @@ impl CashAdvanceRepository for PostgresCashAdvanceRepository {
         to: InstallmentStatus,
         note: Option<&str>,
     ) -> laravel::Result<bool> {
-        let held =
+        let mut held =
             InstallmentRow::tenant_id.eq(scope.id()) & InstallmentRow::id.eq(id) & InstallmentRow::status.eq(from);
+        // A scheduled installment a period has taken is that period's: a lock may have tied it since
+        // it was read.
+        if from == InstallmentStatus::Scheduled {
+            held &= InstallmentRow::cutoff_id.is_null();
+        }
         let written = update!(InstallmentRow::query().filter(held) {
             status: to,
             note: note.map(str::to_owned),

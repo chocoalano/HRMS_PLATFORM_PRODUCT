@@ -74,8 +74,11 @@ pub async fn save(ports: &impl Ports, tenant: &Tenant, actor: &User, command: Po
         if let Err(refusal) = check_policy(&next) {
             return Ok(Err(refusal));
         }
-        let switching_on = next.enabled && !held.enabled;
-        if switching_on && !command.declared {
+        // The declaration is about the agreement with a provider, so another one needs it anew.
+        let elsewhere = next.provider == ProviderKind::HttpV1
+            && (held.provider != ProviderKind::HttpV1 || held.provider_url != next.provider_url);
+        let declaring = next.enabled && (!held.enabled || elsewhere);
+        if declaring && !command.declared {
             return Ok(Err(EarnedWageRefusal::NeedsDeclaration));
         }
         // Nobody can have agreed before it was first switched on, so what is set until then is not a
@@ -84,7 +87,7 @@ pub async fn save(ports: &impl Ports, tenant: &Tenant, actor: &User, command: Po
         if terms_changed {
             next.terms_version = held.terms_version + 1;
         }
-        if switching_on {
+        if declaring {
             next.declared_by_sub = Some(actor.sub.clone());
             next.declared_at = Some(laravel::now().timestamp());
             next.declaration_version = Some(DECLARATION.to_owned());
@@ -117,7 +120,7 @@ pub async fn save(ports: &impl Ports, tenant: &Tenant, actor: &User, command: Po
                 "fee_bearer": next.fee_bearer.as_str(),
                 "terms_version": next.terms_version,
                 "terms_changed": terms_changed,
-                "declared": switching_on.then_some(DECLARATION),
+                "declared": declaring.then_some(DECLARATION),
             }),
         };
         ports.journal().audit(tenant, Some(actor), entry).await?;

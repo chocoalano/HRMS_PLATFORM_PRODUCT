@@ -82,7 +82,7 @@ export function termsOf(policy: Policy): string {
             ? ` Bunga ${percentOf(policy.interest_bps_per_year)} per tahun, flat, dikunci saat dicairkan.`
             : ' Tanpa bunga.';
 
-    return `Paling banyak ${policy.ceiling_months} kali gaji pokok dan tunjangan tetap, dicicil sampai ${policy.max_tenor} bulan, minimal ${policy.min_service_months} bulan bekerja. Potongan paling banyak ${policy.deduction_percent}% dari gaji periode.${interest}`;
+    return `Paling banyak ${policy.ceiling_months} kali gaji pokok dan tunjangan tetap (dihitung bersama kasbon yang belum lunas), dicicil sampai ${policy.max_tenor} bulan, minimal ${policy.min_service_months} bulan bekerja. Potongan paling banyak ${policy.deduction_percent}% dari gaji periode.${interest}`;
 }
 
 /** What a request would cost at today's rate, for whoever is about to ask; null while a figure is missing. */

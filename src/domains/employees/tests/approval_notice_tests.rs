@@ -58,7 +58,7 @@ async fn andi() -> Employee {
 }
 
 async fn ask(app: &Application, budi: &TestResponse, employee: &Employee) -> EmploymentChange {
-    let today = laravel::now().date().to_string();
+    let today = crate::shared::tenancy::today().to_string();
     app.post(format!("/employees/{}/employment-changes", employee.id))
         .with_cookies_from(budi)
         .from(&format!("/employees/{}", employee.id))

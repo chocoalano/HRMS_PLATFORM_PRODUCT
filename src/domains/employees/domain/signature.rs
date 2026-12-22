@@ -111,6 +111,14 @@ pub enum SignatureState {
     Declined,
 }
 
+/// What a report of the provider did.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Applied {
+    Done,
+    Duplicate,
+    Ignored,
+}
+
 /// What the provider reports of the employee.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignatureReport {

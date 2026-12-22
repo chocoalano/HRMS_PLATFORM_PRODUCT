@@ -108,6 +108,11 @@ pub struct TaxProfile {
     pub npwp: Option<String>,
 }
 
+/// The employees whose record holds this NIK, still here or not.
+pub async fn holders_of_nik(ports: &impl Ports, scope: TenantScope, nik: &str) -> laravel::Result<Vec<u64>> {
+    ports.identities().holding_nik(scope, nik).await
+}
+
 /// The tax numbers of every employee that has any, by employee.
 pub async fn tax_profiles(ports: &impl Ports, scope: TenantScope) -> laravel::Result<HashMap<u64, TaxProfile>> {
     Ok(ports

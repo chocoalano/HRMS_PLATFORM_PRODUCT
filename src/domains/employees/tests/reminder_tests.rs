@@ -8,12 +8,12 @@ use laravel::time::civil::Date;
 use serde_json::{Value, json};
 
 use crate::domains::employees::records::{Employee, EmploymentChange};
-use crate::domains::employees::{EmployeeStatus, EmploymentType, ReminderDigest};
+use crate::domains::employees::{EmployeeStatus, EmploymentType, ReminderDigest, ports, report_attention};
 use crate::domains::organization::{LineKind, NewLine, manage_reporting, ports as organization};
 use crate::shared::auth::User;
 use crate::shared::auth::access::{self, permission};
 use crate::shared::notifications::{InAppNotification, settings as notification_settings};
-use crate::shared::tenancy::Tenant;
+use crate::shared::tenancy::{Tenant, TenantScope};
 use crate::testing::fixtures::workforce::{suspends, told_to, works_at};
 use crate::testing::fixtures::{self as common, add_branch, create, platform, sign_in, tenant_id};
 
@@ -28,7 +28,7 @@ async fn local_tenant() -> Tenant {
 
 /// Days from today.
 fn in_days(days: i64) -> Date {
-    let today: Date = laravel::now().date();
+    let today: Date = crate::shared::tenancy::today();
 
     today.checked_add(days.days()).unwrap()
 }
@@ -485,4 +485,27 @@ async fn one_who_only_gives_permissions_is_given_no_way_into_the_record(app: App
     app.command("hr:remind").await.assert_successful();
 
     assert_eq!(links_of("sub-budi").await, [None]);
+}
+
+/// Taken on, not yet started: there is no birthday at work or agreement to renew yet.
+#[laravel::test(app = create)]
+async fn someone_still_to_start_gets_no_birthday_or_contract_reminder(app: Application) {
+    app.freeze_time();
+    let mail = mail::fake();
+    budi_holds(&app, &[permission::EMPLOYEES_UPDATE]).await;
+    let coming = employee("E-001", "Sari Dewi", EmployeeStatus::Incoming).await;
+    born(&coming, in_days(14).checked_sub(28.years()).unwrap()).await;
+    agreement(&coming, EmploymentType::Contract, in_days(-1), Some(in_days(30))).await;
+
+    app.command("hr:remind").await.assert_successful();
+
+    mail.assert_queued_times::<ReminderDigest>(0);
+    let attention = common::in_tenant("maju-jaya", async || {
+        let tenant = local_tenant().await;
+        report_attention::run(&ports(), TenantScope::of(&tenant), crate::shared::tenancy::today())
+            .await
+            .unwrap()
+    })
+    .await;
+    assert!(attention.contracts.is_empty());
 }

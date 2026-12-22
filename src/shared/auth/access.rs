@@ -73,8 +73,24 @@ pub mod permission {
     pub const ATS_MANAGE: &str = "ats.manage";
     /// Work the onboarding tasks one is given.
     pub const ONBOARDING_WORK: &str = "onboarding.work";
+    /// Keep performance for the company: cycles, who takes part, competencies, shared goals, and
+    /// answer anyone's goals. A manager needs nothing for their own team's.
+    pub const PERFORMANCE_MANAGE: &str = "performance.manage";
+    /// Keep learning for the company: courses, their lessons, who is assigned and how they get on.
+    pub const LMS_MANAGE: &str = "lms.manage";
+    /// See the figures of the catalog and run reports, within what one's role reaches.
+    pub const ANALYTICS_VIEW: &str = "analytics.view";
+    /// Certify metrics, name who owns them, keep the shared reports and the analytics settings.
+    pub const ANALYTICS_MANAGE: &str = "analytics.manage";
+    /// Ask for a report to be exported.
+    pub const ANALYTICS_EXPORT: &str = "analytics.export";
+    /// Read the audit trail, the export log and access findings. It is in no role.
+    pub const AUDIT_VIEW: &str = "audit.view";
+    /// Keep the audit retention rules and legal holds, write correction notes and handle findings.
+    /// It is in no role.
+    pub const AUDIT_MANAGE: &str = "audit.manage";
 
-    pub const ALL: [&str; 31] = [
+    pub const ALL: [&str; 38] = [
         EMPLOYEES_VIEW,
         EMPLOYEES_CREATE,
         EMPLOYEES_UPDATE,
@@ -106,6 +122,13 @@ pub mod permission {
         ATS_EVALUATE,
         ATS_MANAGE,
         ONBOARDING_WORK,
+        PERFORMANCE_MANAGE,
+        LMS_MANAGE,
+        ANALYTICS_VIEW,
+        ANALYTICS_MANAGE,
+        ANALYTICS_EXPORT,
+        AUDIT_VIEW,
+        AUDIT_MANAGE,
     ];
 }
 
@@ -119,7 +142,8 @@ pub mod role {
 
 /// The roles every tenant starts with and what each holds. `permissions.manage`, `employees.invite`
 /// and `employees.sensitive` are in none of them: the first two come from the platform's admin role
-/// or from an explicit grant, the last only from an explicit grant.
+/// or from an explicit grant, the last only from an explicit grant. So are `audit.view` and
+/// `audit.manage`: whoever handles HR data does not audit themselves by being given a role.
 const DEFAULT_ROLES: [(&str, &[&str]); 3] = [
     (role::EMPLOYEE, &[permission::SELF_VIEW, permission::SELF_UPDATE]),
     (
@@ -139,6 +163,7 @@ const DEFAULT_ROLES: [(&str, &[&str]); 3] = [
             permission::NOTIFICATIONS_MANAGE,
             permission::ATS_REQUEST,
             permission::ATS_RECRUIT,
+            permission::ANALYTICS_VIEW,
         ],
     ),
     (
@@ -164,9 +189,22 @@ const DEFAULT_ROLES: [(&str, &[&str]); 3] = [
             permission::ATS_REQUEST,
             permission::ATS_RECRUIT,
             permission::ATS_MANAGE,
+            permission::PERFORMANCE_MANAGE,
+            permission::LMS_MANAGE,
+            permission::ANALYTICS_VIEW,
+            permission::ANALYTICS_MANAGE,
+            permission::ANALYTICS_EXPORT,
         ],
     ),
 ];
+
+/// What a default role holds. A name that is not one holds nothing.
+pub fn role_permissions(name: &str) -> &'static [&'static str] {
+    DEFAULT_ROLES
+        .iter()
+        .find(|(role, _)| *role == name)
+        .map_or(&[], |(_, permissions)| permissions)
+}
 
 /// Makes sure the permissions and the three default roles of a tenant exist. Safe to repeat and to
 /// run twice at once: whoever loses a race for a row takes the winner's.
@@ -228,8 +266,9 @@ pub async fn can(user: &User, tenant: &Tenant, permission: &str) -> laravel::Res
 /// What reaches every record of the company, so that someone limited to branches never holds it.
 pub fn company_wide(permission: &str) -> bool {
     use permission::{
-        ATS_MANAGE, ATS_RECRUIT, EARNED_WAGE_MANAGE, EMPLOYEES_EXPORT, EMPLOYEES_IMPORT, EMPLOYEES_INVITE,
-        INTEGRATIONS_MANAGE, PAYROLL_LOCK, PAYROLL_MANAGE, PAYROLL_REOPEN, PERMISSIONS_MANAGE, STATUTORY_MANAGE,
+        ANALYTICS_EXPORT, ANALYTICS_MANAGE, ATS_MANAGE, ATS_RECRUIT, AUDIT_MANAGE, AUDIT_VIEW, EARNED_WAGE_MANAGE,
+        EMPLOYEES_EXPORT, EMPLOYEES_IMPORT, EMPLOYEES_INVITE, INTEGRATIONS_MANAGE, LMS_MANAGE, PAYROLL_LOCK,
+        PAYROLL_MANAGE, PAYROLL_REOPEN, PERFORMANCE_MANAGE, PERMISSIONS_MANAGE, STATUTORY_MANAGE,
     };
 
     matches!(
@@ -243,9 +282,15 @@ pub fn company_wide(permission: &str) -> bool {
             | STATUTORY_MANAGE
             | ATS_MANAGE
             | ATS_RECRUIT
+            | PERFORMANCE_MANAGE
+            | LMS_MANAGE
             | EMPLOYEES_IMPORT
             | EMPLOYEES_EXPORT
             | EMPLOYEES_INVITE
+            | ANALYTICS_MANAGE
+            | ANALYTICS_EXPORT
+            | AUDIT_VIEW
+            | AUDIT_MANAGE
     )
 }
 

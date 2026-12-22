@@ -195,7 +195,7 @@ async fn index_requires_employees_view(app: Application) {
             .equals("employees.total", 1)
             .equals("employees.current_page", 1)
             .equals("employees.last_page", 1)
-            .has_count("statuses", 4);
+            .has_count("statuses", 5);
     })
     .await;
 }
@@ -511,7 +511,7 @@ async fn the_create_form_carries_the_tenant_it_was_opened_for(app: Application) 
             .component("employees/Form")
             .equals("tenant", tenant_id("maju-jaya"))
             .equals("employee", serde_json::Value::Null)
-            .has_count("statuses", 4);
+            .has_count("statuses", 5);
         budi.get(&app, format!("/employees/{}/edit", target.id))
             .await
             .assert_ok()
@@ -1441,7 +1441,7 @@ async fn index_counts_employees_by_status(app: Application) {
             .assert_inertia()
             .equals(
                 "counts",
-                json!({ "all": 4, "active": 2, "inactive": 1, "terminated": 1, "resigned": 0 }),
+                json!({ "all": 4, "active": 2, "inactive": 1, "terminated": 1, "resigned": 0, "incoming": 0 }),
             );
     })
     .await;

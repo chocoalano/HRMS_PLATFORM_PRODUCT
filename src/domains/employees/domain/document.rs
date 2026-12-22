@@ -17,6 +17,8 @@ pub enum DocumentKind {
     Sp3,
     Kitas,
     Passport,
+    /// Daftar riwayat hidup, as it came with their application.
+    Cv,
 }
 
 impl DocumentKind {
@@ -32,6 +34,7 @@ impl DocumentKind {
             Self::Sp3 => "Surat peringatan 3",
             Self::Kitas => "KITAS",
             Self::Passport => "Paspor",
+            Self::Cv => "Daftar riwayat hidup",
         }
     }
 }

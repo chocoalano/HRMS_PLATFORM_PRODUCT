@@ -1,5 +1,6 @@
 //! Delivers each tenant's outbox to the webhook. Delivery is at least once: a consumer tells the
-//! repeats of an event apart by its id.
+//! repeats of an event apart by its id. In the same turn each event is passed on to the tenant's
+//! subscriptions, with a mark of its own.
 
 use laravel::cache;
 use laravel::config::Section;
@@ -9,10 +10,10 @@ use laravel::http::client::{self, reqwest};
 use laravel::model::update;
 use laravel::schedule::{self, Schedule};
 use laravel::time::ToSpan;
-use serde_json::json;
 
-use super::{CORRELATION_HEADER, OutboxEvent, hmac_hex};
-use crate::shared::tenancy::{self, Tenant};
+use super::fanout::spread;
+use super::{CORRELATION_HEADER, Envelope, OUTBOX, OutboxEvent, discarded_ids, hmac_hex, retry_event};
+use crate::shared::tenancy::{self, Tenant, TenantScope};
 
 /// Events sent for one tenant in one run.
 const BATCH: u64 = 100;
@@ -22,7 +23,7 @@ const MAX_ATTEMPTS: i32 = 10;
 /// Where events go.
 #[derive(Clone, Section)]
 pub struct Webhook {
-    /// Empty: events wait in the outbox.
+    /// Empty: events wait in the outbox for it. Subscriptions are served all the same.
     #[env("HRMS_WEBHOOK_URL", default = "")]
     pub url: String,
     /// Signs each delivery, so the receiver knows it is ours.
@@ -64,14 +65,11 @@ pub struct Delivered {
 pub async fn relay() -> laravel::Result<Delivered> {
     let webhook = laravel::config().section::<Webhook>().clone();
     let mut total = Delivered::default();
-    if webhook.url.is_empty() {
-        return Ok(total);
-    }
 
     for tenant in Tenant::query().order_by(Tenant::id.asc()).get().await? {
         // One relay at a time for a tenant, or two would send the same events.
         let turn = cache::lock(&format!("outbox:{}", tenant.sso_tenant_id), 5.minutes())?
-            .get(async || tenancy::run(&tenant, async || deliver(&webhook).await).await)
+            .get(async || tenancy::run(&tenant, async || turn_of(&tenant, &webhook).await).await)
             .await;
         match turn {
             Ok(Some(delivered)) => {
@@ -86,25 +84,38 @@ pub async fn relay() -> laravel::Result<Delivered> {
     Ok(total)
 }
 
+/// The webhook first, when there is one, and then whoever the tenant subscribed. Neither waits for
+/// the other to succeed.
+async fn turn_of(tenant: &Tenant, webhook: &Webhook) -> laravel::Result<Delivered> {
+    let delivered = if webhook.url.is_empty() {
+        Ok(Delivered::default())
+    } else {
+        deliver(webhook).await
+    };
+    if let Err(error) = spread(tenant).await {
+        tracing::warn!(tenant_id = %tenant.sso_tenant_id, "events not passed to subscriptions: {error}");
+    }
+
+    delivered
+}
+
 /// Puts every event the relay gave up on back in line, and says how many there were.
 pub async fn retry_failed() -> laravel::Result<u64> {
     let mut retried = 0;
     for tenant in Tenant::query().order_by(Tenant::id.asc()).get().await? {
         let turn = tenancy::run(&tenant, async || {
+            let scope = TenantScope::of(&tenant);
             let failed = OutboxEvent::query()
                 .filter(OutboxEvent::failed_at.is_not_null())
                 .get()
                 .await?;
-            for event in &failed {
-                update!(OutboxEvent::query().filter(OutboxEvent::id.eq(event.id)) {
-                    attempts: 0,
-                    next_attempt_at: None,
-                    failed_at: None,
-                })
-                .await?;
+            let mut count = 0;
+            // One that a person set aside stays set aside.
+            for event in failed {
+                count += u64::from(retry_event(scope, event.id).await?);
             }
 
-            Ok(failed.len() as u64)
+            Ok(count)
         })
         .await;
         match turn {
@@ -168,17 +179,7 @@ async fn deliver(webhook: &Webhook) -> laravel::Result<Delivered> {
 /// The signature covers the time and the body exactly as sent. What goes wrong is told without the
 /// address, which may hold a token.
 async fn send(webhook: &Webhook, event: &OutboxEvent) -> Result<(), String> {
-    let body = json!({
-        "event_id": event.event_id,
-        "name": event.name,
-        "tenant_id": event.tenant_public_id,
-        "subject": event.subject,
-        "occurred_at": event.occurred_at.to_string(),
-        "correlation_id": event.correlation_id,
-        "actor_sub": event.actor_sub,
-        "payload": *event.payload,
-    })
-    .to_string();
+    let body = Envelope::of(event).to_json().to_string();
     let timestamp = laravel::now().timestamp().as_second().to_string();
     let signature = hmac_hex(&webhook.secret, format!("{timestamp}.{body}").as_bytes());
 
@@ -216,7 +217,7 @@ async fn status(console: &mut Console) -> laravel::Result<u8> {
     let mut trouble = false;
     for tenant in Tenant::query().order_by(Tenant::id.asc()).get().await? {
         let label = tenant.slug.clone().unwrap_or_else(|| tenant.name.clone());
-        match tenancy::run(&tenant, backlog).await {
+        match tenancy::run(&tenant, async || backlog(TenantScope::of(&tenant)).await).await {
             Ok(backlog) => {
                 trouble |= !backlog.set_aside.is_empty();
                 console.line(format!(
@@ -258,7 +259,7 @@ struct Backlog {
     set_aside: Vec<OutboxEvent>,
 }
 
-async fn backlog() -> laravel::Result<Backlog> {
+async fn backlog(scope: TenantScope) -> laravel::Result<Backlog> {
     let pending = OutboxEvent::published_at.is_null() & OutboxEvent::failed_at.is_null();
     let waiting = OutboxEvent::query().filter(pending.clone()).count().await?;
     let held = OutboxEvent::query()
@@ -266,8 +267,10 @@ async fn backlog() -> laravel::Result<Backlog> {
         .order_by(OutboxEvent::id.asc())
         .first()
         .await?;
+    // What a person discarded no longer waits for anyone.
+    let discarded = discarded_ids(scope, OUTBOX).await?;
     let set_aside = OutboxEvent::query()
-        .filter(OutboxEvent::failed_at.is_not_null())
+        .filter(OutboxEvent::failed_at.is_not_null() & OutboxEvent::id.is_not_in(discarded))
         .order_by(OutboxEvent::id.asc())
         .get()
         .await?;

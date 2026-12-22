@@ -244,7 +244,7 @@ pub async fn set_pin(
     let scope = TenantScope::of(tenant);
     let pin = Some(pin.trim()).filter(|pin| !pin.is_empty());
     let people = ports.organization().people().all(scope).await?;
-    if !people.iter().any(|person| person.id == employee_id && !person.has_left) {
+    if !people.iter().any(|person| person.id == employee_id && person.here()) {
         return Ok(Err(MachineRefusal::UnknownEmployee));
     }
 
@@ -299,7 +299,7 @@ pub async fn take(
         let person = holder(&pins, &reading.pin).and_then(|one| {
             people
                 .iter()
-                .find(|person| person.id == one.employee_id && !person.has_left)
+                .find(|person| person.id == one.employee_id && person.here())
         });
         let fault = match person {
             None => Some(ReadingFault::UnknownPin),

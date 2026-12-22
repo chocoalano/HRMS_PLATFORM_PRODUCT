@@ -389,3 +389,52 @@ async fn the_day_the_sandbox_proposes_is_the_day_on_the_company_clock(app: Appli
     .await;
     assert_eq!(read(&paper("z")).await.unwrap().date, Some(date(2026, 12, 14)));
 }
+
+/// The declaration names who the files go to, so another one needs it again.
+#[laravel::test(app = create)]
+async fn sending_receipts_somewhere_else_needs_the_declaration_again(app: Application) {
+    let (manager, _) = office(&app).await;
+    manager
+        .put(
+            &app,
+            PAGE,
+            form(json!({ "provider": "sandbox", "url": "", "secret": "" })),
+        )
+        .await
+        .assert_redirect_back_without_errors();
+
+    manager
+        .put(&app, PAGE, form(json!({ "declared": false })))
+        .await
+        .assert_redirect_back_with_errors(&["declared"]);
+    manager
+        .put(&app, PAGE, form(json!({})))
+        .await
+        .assert_redirect_back_without_errors();
+    manager
+        .put(
+            &app,
+            PAGE,
+            form(json!({ "url": "https://lain.example.test/baca", "secret": "", "declared": false })),
+        )
+        .await
+        .assert_redirect_back_with_errors(&["declared"]);
+    // Nothing moved, and the same reader is saved again without it.
+    manager
+        .put(&app, PAGE, form(json!({ "secret": "", "declared": false })))
+        .await
+        .assert_redirect_back_without_errors();
+    let saved = audited("integrations.reader_saved").await;
+    assert_eq!(saved.len(), 3);
+    assert_eq!(saved[1]["declared"], "hrms.receipt.reader.declaration.v1");
+    assert_eq!(saved[2]["declared"], Value::Null);
+    // Back to the sandbox nothing leaves, so there is nothing to declare.
+    manager
+        .put(
+            &app,
+            PAGE,
+            form(json!({ "provider": "sandbox", "url": "", "secret": "", "declared": false })),
+        )
+        .await
+        .assert_redirect_back_without_errors();
+}

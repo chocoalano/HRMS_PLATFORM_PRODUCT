@@ -35,6 +35,11 @@ pub enum RosterRefusal {
         employee: String,
         date: String,
     },
+    /// With the hours the shifts have now, a week being copied would make two of them meet.
+    CopyOverlap {
+        employee: String,
+        date: String,
+    },
     /// A day with punches on it stays as it was.
     Worked {
         employee: String,

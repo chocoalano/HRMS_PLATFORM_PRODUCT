@@ -52,11 +52,14 @@ pub async fn save(ports: &impl Ports, tenant: &Tenant, actor: &User, command: Re
         if command.provider == ReaderProvider::HttpV1 && secret.is_none() && !held.has_secret {
             return Ok(Err(IntegrationRefusal::WeakSecret));
         }
-        let switching_on = command.enabled && !held.enabled;
-        if switching_on && !command.declared {
+        // The declaration is about who the files go to, so another outside service needs it anew.
+        let elsewhere = command.provider == ReaderProvider::HttpV1
+            && (held.provider != ReaderProvider::HttpV1 || held.url.as_deref() != url.as_ref().map(|url| url.as_str()));
+        let declaring = command.enabled && (!held.enabled || elsewhere);
+        if declaring && !command.declared {
             return Ok(Err(IntegrationRefusal::NeedsDeclaration));
         }
-        let declaration = switching_on.then(|| Declared {
+        let declaration = declaring.then(|| Declared {
             by_sub: actor.sub.clone(),
             at: laravel::now().timestamp(),
             version: READER_DECLARATION.to_owned(),

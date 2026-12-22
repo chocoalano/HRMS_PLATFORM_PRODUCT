@@ -7,14 +7,16 @@ use laravel::time::civil::Date;
 use serde_json::json;
 
 use crate::domains::approvals::{Actor, ApprovalRefusal, Check, Reply, State, Subject, Submission, run_approvals};
-use crate::domains::organization::{People as _, Person, Ports as _, manage_delegations, manage_structure, same_name};
+use crate::domains::organization::{
+    PayCalendar as _, People as _, Person, Ports as _, manage_delegations, manage_structure, same_name,
+};
 use crate::domains::overtime::application::commands::Asking;
 use crate::domains::overtime::application::ports::{Attendance, Journal, Ports};
 use crate::domains::overtime::domain::repositories::OvertimeRepository;
 use crate::domains::overtime::domain::{
-    AHEAD_DAYS, AuditAction, AuditEntry, BACKDATE_DAYS, DAY_MINUTES, DayType, Flag, OvertimeRefusal, OvertimeRequest,
-    OvertimeRules, OvertimeStatus, WEEK_MINUTES, counted, day_type, limit_refusal, minutes_between,
-    weighted_half_minutes,
+    AHEAD_DAYS, APPROVED, AuditAction, AuditEntry, BACKDATE_DAYS, CANCELLED, DAY_MINUTES, DayType, Flag,
+    OvertimeRefusal, OvertimeRequest, OvertimeRules, OvertimeStatus, REJECTED, REQUESTED, WEEK_MINUTES, counted,
+    day_type, limit_refusal, minutes_between, weighted_half_minutes,
 };
 use crate::shared::auth::User;
 use crate::shared::tenancy;
@@ -110,6 +112,14 @@ pub async fn request(ports: &impl Ports, tenant: &Tenant, actor: &User, asked: A
 
     laravel::db::transaction(async |_| {
         ports.overtime().lock(scope, person.id).await?;
+        if ports
+            .organization()
+            .pay()
+            .closed(scope, asked.work_date, asked.work_date)
+            .await?
+        {
+            return Ok(Err(OvertimeRefusal::PeriodClosed));
+        }
         let around = ports.overtime().between(scope, before, after).await?;
         let held: Vec<&OvertimeRequest> = around
             .iter()
@@ -190,6 +200,7 @@ pub async fn request(ports: &impl Ports, tenant: &Tenant, actor: &User, asked: A
             }),
         };
         ports.journal().audit(tenant, Some(actor), entry).await?;
+        announce(ports, tenant, Some(actor), REQUESTED, &made, None).await?;
 
         Ok(Ok(made))
     })
@@ -253,11 +264,13 @@ pub async fn decide(
         let Some(approval) = waiting.first() else {
             return Ok(Err(Refused::Overtime(OvertimeRefusal::UnknownRequest)));
         };
-        if reply.approved
-            && run_approvals::answers(ports.approvals(), scope, actor, approval).await?
-            && stopped_before(ports, scope, &found).await?
-        {
-            return Ok(Err(Refused::Overtime(OvertimeRefusal::Departed)));
+        if reply.approved && run_approvals::answers(ports.approvals(), scope, actor, approval).await? {
+            if stopped_before(ports, scope, &found).await? {
+                return Ok(Err(Refused::Overtime(OvertimeRefusal::Departed)));
+            }
+            if closed(ports, scope, &found).await? {
+                return Ok(Err(Refused::Overtime(OvertimeRefusal::ClosedDecision)));
+            }
         }
         let answered = run_approvals::decide(ports.approvals(), tenant, user, actor, approval.id, reply).await?;
         let after = match answered {
@@ -283,7 +296,7 @@ pub async fn lapse(ports: &impl Ports, tenant: &Tenant) -> laravel::Result<usize
         };
         answered += laravel::db::transaction(async |_| {
             ports.overtime().lock(scope, found.employee_id).await?;
-            if stopped_before(ports, scope, &found).await? {
+            if stopped_before(ports, scope, &found).await? || closed(ports, scope, &found).await? {
                 run_approvals::escalate(ports.approvals(), tenant, &late).await?;
 
                 return Ok::<_, laravel::Error>(0);
@@ -312,6 +325,15 @@ async fn stopped_before(ports: &impl Ports, scope: TenantScope, found: &Overtime
     Ok(people.iter().any(|person| {
         person.id == found.employee_id && person.stopped_on(today).is_some_and(|from| found.work_date >= from)
     }))
+}
+
+/// Whether the day worked is in a locked payroll period.
+async fn closed(ports: &impl Ports, scope: TenantScope, found: &OvertimeRequest) -> laravel::Result<bool> {
+    ports
+        .organization()
+        .pay()
+        .closed(scope, found.work_date, found.work_date)
+        .await
 }
 
 /// Closes what still waits for overtime someone may no longer work. Returns how many.
@@ -343,6 +365,7 @@ pub async fn close_departed(ports: &impl Ports, tenant: &Tenant) -> laravel::Res
                 meta: json!({ "employee_id": found.employee_id, "departed": true }),
             };
             ports.journal().audit(tenant, None, entry).await?;
+            announce(ports, tenant, None, CANCELLED, &found, Some(OvertimeStatus::Pending)).await?;
 
             Ok(1)
         })
@@ -363,9 +386,9 @@ async fn apply(
 ) -> laravel::Result<Result<(), Refused>> {
     let scope = TenantScope::of(tenant);
     let id = found.id;
-    let (status, action) = match state {
-        State::Approved => (OvertimeStatus::Approved, AuditAction::Approved),
-        State::Rejected => (OvertimeStatus::Rejected, AuditAction::Rejected),
+    let (status, action, event) = match state {
+        State::Approved => (OvertimeStatus::Approved, AuditAction::Approved, APPROVED),
+        State::Rejected => (OvertimeStatus::Rejected, AuditAction::Rejected, REJECTED),
         State::Pending | State::Cancelled => return Ok(Ok(())),
     };
     if !ports
@@ -381,8 +404,35 @@ async fn apply(
         meta: json!({ "employee_id": found.employee_id }),
     };
     ports.journal().audit(tenant, by, entry).await?;
+    announce(ports, tenant, by, event, found, None).await?;
 
     Ok(Ok(()))
+}
+
+/// Tells the rest of the platform what became of a request: who, which day, which hours, never the
+/// reason. Call it in the transaction that changed the request. `was` is what a cancelled request
+/// had been.
+async fn announce(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    by: Option<&User>,
+    name: &'static str,
+    request: &OvertimeRequest,
+    was: Option<OvertimeStatus>,
+) -> laravel::Result<()> {
+    let mut payload = json!({
+        "request_id": request.id,
+        "employee_id": request.employee_id,
+        "work_date": request.work_date.to_string(),
+        "start_minute": request.start_minute,
+        "end_minute": request.end_minute,
+    });
+    if let Some(was) = was {
+        payload["was"] = json!(was);
+    }
+    let subject = format!("overtime_request:{}", request.id);
+
+    ports.journal().publish(tenant, by, name, &subject, payload).await
 }
 
 /// Takes back a request. Whoever asked may while it waits; HR may void an approved one.
@@ -405,7 +455,12 @@ pub async fn cancel(ports: &impl Ports, tenant: &Tenant, user: &User, actor: &Ac
                 }
                 OvertimeStatus::Pending
             }
-            OvertimeStatus::Approved if keeps && !own => OvertimeStatus::Approved,
+            OvertimeStatus::Approved if keeps && !own => {
+                if closed(ports, scope, &found).await? {
+                    return Ok(Err(OvertimeRefusal::ClosedVoid));
+                }
+                OvertimeStatus::Approved
+            }
             OvertimeStatus::Pending | OvertimeStatus::Approved => return Ok(Err(OvertimeRefusal::NotTheirs)),
             OvertimeStatus::Rejected | OvertimeStatus::Cancelled => return Ok(Err(OvertimeRefusal::NotPending)),
         };
@@ -425,6 +480,7 @@ pub async fn cancel(ports: &impl Ports, tenant: &Tenant, user: &User, actor: &Ac
             meta: json!({ "employee_id": found.employee_id, "was": from }),
         };
         ports.journal().audit(tenant, Some(user), entry).await?;
+        announce(ports, tenant, Some(user), CANCELLED, &found, Some(from)).await?;
 
         Ok(Ok(()))
     })
@@ -489,7 +545,7 @@ pub async fn lines(
                 minutes_between(request.start_minute, request.end_minute),
             )
             .await?;
-        let (minutes, flag) = counted(seen.window, seen.came, seen.left);
+        let (minutes, flag) = counted(seen.window, &seen.stretches);
         let before = already.entry((request.employee_id, request.work_date)).or_default();
         let weighted = weighted_half_minutes(day, *before + minutes) - weighted_half_minutes(day, *before);
         *before += minutes;

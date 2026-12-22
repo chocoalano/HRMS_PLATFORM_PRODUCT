@@ -8,9 +8,9 @@ use serde_json::json;
 use crate::domains::organization::{People as _, Person, Ports as _};
 use crate::domains::payroll::application::commands::SalaryCommand;
 use crate::domains::payroll::application::ports::{Journal, Ports, Records};
-use crate::domains::payroll::domain::repositories::PayrollRepository;
+use crate::domains::payroll::domain::repositories::{CutoffRepository, PayrollRepository};
 use crate::domains::payroll::domain::{
-    AuditAction, AuditEntry, Inputs, LATEST_CUTOFF, Pay, PayrollRefusal, Salary, Unpaid, compute, period, salary_on,
+    AuditAction, AuditEntry, Inputs, LATEST_CUTOFF, Pay, PayrollRefusal, Salary, Unpaid, compute, salary_on, window,
 };
 use crate::shared::auth::User;
 use crate::shared::tenancy;
@@ -130,8 +130,15 @@ pub async fn cutoff(ports: &impl Ports, scope: TenantScope) -> laravel::Result<O
     ports.payroll().cutoff_day(scope).await
 }
 
+/// The days of a period; `None` when the month is not one.
+pub async fn days_of(ports: &impl Ports, scope: TenantScope, month: &str) -> laravel::Result<Option<(Date, Date)>> {
+    let kept = ports.cutoffs().cutoffs(scope).await?;
+
+    Ok(window(month, cutoff(ports, scope).await?, &kept))
+}
+
 pub async fn simulate(ports: &impl Ports, scope: TenantScope, month: &str) -> Done<Simulation> {
-    let Some((from, to)) = period(month, cutoff(ports, scope).await?) else {
+    let Some((from, to)) = days_of(ports, scope, month).await? else {
         return Ok(Err(PayrollRefusal::BadMonth));
     };
     let held = by_employee(ports.payroll().salaries(scope).await?);

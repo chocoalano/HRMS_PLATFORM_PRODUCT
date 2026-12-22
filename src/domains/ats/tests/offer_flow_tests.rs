@@ -25,7 +25,7 @@ use crate::testing::fixtures::{create, in_tenant, platform, tenant_id};
 const BODY: &str = "Kepada {{full_name}},\n\nKami menawarkan posisi {{ job_title }} dengan gaji {{salary}} per bulan, \
                     mulai {{start_date}}. Mohon jawab paling lambat {{offer_expires_on}}.";
 
-async fn template(name: &str, body: &str) -> u64 {
+pub(super) async fn template(name: &str, body: &str) -> u64 {
     let (name, body) = (name.to_owned(), body.to_owned());
     let maju = tenant().await;
     in_tenant("maju-jaya", async || {
@@ -43,14 +43,14 @@ async fn template(name: &str, body: &str) -> u64 {
 }
 
 /// An opened requisition (paying 5 to 6 million) with Siti applying, and a letter to offer with.
-struct Offering {
-    requisition: u64,
-    candidate: u64,
-    application: u64,
-    template: u64,
+pub(super) struct Offering {
+    pub(super) requisition: u64,
+    pub(super) candidate: u64,
+    pub(super) application: u64,
+    pub(super) template: u64,
 }
 
-async fn offering(app: &Application, office: &Office, headcount: u32) -> Offering {
+pub(super) async fn offering(app: &Application, office: &Office, headcount: u32) -> Offering {
     let requisition = opened(app, office, headcount, "k-1").await;
     let candidate = siti(app, office).await;
     let application = added(app, &office.recruiter, requisition, candidate).await;
@@ -63,7 +63,7 @@ async fn offering(app: &Application, office: &Office, headcount: u32) -> Offerin
     }
 }
 
-fn terms(template: u64, salary: i64, key: &str) -> Value {
+pub(super) fn terms(template: u64, salary: i64, key: &str) -> Value {
     json!({
         "template_id": template,
         "job_title": "Kasir Senior",
@@ -74,11 +74,11 @@ fn terms(template: u64, salary: i64, key: &str) -> Value {
     })
 }
 
-fn make(app: &Application, who: &Person, application: u64, body: &Value) -> TestRequest {
+pub(super) fn make(app: &Application, who: &Person, application: u64, body: &Value) -> TestRequest {
     who.post(app, &format!("/ats/applications/{application}/offers"), body.clone())
 }
 
-async fn offers(app: &Application, who: &Person, application: u64) -> Vec<Value> {
+pub(super) async fn offers(app: &Application, who: &Person, application: u64) -> Vec<Value> {
     file(app, who, application, "offers")
         .await
         .as_array()
@@ -87,11 +87,18 @@ async fn offers(app: &Application, who: &Person, application: u64) -> Vec<Value>
 }
 
 /// The newest version.
-async fn latest(app: &Application, who: &Person, application: u64) -> Value {
+pub(super) async fn latest(app: &Application, who: &Person, application: u64) -> Value {
     offers(app, who, application).await.first().expect("an offer").clone()
 }
 
-async fn made(app: &Application, who: &Person, application: u64, template: u64, salary: i64, key: &str) -> u64 {
+pub(super) async fn made(
+    app: &Application,
+    who: &Person,
+    application: u64,
+    template: u64,
+    salary: i64,
+    key: &str,
+) -> u64 {
     make(app, who, application, &terms(template, salary, key))
         .await
         .assert_redirect_back_without_errors();
@@ -99,15 +106,15 @@ async fn made(app: &Application, who: &Person, application: u64, template: u64, 
     latest(app, who, application).await["id"].as_u64().unwrap()
 }
 
-fn act(app: &Application, who: &Person, offer: u64, action: &str, body: Value) -> TestRequest {
+pub(super) fn act(app: &Application, who: &Person, offer: u64, action: &str, body: Value) -> TestRequest {
     who.post(app, &format!("/ats/offers/{offer}/{action}"), body)
 }
 
-fn send(app: &Application, who: &Person, offer: u64) -> TestRequest {
+pub(super) fn send(app: &Application, who: &Person, offer: u64) -> TestRequest {
     act(app, who, offer, "dispatch", json!({}))
 }
 
-fn answered(app: &Application, who: &Person, offer: u64, outcome: &str, reason: &str) -> TestRequest {
+pub(super) fn answered(app: &Application, who: &Person, offer: u64, outcome: &str, reason: &str) -> TestRequest {
     act(
         app,
         who,
@@ -992,4 +999,54 @@ async fn the_second_approval_runs_by_the_rule_of_the_requisitions(app: Applicati
         latest(&app, &office.recruiter, set.application).await["status"],
         "approved"
     );
+}
+
+/// Whoever sent the offer up may not decide it, so no job asks them to.
+#[laravel::test(app = create)]
+async fn whoever_submitted_an_offer_is_never_asked_to_approve_it(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let office = office(&app, &platform).await;
+    let set = offering(&app, &office, 2).await;
+    office
+        .hr
+        .put(
+            &app,
+            "/approval-rules",
+            json!({ "subject": "requisition", "levels": 1, "hours": 8, "on_overdue": "escalate" }),
+        )
+        .await
+        .assert_redirect_back_without_errors();
+    // The requester's own manager also recruits and keeps recruitment: the turn goes to HR instead.
+    let andi = Person::with(
+        &app,
+        &platform,
+        "sub-andi",
+        &[permission::ATS_MANAGE, permission::ATS_RECRUIT, permission::SELF_VIEW],
+    )
+    .await;
+    let offer = made(&app, &andi, set.application, set.template, 7_000_000, "o-1").await;
+    act(&app, &andi, offer, "submission", json!({}))
+        .await
+        .assert_redirect_back_without_errors();
+    let asked = async |sub: &str| -> Vec<String> {
+        told_to(sub)
+            .await
+            .into_iter()
+            .map(|one| one.0)
+            .filter(|said| said.contains("Offer di atas anggaran"))
+            .collect()
+    };
+
+    app.command("approvals:remind").await.assert_successful();
+    assert_eq!(asked("sub-andi").await, Vec::<String>::new());
+    assert_eq!(asked("sub-sari").await.len(), 1);
+    // Half the time, then past it.
+    app.travel_to("2026-12-14T07:00:00Z".parse::<Timestamp>().unwrap());
+    app.command("approvals:deadlines").await.assert_successful();
+    assert_eq!(asked("sub-andi").await, Vec::<String>::new());
+    app.travel_to("2026-12-14T11:00:00Z".parse::<Timestamp>().unwrap());
+    app.command("approvals:deadlines").await.assert_successful();
+    assert_eq!(asked("sub-andi").await, Vec::<String>::new());
+    assert_eq!(asked("sub-sari").await.len(), 3, "{:?}", asked("sub-sari").await);
 }

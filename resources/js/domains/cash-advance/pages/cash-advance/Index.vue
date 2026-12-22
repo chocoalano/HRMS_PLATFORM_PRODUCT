@@ -22,7 +22,7 @@ import {
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/shared/components/ui/empty';
 import { Input } from '@/shared/components/ui/input';
 import { Textarea } from '@/shared/components/ui/textarea';
-import { formatDay, formatRupiah } from '@/shared/lib/format';
+import { formatDay, formatRupiah, typedRupiah } from '@/shared/lib/format';
 import { useKeeping, usePolicy, useRequest } from '../../composables/useCashAdvance';
 import {
     estimateOf,
@@ -40,6 +40,8 @@ const props = defineProps<{
     tenant: string;
     linked: boolean;
     advances: Advance[];
+    /** What they may still borrow; null while it is not known. */
+    available: number | null;
     book: Advance[];
     policy: Policy;
     outstanding: number;
@@ -50,7 +52,9 @@ const { form, ask, removal, cancelling, cancel } = useRequest(props.tenant);
 const keeping = useKeeping(props.tenant);
 const terms = usePolicy(props.tenant, props.policy);
 
-const estimate = computed(() => estimateOf(form.principal, form.tenor, props.policy.interest_bps_per_year));
+const estimate = computed(() =>
+    estimateOf(typedRupiah(form.principal), form.tenor, props.policy.interest_bps_per_year),
+);
 const refused = computed(() => (removal.errors as Record<string, string | undefined>).advance);
 const errorsOf = (errors: object) => errors as Record<string, string | undefined>;
 const disbursing = computed(() => props.book.find((one) => one.id === keeping.disbursing.value));
@@ -69,7 +73,7 @@ const guide = computed(() => ({
         {
             target: 'ajukan',
             title: 'Ajukan kasbon',
-            text: 'Isi jumlah, lama cicilan, dan alasannya. Batas dan lama cicilan paling banyak tertulis di bawah formulir.',
+            text: 'Isi jumlah, lama cicilan, dan alasannya. Aturannya tertulis di atas formulir, dan yang masih bisa Anda pinjam di bawah kolom jumlah.',
         },
         {
             target: 'riwayat',
@@ -89,6 +93,7 @@ const guide = computed(() => ({
     ],
     steps: [
         'Atasan Anda memutuskan. Kasbon yang disetujui dicairkan Finance, lalu cicilan mulai bulan berikutnya lewat payroll.',
+        'Batas kasbon berlaku untuk semuanya sekaligus: sisa pokok kasbon yang menunggu, disetujui, atau sedang dicicil ditambah pengajuan baru tidak boleh melewatinya. Diperiksa saat mengajukan dan saat menyetujui.',
         props.policy.interest_bps_per_year > 0
             ? `Kasbon berbunga ${percentOf(props.policy.interest_bps_per_year)} per tahun, flat: bunga seluruh tenor dibagi rata ke cicilan. Bunga yang berlaku adalah yang tertulis saat kasbon dicairkan. Cicilan sama besar, sisa pembagian ada di cicilan terakhir.`
             : 'Kasbon tidak berbunga. Cicilan sama besar, sisa pembagian ada di cicilan terakhir.',
@@ -132,6 +137,7 @@ const statusVariant = (status: Advance['status']) =>
                             id="ca-principal"
                             v-slot="field"
                             label="Jumlah (Rp)"
+                            :hint="available === null ? undefined : `Masih bisa dipinjam: ${formatRupiah(available)}.`"
                             :error="form.errors.principal"
                             required
                         >
@@ -339,7 +345,9 @@ const statusVariant = (status: Advance['status']) =>
         <Card v-if="can.policy" data-tour="aturan">
             <CardHeader>
                 <h2 class="text-base font-medium">Aturan kasbon</h2>
-                <CardDescription>Berlaku untuk pengajuan berikutnya.</CardDescription>
+                <CardDescription>
+                    Berlaku untuk pengajuan berikutnya; batas jumlah juga diperiksa saat menyetujui.
+                </CardDescription>
             </CardHeader>
             <CardContent>
                 <form novalidate class="flex flex-col gap-4" @submit.prevent="terms.save">

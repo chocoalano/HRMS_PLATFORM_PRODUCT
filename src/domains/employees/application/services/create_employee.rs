@@ -7,7 +7,7 @@ use crate::domains::employees::application::ports::{Journal, Ports};
 use crate::domains::employees::domain::repositories::{EmployeeRepository, EmploymentRepository, HistoryRepository};
 use crate::domains::employees::domain::{
     AuditAction, AuditEntry, Conflict, Employee, EmployeeDetails, EmployeeEvent, EmploymentTerms, EventName,
-    FieldChange, HistorySource, Movement, Note, conflicts,
+    FieldChange, HistorySource, Movement, Note, conflicts, incoming_problem,
 };
 use crate::domains::organization::{Approval, Ports as _, StructureRepository, manage_structure};
 use crate::shared::auth::User;
@@ -27,6 +27,9 @@ pub async fn run(
     starting: Starting,
 ) -> laravel::Result<Result<Employee, Conflict>> {
     let scope = TenantScope::of(tenant);
+    if let Some(conflict) = incoming_problem(None, &details, tenancy::today()) {
+        return Ok(Err(conflict));
+    }
     let created = db::transaction(async |_| {
         // Saves take turns, so two can't both find the same email free.
         ports.organization().structure().lock(scope).await?;
@@ -73,6 +76,7 @@ pub async fn run(
                 reason: note.reason.clone(),
                 affects_salary: false,
                 document_id: None,
+                never_started: false,
             };
             // The first agreement is part of adding the person, so it waits for nobody.
             let change = ports

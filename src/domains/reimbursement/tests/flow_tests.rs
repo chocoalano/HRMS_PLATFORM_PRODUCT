@@ -1,17 +1,22 @@
 //! Reimbursement from asking to paid.
 
+use laravel::config::database::ConnectionConfig;
+use laravel::db;
 use laravel::http::client::Attachment;
 use laravel::storage;
 use laravel::testing::prelude::*;
 use laravel::time::Timestamp;
+use laravel::time::civil::date;
 use serde_json::{Value, json};
 use sso_sas::testing::FakePlatform;
 
+use crate::domains::reimbursement::{Asking, Receipt, ReimbursementRefusal, ports, request_reimbursement};
 use crate::shared::audit::AuditEvent;
+use crate::shared::auth::User;
 use crate::shared::auth::access::permission;
 use crate::shared::events::OutboxEvent;
 use crate::testing::fixtures::api::{body, get};
-use crate::testing::fixtures::workforce::{Person, SELF, employee, joins, reports_to};
+use crate::testing::fixtures::workforce::{Person, SELF, employee, joins, reports_to, tenant};
 use crate::testing::fixtures::{bearers, create, in_tenant, platform};
 
 const HR: [&str; 3] = [
@@ -696,5 +701,89 @@ async fn the_next_turn_keeps_what_an_earlier_one_agreed_to_and_may_raise_it_only
     assert_eq!(
         (done["status"].as_str(), done["approved_amount"].as_i64()),
         (Some("approved"), Some(300_000))
+    );
+}
+
+/// Commits what the connection in use has written, and leaves it as the test expects it: in a
+/// transaction, at the savepoint each checkout of it starts from.
+async fn commit() {
+    db::query!("COMMIT; BEGIN; SAVEPOINT laravel_checkout")
+        .unprepared()
+        .await
+        .unwrap();
+}
+
+#[laravel::test(app = create)]
+async fn one_receipt_sent_by_two_people_at_once_is_taken_once(app: Application) {
+    let _disk = storage::fake("local").unwrap();
+    let platform = platform();
+    let _fake = platform.serve();
+    let office = office(&app, &platform).await;
+    let transport = category(&app, &office, transport()).await;
+    // A test keeps each connection in a transaction it never commits. The setup is committed here, so
+    // that a second connection, signed in as the application is, sees it and the two senders are
+    // really apart. The databases are the test's own and are dropped after it.
+    let signed_in: Option<String> = in_tenant("maju-jaya", async || {
+        commit().await;
+
+        db::query!("SELECT concat_ws(' ', current_database(), current_user)")
+            .scalar()
+            .await
+            .unwrap()
+    })
+    .await;
+    let signed_in = signed_in.unwrap();
+    let (database, role) = signed_in.split_once(' ').unwrap();
+    let mut url = crate::testing::server();
+    url.set_path(database);
+    url.set_username(role).unwrap();
+    url.set_password(Some(crate::testing::SHARED_PASSWORD)).unwrap();
+    db::manager().add_connection(
+        "first-sender".to_owned(),
+        ConnectionConfig::new(url.as_str())
+            .max_connections(1)
+            .initialize("SET search_path TO hrms"),
+    );
+    // The use case is asked directly, as the web and the API both do.
+    let ask = async |sub: &str| {
+        let user = User::first_where(User::sub.eq(sub)).await.unwrap().unwrap();
+        let asked = Asking {
+            category_id: transport,
+            amount: 250_000,
+            expense_date: date(2026, 12, 10),
+            description: "Taksi".to_owned(),
+            receipt: Some(Receipt {
+                name: "struk.jpg".to_owned(),
+                contents: b"one paper".to_vec(),
+            }),
+        };
+
+        request_reimbursement::request(&ports(), &tenant().await, &user, asked)
+            .await
+            .unwrap()
+    };
+    // The first claim stays uncommitted while the second is sent, so that the two are at once.
+    let sent = tokio::sync::Notify::new();
+    let first = db::using_connection(
+        "first-sender".to_owned(),
+        Box::pin(async {
+            let made = ask(office.budi.sub).await;
+            sent.notify_one();
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            commit().await;
+
+            made.map(|claim| claim.id)
+        }),
+    );
+    let second = async {
+        sent.notified().await;
+        in_tenant("maju-jaya", async || ask(office.andi.sub).await).await
+    };
+    let (first, second) = tokio::join!(first, second);
+
+    assert!(first.is_ok(), "{first:?}");
+    assert!(
+        matches!(second, Err(ReimbursementRefusal::DuplicateReceipt)),
+        "{second:?}"
     );
 }

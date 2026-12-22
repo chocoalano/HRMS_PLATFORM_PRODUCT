@@ -1,12 +1,12 @@
 <script setup lang="ts">
 import { employeeRoutes } from '../api/routes';
-import { UserCheckIcon, UserMinusIcon, UserXIcon, UsersIcon } from '@lucide/vue';
+import { ClockIcon, UserCheckIcon, UserMinusIcon, UserXIcon, UsersIcon } from '@lucide/vue';
 
 import Stat from '@/shared/components/layout/Stat.vue';
 import Stats from '@/shared/components/layout/Stats.vue';
 import type { StatusCounts } from '../types';
 
-/** The four figures the overview and the list share; each opens the list filtered to what it counts. */
+/** The figures the overview and the list share; each opens the list filtered to what it counts. */
 defineProps<{ counts: StatusCounts }>();
 </script>
 
@@ -15,7 +15,7 @@ defineProps<{ counts: StatusCounts }>();
         <Stat
             label="Total karyawan"
             :value="counts.all"
-            hint="Semua status"
+            :hint="counts.incoming > 0 ? 'Di luar yang belum mulai' : 'Semua status'"
             :icon="UsersIcon"
             :href="employeeRoutes.list"
         />
@@ -49,6 +49,14 @@ defineProps<{ counts: StatusCounts }>();
             hint="Sudah tidak bekerja"
             :icon="UserXIcon"
             :href="employeeRoutes.withStatus('resigned')"
+        />
+        <Stat
+            v-if="counts.incoming > 0"
+            label="Belum mulai"
+            :value="counts.incoming"
+            hint="Menunggu hari pertama"
+            :icon="ClockIcon"
+            :href="employeeRoutes.withStatus('incoming')"
         />
     </Stats>
 </template>

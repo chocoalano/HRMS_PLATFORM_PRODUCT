@@ -70,6 +70,13 @@ fn can(held: &[&str]) -> Value {
         "ats.evaluate",
         "ats.manage",
         "onboarding.work",
+        "performance.manage",
+        "lms.manage",
+        "analytics.view",
+        "analytics.manage",
+        "analytics.export",
+        "audit.view",
+        "audit.manage",
     ];
     assert!(
         held.iter().all(|name| all.contains(name)),
@@ -257,6 +264,7 @@ async fn can_is_per_active_tenant(app: Application) {
                     "notifications.manage",
                     "ats.request",
                     "ats.recruit",
+                    "analytics.view",
                 ]),
             );
 
@@ -316,7 +324,7 @@ async fn shared_props_do_not_leak_other_fields(app: Application) {
                 .scope("user", |user| user.has("name").has("email"))
                 .scope("tenant", |tenant| tenant.has("name").has("slug"))
                 .each("tenants", |tenant| tenant.has("id").has("name").has("slug"))
-                .has_count("can", 31)
+                .has_count("can", 38)
         });
         response
             .assert_dont_see("sub-budi")

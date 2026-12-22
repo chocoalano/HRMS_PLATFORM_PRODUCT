@@ -106,9 +106,16 @@ fn carried(kind: &LeaveType, book: &[LedgerEntry], year: i16) -> Option<Carried>
         .carry_max
         .map_or(left, |max| left.min(Days::whole(i64::from(max))));
 
+    // Days already booked for the new year are spoken for: the cap takes only what is still free.
+    let booked: Days = book
+        .iter()
+        .filter(|entry| entry.effective_on >= new_year && matches!(entry.kind, EntryKind::Used | EntryKind::Reversal))
+        .map(|entry| entry.days)
+        .sum();
+
     Some(Carried {
         days,
-        over_cap: left - days,
+        over_cap: (left - days).min((left + booked).max(Days::default())),
     })
 }
 
@@ -147,8 +154,21 @@ fn expiry_period(year: i16) -> String {
     format!("carry-expiry:{year}")
 }
 
-/// What one person's book of one type is owed on `on`.
-pub fn due(kind: &LeaveType, book: &[LedgerEntry], on: Date, eligible: bool) -> Vec<Due> {
+/// Carried days, not yet written off, that are gone before leave starting on `starts_on` begins, and
+/// the last day they could be used.
+pub fn lapsing_before(kind: &LeaveType, book: &[LedgerEntry], on: Date, starts_on: Date) -> Option<(Days, Date)> {
+    [on.year(), starts_on.year()]
+        .into_iter()
+        .filter_map(|year| {
+            at_stake(kind, book, year)
+                .filter(|(_, deadline)| starts_on > *deadline && !written(book, &expiry_period(year)))
+        })
+        .max_by_key(|(days, _)| *days)
+}
+
+/// What one person's book of one type is owed on `on`. `waiting` holds the first days of what they
+/// asked for and nobody has answered: carried days such a request may still use do not lapse yet.
+pub fn due(kind: &LeaveType, book: &[LedgerEntry], on: Date, eligible: bool, waiting: &[Date]) -> Vec<Due> {
     let mut owed = Vec::new();
     let (year, month) = (on.year(), on.month());
     let expiry = |days: Days, effective_on: Date, period: String| Due {
@@ -167,18 +187,33 @@ pub fn due(kind: &LeaveType, book: &[LedgerEntry], on: Date, eligible: bool) -> 
     if let Some((unused, deadline)) = at_stake(kind, book, year)
         && on > deadline
         && !written(book, &expiry_period(year))
+        && !waiting.iter().any(|&day| day.year() == year && day <= deadline)
     {
         let effective_on = deadline.tomorrow().unwrap_or(deadline);
         owed.push(expiry(unused, effective_on, expiry_period(year)));
     }
     let details = &kind.details;
+    // A year changed from one way to the other is given once: what came by the month counts
+    // against the whole quota, and after the whole quota no month brings more.
+    let by_month = format!("accrual:{year}-");
+    let came_by_month: Days = book
+        .iter()
+        .filter(|one| one.kind == EntryKind::Grant)
+        .filter(|one| {
+            one.period
+                .as_deref()
+                .is_some_and(|period| period.starts_with(&by_month))
+        })
+        .map(|one| one.days)
+        .sum();
     let quota = match details.accrual {
         Accrual::Manual => None,
         Accrual::Yearly => Some((
-            Days::whole(i64::from(details.default_days)),
+            Days::whole(i64::from(details.default_days)) - came_by_month,
             format!("accrual:{year}"),
             date(year, 12, 31),
         )),
+        Accrual::Monthly if written(book, &format!("accrual:{year}")) => None,
         Accrual::Monthly => Some((
             monthly_share(details.default_days, month),
             format!("accrual:{year}-{month:02}"),

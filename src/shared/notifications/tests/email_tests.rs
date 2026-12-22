@@ -10,6 +10,7 @@ use sso_sas::testing::FakePlatform;
 use crate::shared::auth::User;
 use crate::shared::auth::access::permission;
 use crate::shared::notifications::{self, Delivery, InAppNotification, Notice, NotificationEmail};
+use crate::shared::tenancy::TenantContext;
 use crate::testing::fixtures::api::{body, get, put};
 use crate::testing::fixtures::workforce::{Person, SELF, joins, tenant};
 use crate::testing::fixtures::{self as common, bearers, create, platform};
@@ -97,6 +98,42 @@ async fn a_notice_is_emailed_once(app: Application) {
     let kept = delivery("approval:1:1").await;
     assert_eq!(kept.status, "sent");
     assert!(kept.sent_at.is_some());
+}
+
+/// Lets another run send everything else the moment this one has sent its first, as happens when a
+/// batch outlasts the lock that keeps one sender at a time.
+fn another_run_sends_the_rest() {
+    let context = TenantContext::of(common::tenant_id("maju-jaya")).expect("a test tenant");
+    let mut url = crate::testing::server();
+    url.set_path(context.database());
+    let script = r"
+CREATE FUNCTION hrms.another_run() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF pg_trigger_depth() = 1 THEN
+        UPDATE hrms.notification_deliveries SET status = 'sent' WHERE id <> NEW.id AND status = 'queued';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER another_run AFTER UPDATE ON hrms.notification_deliveries
+    FOR EACH ROW WHEN (NEW.status = 'sent') EXECUTE FUNCTION hrms.another_run();";
+
+    crate::testing::psql(&url, script).expect("the trigger is in place");
+}
+
+#[laravel::test(app = create)]
+async fn a_notice_another_run_has_sent_meanwhile_is_not_sent_again(app: Application) {
+    another_run_sends_the_rest();
+    let platform = platform();
+    let _web = platform.serve();
+    budi(&app, &platform).await;
+    let mail = mail::fake();
+    tell("sub-budi", "approval:1:1", "Menunggu Anda", "/approvals").await;
+    tell("sub-budi", "approval:2:1", "Menunggu Anda juga", "/approvals").await;
+
+    send(&app).await;
+
+    mail.assert_sent_times::<NotificationEmail>(1);
+    assert_eq!(delivery("approval:2:1").await.status, "sent");
 }
 
 #[laravel::test(app = create)]

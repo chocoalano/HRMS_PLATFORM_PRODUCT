@@ -62,6 +62,34 @@ pub enum CandidateRefusal {
     NotDuplicate,
     /// A hired or emptied record is not folded into another.
     CannotMerge,
+    /// Either record has a request that still waits to be carried out.
+    MergeWaiting,
+    /// A consent from before the candidate took their consent back.
+    ConsentBeforeRequest,
+    /// A request from a day still to come.
+    RequestFuture,
+    /// One request already waits.
+    RequestPending,
+}
+
+/// Why how long records are kept was not changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RetentionRefusal {
+    BadMonths,
+}
+
+/// Why a publication or a cost was not written down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourcingRefusal {
+    /// There is none such.
+    Unknown,
+    BadChannel,
+    /// Not a web address.
+    BadLink,
+    /// A day still to come.
+    BadDate,
+    BadAmount,
+    BadNote,
 }
 
 /// Why something in the pipeline was not done.
@@ -102,11 +130,15 @@ pub enum PipelineRefusal {
     BadInterviewers,
     /// An interview that was called off.
     Cancelled,
+    /// The candidate's record was cleared when its time ran out.
+    Cleared,
     /// An interview that already has a scorecard cannot be called off.
     Scored,
     BadScore,
     /// A scorecard is handed in once, and not changed.
     AlreadyScored,
+    /// The requisition has not ended.
+    StillOpen,
 }
 
 /// Why an offer was not made, changed, sent or answered.
@@ -150,4 +182,61 @@ pub enum OfferRefusal {
     LongReason,
     /// Whoever asked for the approval may not answer it.
     OwnRequest,
+}
+
+/// Why a hired candidate was not made an employee.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ConversionRefusal {
+    /// There is no such application.
+    Unknown,
+    /// The application is not on the hired stage.
+    NotPicked,
+    /// The candidate became an employee through another application.
+    Hired,
+    /// The candidate has no consent that holds today.
+    NoConsent,
+    /// The requisition was turned down, cancelled or never agreed to.
+    Cancelled,
+    /// Every seat is taken by someone hired or who accepted an offer.
+    NoSeat,
+    /// There is no accepted offer, and HR did not say to go on without one.
+    NoOffer,
+    /// Employee records hold this person already.
+    Duplicate,
+    /// Someone who left has these details, and HR did not say to make a new record anyway.
+    Former,
+    NumberTaken,
+    EmailTaken,
+    /// The NIK belongs to an employee who has not left.
+    NikTaken,
+    /// The employee to link to is not there.
+    NoEmployee,
+    /// The pay to record is not above zero.
+    BadSalary,
+}
+
+/// Why an onboarding template or task was not changed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OnboardingRefusal {
+    /// There is none such within reach.
+    Unknown,
+    BadName,
+    /// None, or more than fifty.
+    BadItems,
+    BadTitle,
+    BadDue,
+    BadDepartment,
+    /// Someone who does not work here.
+    BadOwner,
+    /// A dependency on a task that is not there.
+    BadDependency,
+    /// Tasks that wait for each other.
+    Circular,
+    /// What it depends on is not done.
+    Waiting,
+    NeedsEvidence,
+    /// Not a PDF, PNG or JPG.
+    BadFile,
+    FileTooLarge,
+    LongNote,
 }

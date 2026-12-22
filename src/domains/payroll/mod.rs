@@ -31,6 +31,7 @@ mod application {
         pub mod report_payroll;
         pub mod run_cutoff;
         pub mod run_payroll;
+        pub mod share_figures;
     }
 }
 
@@ -49,7 +50,7 @@ mod domain {
     pub use policies::{
         EXPORT_CONTRACT, EXPORT_CONTRACT_EWA, EXPORT_CONTRACT_STATUTORY, EXPORT_CONTRACT_TAX, Inputs, LATEST_CUTOFF,
         Pay, RULE_VERSION, RULE_VERSION_EWA, RULE_VERSION_STATUTORY, RULE_VERSION_TAX, Unpaid, compute, contract_of,
-        is_statutory, may_lock, period, salary_on, spoken_date, spoken_period, wage_base,
+        is_statutory, may_lock, period, salary_on, spoken_date, spoken_period, wage_base, window,
     };
     pub use salary::Salary;
     pub use snapshot::{
@@ -92,7 +93,9 @@ pub use application::ports::{
     Advances, CategoryUse, Claims, Deliveries, EarnedWages, Endpoint, Journal, Overtime, Ports, Records, Statutory,
     Worked,
 };
-pub use application::services::{bridge_export, reconcile_accounting, report_payroll, run_cutoff, run_payroll};
+pub use application::services::{
+    bridge_export, reconcile_accounting, report_payroll, run_cutoff, run_payroll, share_figures,
+};
 pub use domain::repositories::{CutoffRepository, PayrollRepository};
 pub use domain::{
     Component, Cutoff, CutoffState, EXPORT_CONTRACT, EXPORT_CONTRACT_EWA, EXPORT_CONTRACT_STATUTORY,
@@ -192,12 +195,14 @@ mod tests {
     mod accounting_delivery_tests;
     mod bridge_flow_tests;
     mod bridge_tests;
+    mod closed_period_tests;
     mod common;
     mod cutoff_tests;
     mod earned_wage_tests;
     mod flow_tests;
     mod repository_tests;
     mod service_tests;
+    mod share_figures_tests;
     mod statutory_tests;
     mod zone_tests;
 }

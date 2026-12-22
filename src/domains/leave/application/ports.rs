@@ -1,6 +1,7 @@
 //! What a use case needs from outside, and the set of ports it is handed.
 
 use laravel::time::civil::Date;
+use serde_json::Value;
 
 use crate::domains::approvals::ApprovalPorts;
 use crate::domains::attendance::DayKind;
@@ -32,13 +33,24 @@ pub trait Calendar: Send + Sync {
     fn today(&self, scope: TenantScope, employee_id: u64) -> impl Future<Output = laravel::Result<Date>> + Send;
 }
 
-/// The audit trail, in the tenant's database. Call it in the transaction that makes the change.
+/// The audit trail and the outbox, in the tenant's database. Call it in the transaction that makes
+/// the change, so that neither is saved without the other. No actor when the system acts.
 pub trait Journal: Send + Sync {
     fn audit(
         &self,
         tenant: &Tenant,
         actor: Option<&User>,
         entry: AuditEntry,
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// Leaves an event for the rest of the platform.
+    fn publish(
+        &self,
+        tenant: &Tenant,
+        actor: Option<&User>,
+        name: &'static str,
+        subject: &str,
+        payload: Value,
     ) -> impl Future<Output = laravel::Result<()>> + Send;
 }
 

@@ -6,6 +6,10 @@ pub enum Conflict {
     Nik,
     /// The company keeps a structure, so this field moves only by an approved movement.
     MovementOnly(&'static str),
+    /// A record waits to start only for a day that has not passed.
+    StartDate,
+    /// Someone who already works, or once did, does not wait to start.
+    AlreadyWorking,
 }
 
 /// Why an account was not linked to an employee.

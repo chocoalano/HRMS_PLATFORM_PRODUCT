@@ -449,7 +449,7 @@ pub mod charts {
 
     use crate::domains::organization::delivery::http::requests::AsOf;
     use crate::domains::organization::delivery::http::responses::{
-        DelegationView, DottedView, LineView, PersonView, PlacedView,
+        ColleagueView, DelegationView, DottedView, LineView, PersonView, PlacedView,
     };
     use crate::domains::organization::{ports, report_organization};
     use crate::shared::auth::access::permission;
@@ -479,6 +479,7 @@ pub mod charts {
                 tenant => workspace.tenant.sso_tenant_id.clone(),
                 date => day,
                 people => people,
+                joining => chart.joining.into_iter().map(ColleagueView::from).collect::<Vec<_>>(),
                 pending => chart.pending.into_iter().map(LineView::from).collect::<Vec<_>>(),
                 delegations => chart.delegations.into_iter().map(DelegationView::from).collect::<Vec<_>>(),
                 can => json!({ "manage": workspace.can(permission::EMPLOYEES_UPDATE).await? }),

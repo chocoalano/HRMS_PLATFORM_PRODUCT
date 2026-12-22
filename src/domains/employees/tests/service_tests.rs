@@ -9,10 +9,14 @@ use crate::domains::employees::{
     AuditAction, AuditEntry, Conflict, Document, DocumentDetails, DocumentKind, DocumentRepository, Employee,
     EmployeeCriteria, EmployeeDetails, EmployeeEvent, EmployeeIdentity, EmployeeRepository, EmployeeStatus,
     EmploymentChange, EmploymentRepository, EmploymentTerms, EventName, Files, Handover, IdentityRepository, Journal,
-    LoginAccess, Member, Notices, PermissionRefusal, PermissionRepository, Ports, Reminder, ReminderLine,
+    LoginAccess, Member, NoShows, Notices, PermissionRefusal, PermissionRepository, Ports, Reminder, ReminderLine,
     ReminderRepository, StatusCounts, create_employee, delete_employee, manage_permissions, update_employee,
 };
 use crate::domains::employees::{AccessRecord, Difference, ImportRun, Issue, OversightRepository, RowError, Source};
+use crate::domains::employees::{
+    Applied, OtherSignatures, SignatureProvider, SignatureReport, SignatureRepository, SignatureRequest,
+    SignatureState, Template, TemplateDetails,
+};
 use crate::domains::employees::{
     AssetDetails, AssetStatus, CompanyAsset, FieldChange, HistoryEntry, HistoryRepository, HistorySource, Note,
     Starting,
@@ -22,10 +26,7 @@ use crate::domains::employees::{
     Evidence, ProfileChange, ProfileChangeRepository, ProfileRequest, ProfileRequestState,
 };
 use crate::domains::employees::{OffboardingItem, OffboardingRepository, Tick};
-use crate::domains::employees::{
-    SignatureProvider, SignatureRepository, SignatureRequest, SignatureState, Template, TemplateDetails,
-};
-use crate::domains::organization::{Approval, OrganizationPorts};
+use crate::domains::organization::{Answering, Approval, OrganizationPorts};
 use crate::shared::auth::User;
 use crate::shared::notifications::Aside;
 use crate::shared::notifications::deadlines::Again;
@@ -58,8 +59,10 @@ struct Fakes {
     export_requests: NoExportRequests,
     signatures: NoSignatures,
     provider: NoProvider,
+    others: NoOthers,
     organization: OrganizationPorts,
     offboarding: NoOffboarding,
+    no_shows: UnheardNoShows,
 }
 
 impl Ports for Fakes {
@@ -92,7 +95,9 @@ impl Ports for Fakes {
     type ExportRequests = NoExportRequests;
     type Signatures = NoSignatures;
     type Provider = NoProvider;
+    type Others = NoOthers;
     type Offboarding = NoOffboarding;
+    type NoShows = UnheardNoShows;
 
     fn signatures(&self) -> &NoSignatures {
         &self.signatures
@@ -100,6 +105,14 @@ impl Ports for Fakes {
 
     fn provider(&self) -> &NoProvider {
         &self.provider
+    }
+
+    fn others(&self) -> &NoOthers {
+        &self.others
+    }
+
+    fn no_shows(&self) -> &UnheardNoShows {
+        &self.no_shows
     }
 
     fn offboarding(&self) -> &NoOffboarding {
@@ -434,6 +447,10 @@ impl EmploymentRepository for NoEmployments {
         unimplemented!()
     }
 
+    async fn redate(&self, _: TenantScope, _: u64, _: Date) -> laravel::Result<bool> {
+        unimplemented!()
+    }
+
     async fn mark_applied(&self, _: TenantScope, _: u64) -> laravel::Result<bool> {
         unimplemented!()
     }
@@ -574,6 +591,14 @@ impl EmployeeRepository for FakeEmployees {
             .all()
             .into_iter()
             .find(|row| row.tenant_id == scope.id() && row.id == id && row.deleted_at.is_none()))
+    }
+
+    async fn everyone(&self, scope: TenantScope) -> laravel::Result<Vec<Employee>> {
+        Ok(self
+            .all()
+            .into_iter()
+            .filter(|row| row.tenant_id == scope.id() && row.deleted_at.is_none())
+            .collect())
     }
 
     async fn number_taken(&self, scope: TenantScope, number: &str, except: Option<u64>) -> laravel::Result<bool> {
@@ -918,7 +943,7 @@ impl HistoryRepository for FakeHistory {
 fn note() -> Note {
     Note {
         reason: "Perbaikan data".to_owned(),
-        effective_date: laravel::now().date(),
+        effective_date: crate::shared::tenancy::today(),
         source: HistorySource::Form,
     }
 }
@@ -1344,6 +1369,30 @@ impl SignatureRepository for NoSignatures {
     }
 
     async fn note_event(&self, _: TenantScope, _: &str, _: &str) -> laravel::Result<()> {
+        unimplemented!("not used by these use cases")
+    }
+}
+
+#[derive(Default)]
+struct NoOthers;
+
+#[derive(Default)]
+struct UnheardNoShows;
+
+impl NoShows for UnheardNoShows {
+    fn never_started<'a>(&'a self, _: &'a Tenant, _: Option<&'a User>, _: u64) -> Answering<'a, ()> {
+        unimplemented!("not used by these use cases")
+    }
+}
+
+impl OtherSignatures for NoOthers {
+    fn receive<'a>(
+        &'a self,
+        _: &'a Tenant,
+        _: &'a str,
+        _: SignatureReport,
+        _: Option<String>,
+    ) -> Answering<'a, Option<Applied>> {
         unimplemented!("not used by these use cases")
     }
 }

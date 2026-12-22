@@ -166,6 +166,65 @@ async fn records_of_former_employees_stay_until_hr_says_how_long(app: Applicatio
 }
 
 #[laravel::test(app = create)]
+async fn how_long_ago_someone_left_goes_by_the_companys_day(app: Application) {
+    // 03:00 on the 15th in Jakarta, while UTC still says the 14th.
+    app.travel_to("2026-12-14T20:00:00Z".parse::<Timestamp>().unwrap());
+    let _disk = files();
+    let platform = platform();
+    let _fake = platform.serve();
+    let hr = hr(&app, &platform).await;
+    let id = on_file(&app, &hr, "E-1", "3201010101010001").await;
+    left(id, "2021-12-14").await;
+    hr.put(&app, "/employee-reports/retention", json!({ "years": 5 }))
+        .await
+        .assert_redirect()
+        .assert_session_missing("errors");
+
+    app.command("employees:retention").await.assert_successful();
+
+    assert_eq!(held(id).await, (false, Vec::new()));
+}
+
+/// Without a structure, a direct edit takes a leaver on again and lets them go again.
+#[laravel::test(app = create)]
+async fn someone_taken_on_again_is_not_purged_by_their_old_leaving(app: Application) {
+    app.travel_to("2026-12-14T02:00:00Z".parse::<Timestamp>().unwrap());
+    let _disk = files();
+    let platform = platform();
+    let _fake = platform.serve();
+    let hr = hr(&app, &platform).await;
+    let id = on_file(&app, &hr, "E-1", "3201010101010001").await;
+    left(id, "2020-06-30").await;
+    for status in ["active", "resigned"] {
+        hr.put(
+            &app,
+            &format!("/employees/{id}"),
+            json!({
+                "employee_number": "E-1", "full_name": "E-1", "hire_date": "2015-01-05",
+                "email": "e1@example.test", "status": status, "reason": "Perubahan status",
+            }),
+        )
+        .await
+        .assert_redirect()
+        .assert_session_missing("errors");
+        common::in_tenant("maju-jaya", async || {
+            let row = Employee::find_or_fail(id).await.unwrap();
+            assert_eq!(row.status.has_left(), status == "resigned", "the edit is in");
+        })
+        .await;
+    }
+    hr.put(&app, "/employee-reports/retention", json!({ "years": 5 }))
+        .await
+        .assert_redirect()
+        .assert_session_missing("errors");
+
+    app.command("employees:retention").await.assert_successful();
+
+    let (numbers, papers) = held(id).await;
+    assert!(numbers && papers.len() == 1, "their last leaving is days old");
+}
+
+#[laravel::test(app = create)]
 async fn switching_it_on_takes_the_right_to_see_the_numbers(app: Application) {
     let platform = platform();
     let _fake = platform.serve();

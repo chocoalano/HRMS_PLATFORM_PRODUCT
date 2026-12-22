@@ -111,4 +111,6 @@ berhenti; pemeriksaan liveness sungguhan (hanya yang dilaporkan penyedia).
   ia dicatat dan menunggu tinjauan. Aturan "tolak" tetap menolak.
 - Rute kiosk (`/api/v1/hrms/kiosk`, `/kiosk/punches`) tidak lewat `resolve_bearer_workspace`; tokennya
   memilih tenant. `routes_tests.rs` mendaftarkannya sebagai pengecualian yang tetap wajib `Throttle`.
-
+- Tanpa `direction`, ketukan dalam 3 menit sejak absen terakhir orang itu (dari mana pun) dianggap
+  ketukan yang sama: server menjawab dengan absen yang sudah ada dan tidak mencatat apa pun. Tanpa ini
+  ketukan kedua langsung dibaca pulang (atau masuk lagi sesudah pulang).

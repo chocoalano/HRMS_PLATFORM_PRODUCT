@@ -94,7 +94,11 @@ fn date_terms(details: &mut TypeDetails, before: Option<&TypeDetails>, from_next
         None => Some(on.last_of_month().tomorrow()?),
     };
     let holds = details.carry_max.is_some() || details.carry_expiry_month.is_some();
-    details.carry_since = holds.then(|| before.and_then(|one| one.carry_since).unwrap_or(on));
+    // Terms that changed start over today, so that the year already running keeps its balances.
+    let kept = before
+        .filter(|one| (one.carry_max, one.carry_expiry_month) == (details.carry_max, details.carry_expiry_month))
+        .and_then(|one| one.carry_since);
+    details.carry_since = holds.then(|| kept.unwrap_or(on));
 
     Ok(())
 }
@@ -166,7 +170,7 @@ pub async fn grant(ports: &impl Ports, tenant: &Tenant, actor: &User, asked: Gra
         .all(scope)
         .await?
         .into_iter()
-        .filter(|person| !person.has_left && branch_access::sees(person.id))
+        .filter(|person| person.here() && branch_access::sees(person.id))
         .map(|person| (person.id, person))
         .collect();
     let mut ids = asked.employee_ids.clone();

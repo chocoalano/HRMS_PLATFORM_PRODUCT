@@ -41,7 +41,10 @@ watch(adding, (now) => now && start());
     <Card data-tour="persetujuan">
         <CardHeader>
             <h2 class="text-base font-medium">Persetujuan data</h2>
-            <CardDescription>Berlaku 12 bulan sejak diperoleh. Yang terbaru tampil paling atas.</CardDescription>
+            <CardDescription
+                >Berlaku 12 bulan sejak diperoleh untuk dipakai merekrut. Yang terbaru tampil paling
+                atas.</CardDescription
+            >
         </CardHeader>
         <CardContent class="flex flex-col gap-4">
             <p v-if="!records.length" class="text-sm text-muted-foreground">Belum ada persetujuan.</p>
@@ -50,7 +53,7 @@ watch(adding, (now) => now && start());
                     <span class="flex flex-wrap items-center justify-between gap-2 text-sm">
                         <span class="font-medium">{{ consentMethodLabels[one.method] }}</span>
                         <Badge :variant="one.covers ? 'default' : 'destructive'">
-                            {{ one.covers ? 'Berlaku' : 'Kedaluwarsa' }}
+                            {{ one.withdrawn ? 'Dicabut' : one.covers ? 'Berlaku' : 'Kedaluwarsa' }}
                         </Badge>
                     </span>
                     <span class="text-sm text-muted-foreground">

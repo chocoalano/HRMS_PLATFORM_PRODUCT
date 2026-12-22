@@ -309,7 +309,7 @@ async fn the_file_is_named_and_typed_for_its_format(app: Application) {
         let _fake = platform.serve();
         let budi = exporter(&app, &platform).await;
         employee("maju-jaya", "E-001", "Andi Pratama").await;
-        let today = laravel::now().format("%Y%m%d");
+        let today = crate::shared::tenancy::today().strftime("%Y%m%d");
 
         let csv = budi
             .get(&app, "/employee-exports?format=csv&purpose=Rekap+audit+internal")
@@ -480,7 +480,8 @@ async fn formula_cells_are_neutralised(app: Application) {
         );
         // What is not at risk is left alone.
         assert_eq!(rows[6][3], "0812345");
-        assert_eq!(rows[6][10], "'\t=cmd");
+        // Split at the tab too, `=cmd` would start a cell of its own.
+        assert_eq!(rows[6][10], "'\t'=cmd");
     })
     .await;
 }
@@ -745,4 +746,33 @@ async fn a_pdf_says_on_every_page_that_it_is_secret_who_took_it_and_why(app: App
         assert_eq!(text.matches("Rekap audit internal").count(), pages);
     })
     .await;
+}
+
+/// Excel set to Indonesian splits a CSV at `;`, so what follows one starts a cell of its own.
+#[test]
+fn a_formula_cannot_start_a_cell_after_a_separator_and_reads_back_as_typed() {
+    for risky in [
+        "x;=1+1",
+        "x;=cmd|' /C calc'!A0;y",
+        "Jl. A;+62",
+        "a\n=1",
+        "a\t@b",
+        "a;; -1",
+        "x;\"=1+1\"",
+    ] {
+        let safe = spreadsheet::safe_cell(risky);
+        let opened: Vec<&str> = safe.split([';', '\t', '\n', '\r']).collect();
+        assert!(
+            opened
+                .iter()
+                .all(|cell| !cell.trim_start_matches(['"', ' ']).starts_with(['=', '+', '-', '@'])),
+            "{risky:?} became {safe:?}"
+        );
+        let bytes = spreadsheet::csv_bytes(&[vec!["address".to_owned()], vec![safe]]).unwrap();
+        let read = spreadsheet::read_rows(&bytes, "karyawan.csv").unwrap();
+        assert_eq!(read[1].cells[0], risky);
+    }
+    for plain in ["Jl. A; Blok 2", "a;'b", "satu\ndua"] {
+        assert_eq!(spreadsheet::safe_cell(plain), plain);
+    }
 }

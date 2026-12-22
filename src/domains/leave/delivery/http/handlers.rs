@@ -37,7 +37,7 @@ async fn me(ports: &impl Ports, workspace: &Workspace) -> laravel::Result<Option
     Ok(
         manage_delegations::person_of(ports.organization(), workspace.scope(), workspace.user.id)
             .await?
-            .filter(|person| !person.has_left),
+            .filter(|person| person.here()),
     )
 }
 
@@ -185,6 +185,21 @@ fn refuse(refusal: LeaveRefusal) -> laravel::Result<()> {
         LeaveRefusal::NotPending => invalid!(request => "Pengajuan ini sudah diputuskan atau dibatalkan."),
         LeaveRefusal::NotTheirs => invalid!(request => "Anda tidak bisa membatalkan pengajuan ini."),
         LeaveRefusal::TooOld => invalid!(starts_on => "Cuti paling lambat diajukan 30 hari setelah tanggal mulainya."),
+        LeaveRefusal::PeriodClosed => {
+            invalid!(
+                starts_on => "Periode payroll untuk tanggal itu sudah dikunci, jadi cuti tanpa upah tidak bisa diajukan lagi. Hubungi HR atau bagian payroll."
+            )
+        }
+        LeaveRefusal::ClosedDecision => {
+            invalid!(
+                decision => "Periode payroll untuk tanggal itu sudah dikunci. Tolak pengajuannya, atau minta bagian payroll membuka kembali periode itu lebih dulu."
+            )
+        }
+        LeaveRefusal::ClosedVoid => {
+            invalid!(
+                request => "Periode payroll untuk tanggal itu sudah dikunci, jadi cuti tanpa upah yang sudah disetujui tidak bisa dibatalkan. Buka kembali periodenya lebih dulu."
+            )
+        }
         LeaveRefusal::Departed => {
             invalid!(decision => "Karyawan ini sudah tidak aktif pada tanggal itu. Tolak pengajuannya.")
         }
@@ -377,7 +392,7 @@ pub mod time_off_admin {
             .all(scope)
             .await?
             .into_iter()
-            .filter(|person| !person.has_left && branch_access::sees(person.id))
+            .filter(|person| person.here() && branch_access::sees(person.id))
             .map(|person| PersonView {
                 balances: balances.remove(&person.id).unwrap_or_default().into_iter().collect(),
                 id: person.id,

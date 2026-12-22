@@ -16,6 +16,11 @@ pub enum OvertimeRefusal {
     InsideShift,
     /// Whoever it is about no longer works here on that day.
     Departed,
+    /// The day is in a payroll period that is locked: asking, agreeing to it and voiding it would
+    /// each change pay that is already fixed.
+    PeriodClosed,
+    ClosedDecision,
+    ClosedVoid,
     UnknownRequest,
     NotPending,
     NotTheirs,

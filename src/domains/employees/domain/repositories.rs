@@ -44,6 +44,10 @@ pub trait EmployeeRepository: Send + Sync {
 
     fn status_counts(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<StatusCounts>> + Send;
 
+    /// Every live employee of the tenant, whatever branches the person asking is limited to, ordered
+    /// by number. For telling whether somebody is on record already.
+    fn everyone(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<Vec<Employee>>> + Send;
+
     /// Whether another employee has the number, deleted ones included.
     fn number_taken(
         &self,
@@ -417,6 +421,9 @@ pub trait EmploymentRepository: Send + Sync {
         scope: TenantScope,
         today: Date,
     ) -> impl Future<Output = laravel::Result<Vec<EmploymentChange>>> + Send;
+
+    /// Moves a change that still waits to another day, and says whether there was one to move.
+    fn redate(&self, scope: TenantScope, id: u64, day: Date) -> impl Future<Output = laravel::Result<bool>> + Send;
 
     /// Marks the change applied. `false` when it was no longer waiting.
     fn mark_applied(&self, scope: TenantScope, id: u64) -> impl Future<Output = laravel::Result<bool>> + Send;

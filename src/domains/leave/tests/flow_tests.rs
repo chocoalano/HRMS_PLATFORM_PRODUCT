@@ -1132,3 +1132,81 @@ async fn expired(employee: u64, leave_type: u64, days: u16) {
     })
     .await;
 }
+
+/// A collective day over leave that waits takes nothing; once that leave is not taken after all, the
+/// day is still everyone's day off.
+#[laravel::test(app = create)]
+async fn a_collective_day_is_taken_once_the_leave_that_covered_it_falls_away(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let office = office(&app, &platform).await;
+    let annual = type_id(&app, &office.hr, "Cuti tahunan").await;
+    let declare = async |day: &str| {
+        office
+            .hr
+            .post(
+                &app,
+                "/time-off/collective-days",
+                json!({ "day": day, "name": "Cuti bersama", "leave_type_id": annual }),
+            )
+            .await
+            .assert_redirect_back_without_errors();
+    };
+    let ask = async |from: &str, to: &str| {
+        office
+            .budi
+            .post(&app, "/time-off/requests", asking(annual, from, to))
+            .await
+            .assert_redirect_back_without_errors();
+    };
+    let decide = async |approved: bool| {
+        let waiting = waiting(&app, &office.andi).await;
+        let url = waiting[0]["decide_url"].as_str().unwrap().to_owned();
+        office
+            .andi
+            .put(
+                &app,
+                &url,
+                json!({ "approved": approved, "level": 1, "note": "Catatan" }),
+            )
+            .await
+            .assert_redirect_back_without_errors();
+    };
+    let newest = async || {
+        office.budi.list(&app, "/time-off", "requests").await[0]["id"]
+            .as_u64()
+            .unwrap()
+    };
+    let balance = async || annual_balance(&app, &office.budi).await["balance"].clone();
+
+    // Refused.
+    ask("2026-12-21", "2026-12-21").await;
+    declare("2026-12-21").await;
+    assert_eq!(balance().await, json!(12));
+    decide(false).await;
+    assert_eq!(balance().await, json!(11));
+
+    // Taken back while it waits.
+    ask("2026-12-22", "2026-12-22").await;
+    declare("2026-12-22").await;
+    let id = newest().await;
+    office
+        .budi
+        .delete(&app, &format!("/time-off/requests/{id}"))
+        .await
+        .assert_redirect_back_without_errors();
+    assert_eq!(balance().await, json!(10));
+
+    // Voided after approval: two days come back, and the collective one is taken.
+    ask("2026-12-28", "2026-12-29").await;
+    decide(true).await;
+    declare("2026-12-28").await;
+    assert_eq!(balance().await, json!(8));
+    let id = newest().await;
+    office
+        .hr
+        .delete(&app, &format!("/time-off/requests/{id}"))
+        .await
+        .assert_redirect_back_without_errors();
+    assert_eq!(balance().await, json!(9));
+}

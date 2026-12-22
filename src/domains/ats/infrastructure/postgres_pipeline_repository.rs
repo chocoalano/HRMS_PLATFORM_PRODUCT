@@ -133,6 +133,31 @@ impl PipelineRepository for PostgresPipelineRepository {
         Ok(rows.into_iter().map(Application::from).collect())
     }
 
+    async fn applications(&self, scope: TenantScope) -> laravel::Result<Vec<Application>> {
+        let rows = Row::query()
+            .filter(Row::tenant_id.eq(scope.id()))
+            .order_by(Row::id.asc())
+            .get()
+            .await?;
+
+        Ok(rows.into_iter().map(Application::from).collect())
+    }
+
+    async fn histories(&self, scope: TenantScope, application_ids: &[u64]) -> laravel::Result<Vec<StageChange>> {
+        if application_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let theirs = ChangeRow::tenant_id.eq(scope.id()) & ChangeRow::application_id.is_in(application_ids.to_vec());
+        let rows = ChangeRow::query()
+            .filter(theirs)
+            .order_by(ChangeRow::at.asc())
+            .order_by(ChangeRow::id.asc())
+            .get()
+            .await?;
+
+        Ok(rows.into_iter().map(StageChange::from).collect())
+    }
+
     async fn add_application(&self, scope: TenantScope, new: NewApplication) -> laravel::Result<Application> {
         let row = create!(Row {
             tenant_id: scope.id(),

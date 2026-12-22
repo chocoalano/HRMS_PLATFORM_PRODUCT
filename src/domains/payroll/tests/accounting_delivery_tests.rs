@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 use sso_sas::testing::FakePlatform;
 
 use super::common::{Bridge, PERIOD, bridge, user};
-use crate::domains::integrations::{self, DeliveryStatus, EndpointCommand, deliver_events, manage_endpoint};
+use crate::domains::integrations::{
+    self, DeliveryStatus, EndpointCommand, Source, deliver_events, manage_dead_letters, manage_endpoint,
+};
 use crate::shared::audit::AuditEvent;
 use crate::shared::auth::access::{self, permission};
 use crate::shared::tenancy::{Tenant, TenantScope};
@@ -304,6 +306,111 @@ async fn after_six_failures_the_period_has_an_exception_which_a_sent_again_deliv
     assert_eq!(exceptions[0]["open"], false);
     assert_eq!(prop(&app, &hr, PAGE, "delivery").await["status"], "accepted");
     assert_eq!(prop(&app, &hr, PAGE, "cutoff").await["state"], "exported");
+}
+
+/// The failed delivery is in the queue of failed deliveries, with the exception it opened.
+async fn given_up_on(app: &Application, office: &Bridge) -> (String, u64) {
+    endpoint(office, true).await;
+    let key = handed_over(app, office).await;
+    let _fake = world(client::sequence().when_empty(down()));
+    deliver(app, office, 0).await;
+    for wait in [1, 5, 30, 120, 720] {
+        deliver(app, office, wait).await;
+    }
+    let id = office
+        .within(async || {
+            deliver_events::delivery_of(&integrations::ports(), TenantScope::of(&office.tenant), &key)
+                .await
+                .unwrap()
+                .unwrap()
+                .id
+        })
+        .await;
+
+    (key, id)
+}
+
+/// A day has gone by since anybody signed in: whoever looks after payroll and integrations.
+async fn keeper(app: &Application, platform: &FakePlatform) -> Person {
+    let people = [
+        permission::PAYROLL_MANAGE,
+        permission::INTEGRATIONS_MANAGE,
+        permission::SELF_VIEW,
+    ];
+
+    Person::with(app, platform, "sub-sari", &people).await
+}
+
+#[laravel::test(app = create)]
+async fn accounting_resend_still_clears_the_payroll_exception(app: Application) {
+    let platform = platform();
+    let _web = platform.serve();
+    let office = bridge(&app, &platform).await;
+    let (_, id) = given_up_on(&app, &office).await;
+    let _web = platform.serve();
+    let hr = keeper(&app, &platform).await;
+    assert_eq!(prop(&app, &hr, PAGE, "exceptions").await[0]["open"], true);
+
+    office
+        .within(async || {
+            let actor = user("sub-sari").await;
+            let ports = integrations::dead_letter_ports();
+            manage_dead_letters::resend(&ports, &office.tenant, &actor, Source::Accounting, id)
+                .await
+                .unwrap()
+                .unwrap();
+        })
+        .await;
+
+    let _fake = world(client::sequence().push(ok()));
+    assert_eq!(deliver(&app, &office, 0).await.accepted, 1);
+    assert_eq!(prop(&app, &hr, PAGE, "exceptions").await[0]["open"], false);
+    assert_eq!(prop(&app, &hr, PAGE, "delivery").await["status"], "accepted");
+}
+
+/// Setting the delivery aside does not say that finance has what the period carries.
+#[laravel::test(app = create)]
+async fn a_discarded_delivery_leaves_the_exception_for_finance_and_reads_as_called_off(app: Application) {
+    let platform = platform();
+    let _web = platform.serve();
+    let office = bridge(&app, &platform).await;
+    let (key, id) = given_up_on(&app, &office).await;
+    let _web = platform.serve();
+    let hr = keeper(&app, &platform).await;
+
+    office
+        .within(async || {
+            let actor = user("sub-sari").await;
+            let ports = integrations::dead_letter_ports();
+            manage_dead_letters::discard(
+                &ports,
+                &office.tenant,
+                &actor,
+                Source::Accounting,
+                id,
+                "Sudah dikirim lewat berkas",
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        })
+        .await;
+
+    assert_eq!(delivery_status(&office, &key).await, Some(DeliveryStatus::Discarded));
+    assert_eq!(prop(&app, &hr, PAGE, "exceptions").await[0]["open"], true);
+    // The page has no word for it yet.
+    assert_eq!(prop(&app, &hr, PAGE, "delivery").await["status"], "cancelled");
+    let report = prop(&app, &hr, "/payroll/reconciliation", "report").await;
+    assert_eq!(report["rows"][0]["delivery"]["status"], "cancelled");
+    // Out of the failed queue, and told there as called off too.
+    assert_eq!(prop(&app, &hr, "/integrations/deliveries", "failed").await, 0);
+    assert_eq!(
+        prop(&app, &hr, "/integrations/deliveries", "deliveries").await[0]["status"],
+        "cancelled"
+    );
+    let fake = world(client::sequence().when_empty(ok()));
+    assert_eq!(deliver(&app, &office, 1_000).await.accepted, 0);
+    assert!(fake.sent().is_empty());
 }
 
 #[laravel::test(app = create)]

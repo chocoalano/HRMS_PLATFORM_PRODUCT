@@ -45,7 +45,7 @@ async fn dashboard_counts_need_employees_view(app: Application) {
             .assert_inertia()
             .equals(
                 "counts",
-                json!({ "all": 0, "active": 0, "inactive": 0, "terminated": 0, "resigned": 0 }),
+                json!({ "all": 0, "active": 0, "inactive": 0, "terminated": 0, "resigned": 0, "incoming": 0 }),
             );
     })
     .await;
@@ -179,7 +179,7 @@ async fn a_step_is_done_once_its_data_is_there(app: Application) {
             employee_id: employee.id,
             site_id: site.id,
             flexible: false,
-            starts_on: laravel::now().date(),
+            starts_on: crate::shared::tenancy::today(),
         })
         .await
         .unwrap();

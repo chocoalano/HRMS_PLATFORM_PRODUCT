@@ -10,16 +10,17 @@ import { Badge } from '@/shared/components/ui/badge';
 import { Button } from '@/shared/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/shared/components/ui/card';
 import { Spinner } from '@/shared/components/ui/spinner';
-import { formatDate } from '@/shared/lib/format';
+import { formatDate, formatDayOf } from '@/shared/lib/format';
 import { candidateRoutes } from '../../api/candidates';
 import ApplicationsCard from '../../components/ApplicationsCard.vue';
 import CandidateForm from '../../components/CandidateForm.vue';
 import ConsentCard from '../../components/ConsentCard.vue';
 import CvCard from '../../components/CvCard.vue';
+import RetentionCard from '../../components/RetentionCard.vue';
 import { useCandidateActions } from '../../composables/useCandidates';
 import { phoneShown } from '../../schemas/candidate';
 import { candidateStatusLabels, consentState, matchLabels, sourceLabels } from '../../schemas/labels';
-import type { CandidateDetail, ConsentText } from '../../types/candidate';
+import type { CandidateDetail, ConsentText, Keeping } from '../../types/candidate';
 import type { Applied, Opening } from '../../types/pipeline';
 
 const props = defineProps<{
@@ -29,6 +30,7 @@ const props = defineProps<{
     consent: ConsentText;
     applications: Applied[];
     openings: Opening[];
+    retention: Keeping;
 }>();
 
 const editing = ref(false);
@@ -42,7 +44,7 @@ const details = computed(() => [
     { label: 'Tanggal lahir', value: props.candidate.birth_date ? formatDate(props.candidate.birth_date) : '-' },
     { label: 'Sumber', value: sourceLabels[props.candidate.source] },
     { label: 'Catatan sumber', value: props.candidate.source_note || '-' },
-    { label: 'Dicatat', value: formatDate(props.candidate.created_at.slice(0, 10)) },
+    { label: 'Dicatat', value: formatDayOf(props.candidate.created_at) },
 ]);
 
 const blocked = computed(() => {
@@ -62,6 +64,11 @@ const guide = {
             text: 'Catat persetujuan baru bila kandidat menyetujui lagi.',
         },
         {
+            target: 'retensi',
+            title: 'Penyimpanan data',
+            text: 'Sampai kapan data disimpan, dan tempat mencatat permintaan hapus atau cabut persetujuan.',
+        },
+        {
             target: 'lamaran',
             title: 'Lamaran',
             text: 'Lowongan yang pernah diikuti. Buka salah satu untuk tahap, wawancara, dan penilaiannya.',
@@ -72,6 +79,8 @@ const guide = {
         'Masukkan ke talent pool kandidat yang ingin Anda hubungi lagi untuk lowongan lain.',
         'Lamarkan ke lowongan yang sedang dibuka dari kartu Lamaran.',
         'Bila ada catatan lain untuk orang yang sama, buka keduanya, lalu gabungkan ke catatan yang ingin dipertahankan.',
+        'Unggah CV tanpa kontak bila pewawancara perlu membacanya.',
+        'Bila kandidat meminta datanya dihapus atau mencabut persetujuan, catat di kartu Penyimpanan data.',
     ],
 };
 </script>
@@ -163,13 +172,20 @@ const guide = {
             </CardContent>
         </Card>
         <div class="flex min-w-0 flex-col gap-4">
-            <CvCard :tenant="tenant" :id="candidate.id" :cv="candidate.cv" />
+            <CvCard :tenant="tenant" :id="candidate.id" :cv="candidate.cv" :shared-cv="candidate.shared_cv" />
             <ConsentCard
                 :tenant="tenant"
                 :today="today"
                 :id="candidate.id"
                 :consent="consent"
                 :records="candidate.consents"
+            />
+            <RetentionCard
+                :tenant="tenant"
+                :today="today"
+                :id="candidate.id"
+                :hired="candidate.status === 'hired'"
+                :keeping="retention"
             />
         </div>
     </div>

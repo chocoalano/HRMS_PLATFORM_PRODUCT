@@ -33,7 +33,7 @@ impl Audience for BranchAudience {
                 .collect();
             let me = people
                 .iter()
-                .find(|person| person.user_id == Some(user_id) && !person.has_left)
+                .find(|person| person.user_id == Some(user_id) && person.here())
                 .map(|person| person.id);
             let lines = ports.reporting().lines(scope).await?;
             let today = tenancy::today();

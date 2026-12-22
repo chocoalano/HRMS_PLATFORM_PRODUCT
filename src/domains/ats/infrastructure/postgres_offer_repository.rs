@@ -77,6 +77,13 @@ impl OfferRepository for PostgresOfferRepository {
         Ok(rows.into_iter().map(Offer::from).collect())
     }
 
+    async fn by_reference(&self, scope: TenantScope, reference: &str) -> laravel::Result<Option<Offer>> {
+        let theirs = Row::tenant_id.eq(scope.id()) & Row::provider_reference.eq(Some(reference.to_owned()));
+        let row = Row::query().filter(theirs).first().await?;
+
+        Ok(row.map(Offer::from))
+    }
+
     async fn sent(&self, scope: TenantScope) -> laravel::Result<Vec<Offer>> {
         let rows = Row::query()
             .filter(Row::tenant_id.eq(scope.id()) & Row::status.eq(OfferStatus::Sent))

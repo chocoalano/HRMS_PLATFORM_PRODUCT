@@ -53,6 +53,12 @@ pub async fn status_counts(ports: &impl Ports, scope: TenantScope) -> laravel::R
     ports.employees().status_counts(scope).await
 }
 
+/// Everyone on record, those who left included. It ignores branch limits, so it answers "is this
+/// person already here" and nothing that is shown to someone limited.
+pub async fn everyone(ports: &impl Ports, scope: TenantScope) -> laravel::Result<Vec<Employee>> {
+    ports.employees().everyone(scope).await
+}
+
 /// The record linked to the account, if any.
 pub async fn of_account(ports: &impl Ports, scope: TenantScope, user_id: u64) -> laravel::Result<Option<Employee>> {
     Ok(of_accounts(ports, scope, vec![user_id]).await?.remove(&user_id))

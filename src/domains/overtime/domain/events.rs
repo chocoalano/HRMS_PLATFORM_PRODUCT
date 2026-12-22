@@ -2,6 +2,12 @@
 
 use serde_json::Value;
 
+/// What the rest of the platform is told: identifiers and the hours, never the reason.
+pub const REQUESTED: &str = "hrms.overtime.requested.v1";
+pub const APPROVED: &str = "hrms.overtime.approved.v1";
+pub const REJECTED: &str = "hrms.overtime.rejected.v1";
+pub const CANCELLED: &str = "hrms.overtime.cancelled.v1";
+
 #[derive(Clone, Copy, Debug)]
 pub enum AuditAction {
     RulesSaved,

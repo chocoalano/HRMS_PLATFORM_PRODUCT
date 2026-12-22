@@ -4,7 +4,7 @@ import { computed, ref } from 'vue';
 import { pipelineRoutes } from '../api/pipeline';
 import { defaultCriteria, interviewProblems } from '../schemas/pipeline';
 import { newKey } from '../schemas/requisition';
-import type { InterviewDraft, Stage } from '../types/pipeline';
+import type { Interview, InterviewDraft, Stage } from '../types/pipeline';
 
 type Problems = Record<string, string | undefined>;
 
@@ -183,6 +183,40 @@ export function useInterviewForm(tenant: string, application: () => number) {
         problems.value = interviewProblems(form);
         if (Object.keys(problems.value).length) return;
         form.post(pipelineRoutes.interviews(application()), { preserveScroll: true, onSuccess: done });
+    }
+
+    return { form, errorOf, refusal, start, save };
+}
+
+/** Moving an interview to another time or place. */
+export function useRescheduleForm(tenant: string) {
+    const form = useForm({ tenant, date: '', starts: '', ends: '', place: '', note: '' });
+    const problems = ref<Problems>({});
+
+    function errorOf(field: 'date' | 'starts' | 'ends' | 'place' | 'note'): string | undefined {
+        return problems.value[field] ?? (form.errors as Problems)[field];
+    }
+
+    const refusal = computed(() => (form.errors as Problems).action);
+
+    function start(interview: Interview) {
+        Object.assign(form, {
+            date: interview.date,
+            starts: interview.starts,
+            ends: interview.ends,
+            place: interview.place,
+            note: interview.note,
+        });
+        problems.value = {};
+        form.clearErrors();
+    }
+
+    function save(id: number, done: () => void) {
+        // The rules of a new interview that speak of time and place.
+        const whole = { ...form.data(), criteria: defaultCriteria(), interviewers: [1] };
+        problems.value = interviewProblems(whole);
+        if (Object.keys(problems.value).length) return;
+        form.put(pipelineRoutes.interview(id), { preserveScroll: true, onSuccess: done });
     }
 
     return { form, errorOf, refusal, start, save };

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { CalendarPlusIcon, ClipboardPenIcon, DownloadIcon } from '@lucide/vue';
+import { CalendarCogIcon, CalendarPlusIcon, ClipboardPenIcon, DownloadIcon } from '@lucide/vue';
 import { computed, ref } from 'vue';
 
 import ConfirmDialog from '@/shared/components/feedback/ConfirmDialog.vue';
@@ -10,6 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader } from '@/shared/compone
 import { pipelineRoutes } from '../api/pipeline';
 import { useCallOff } from '../composables/usePipeline';
 import type { Interview } from '../types/pipeline';
+import RescheduleDialog from './RescheduleDialog.vue';
 import ScorecardDialog from './ScorecardDialog.vue';
 
 const props = defineProps<{ tenant: string; interviews: Interview[] }>();
@@ -17,6 +18,8 @@ const props = defineProps<{ tenant: string; interviews: Interview[] }>();
 const { form, asking, refusal, confirm } = useCallOff(props.tenant);
 const scoring = ref<number | null>(null);
 const scored = computed(() => props.interviews.find((one) => one.id === scoring.value && one.can_score));
+const moving = ref<number | null>(null);
+const moved = computed(() => props.interviews.find((one) => one.id === moving.value && one.can_move));
 /** An interviewer who was not given the permission to score cannot hand anything in. */
 const unable = computed(() =>
     props.interviews.some(
@@ -74,6 +77,10 @@ const unable = computed(() =>
                                 Undangan .ics
                             </a>
                         </Button>
+                        <Button v-if="one.can_move" variant="outline" size="sm" @click="moving = one.id">
+                            <CalendarCogIcon aria-hidden="true" />
+                            Ubah jadwal
+                        </Button>
                         <Button v-if="one.can_cancel" variant="ghost" size="sm" @click="asking = one.id">
                             Batalkan wawancara
                         </Button>
@@ -87,6 +94,8 @@ const unable = computed(() =>
     </Card>
 
     <ScorecardDialog v-if="scored" :key="scored.id" :tenant="tenant" :interview="scored" @close="scoring = null" />
+
+    <RescheduleDialog v-if="moved" :key="moved.id" :tenant="tenant" :interview="moved" @close="moving = null" />
 
     <ConfirmDialog
         :open="asking !== null"

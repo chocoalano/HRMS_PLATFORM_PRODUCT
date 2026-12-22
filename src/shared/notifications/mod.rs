@@ -8,7 +8,10 @@ mod record;
 pub mod settings;
 pub mod templates;
 
-pub use email::{Failed, NotificationEmail, Stats, failed, retry, send_waiting, stats};
+pub use email::{
+    Failed, FailedDelivery, NotificationEmail, Stats, discard_delivery, failed, failed_deliveries, failed_delivery,
+    retry, retry_delivery, send_waiting, stats,
+};
 pub use record::{Delivery, InAppNotification};
 
 use laravel::db::Condition;
@@ -136,6 +139,19 @@ pub async fn settle(tenant: &Tenant, key: &str) -> laravel::Result<()> {
     Ok(())
 }
 
+/// Marks what was told under this key, or under any key that begins with it and a colon, as read for
+/// everyone. For a thing that is told of again under a new key each time it changes.
+pub async fn settle_under(tenant: &Tenant, key: &str) -> laravel::Result<()> {
+    let about = InAppNotification::key.eq(key) | InAppNotification::key.starts_with(format!("{key}:"));
+    let waiting = InAppNotification::tenant_id.eq(tenant.id) & about & InAppNotification::read_at.is_null();
+    update!(InAppNotification::query().filter(waiting) {
+        read_at: Some(laravel::now().timestamp()),
+    })
+    .await?;
+
+    Ok(())
+}
+
 /// Where it is said that nobody could decide a thing: apart from the asking itself, so that whoever
 /// that reached is still asked once it is theirs to decide.
 fn stuck_key(key: &str) -> String {
@@ -156,6 +172,32 @@ async fn settle_one(tenant: &Tenant, key: &str) -> laravel::Result<()> {
         read_at: Some(laravel::now().timestamp()),
     })
     .await?;
+
+    Ok(())
+}
+
+/// Removes every notice whose key starts with `prefix`, with what was still to be sent of it: what
+/// they named may no longer be kept.
+pub async fn forget(tenant: &Tenant, prefix: &str) -> laravel::Result<()> {
+    let about = InAppNotification::tenant_id.eq(tenant.id) & InAppNotification::key.starts_with(prefix);
+    let ids: Vec<u64> = InAppNotification::query()
+        .filter(about)
+        .get()
+        .await?
+        .into_iter()
+        .map(|notice| notice.id)
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    Delivery::query()
+        .filter(Delivery::notification_id.is_in(ids.clone()))
+        .delete()
+        .await?;
+    InAppNotification::query()
+        .filter(InAppNotification::id.is_in(ids))
+        .delete()
+        .await?;
 
     Ok(())
 }

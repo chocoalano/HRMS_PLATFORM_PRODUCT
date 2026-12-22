@@ -1327,3 +1327,51 @@ async fn another_tenants_pipeline_does_not_exist(app: Application) {
         .await
         .assert_status(404);
 }
+
+async fn called_off(app: &Application, who: &Person, application: u64) -> Value {
+    file(app, who, application, "interviews").await[0]["cancelled"].clone()
+}
+
+#[laravel::test(app = create)]
+async fn an_application_that_is_rejected_or_withdrawn_calls_off_the_interviews_to_come(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let office = office(&app, &platform).await;
+    let first = opened(&app, &office, 1, "k-1").await;
+    let second = opened(&app, &office, 1, "k-2").await;
+    let person = siti(&app, &office).await;
+    let recruiter = &office.recruiter;
+    let rejected = added(&app, recruiter, first, person).await;
+    let left = added(&app, recruiter, second, person).await;
+    scheduled(&app, recruiter, rejected, &[office.dewi_id], "i-1").await;
+    scheduled(&app, recruiter, left, &[office.dewi_id], "i-2").await;
+
+    move_card(&app, recruiter, first, person, "Rejected", "Belum cocok")
+        .await
+        .await
+        .assert_redirect_back_without_errors();
+    assert_eq!(called_off(&app, recruiter, rejected).await, true);
+    assert_eq!(called_off(&app, recruiter, left).await, false);
+
+    let version = file(&app, recruiter, left, "application").await["version"].clone();
+    recruiter
+        .post(
+            &app,
+            &format!("/ats/applications/{left}/withdrawals"),
+            json!({ "version": version }),
+        )
+        .await
+        .assert_redirect_back_without_errors();
+    assert_eq!(called_off(&app, recruiter, left).await, true);
+
+    assert_eq!(
+        page(&app, &office.dewi, "/ats/my-interviews", "interviews").await,
+        json!([])
+    );
+    let told: Vec<String> = told_to("sub-dewi").await.into_iter().map(|one| one.0).collect();
+    assert_eq!(
+        told.iter().filter(|said| said.contains("dibatalkan")).count(),
+        2,
+        "{told:?}"
+    );
+}

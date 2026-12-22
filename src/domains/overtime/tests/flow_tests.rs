@@ -390,3 +390,42 @@ async fn overtime_still_to_come_of_a_stopped_account_is_closed_and_worked_overti
     assert_eq!(waiting.len(), 1);
     assert!(waiting[0]["detail"].as_str().unwrap().starts_with("14/12/2026"));
 }
+
+#[laravel::test(app = create)]
+async fn the_time_between_two_stretches_at_work_is_not_paid(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let office = office(&app, &platform).await;
+    // 08:00 to 18:30, and back from 21:30 to 22:00.
+    punched(
+        office.budi_id,
+        "2026-12-14",
+        "2026-12-14T01:00:00Z",
+        "2026-12-14T11:30:00Z",
+    )
+    .await;
+    punched(
+        office.budi_id,
+        "2026-12-14",
+        "2026-12-14T14:30:00Z",
+        "2026-12-14T15:00:00Z",
+    )
+    .await;
+    office
+        .budi
+        .post(&app, "/overtime/requests", asking("2026-12-14", "18:00", "22:00"))
+        .await
+        .assert_redirect_back_without_errors();
+    let decide = office.andi.list(&app, "/approvals", "waiting").await[0]["decide_url"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    office
+        .andi
+        .put(&app, &decide, json!({ "approved": true, "level": 1 }))
+        .await
+        .assert_redirect_back_without_errors();
+
+    // Half an hour from 18:00 and half an hour from 21:30.
+    assert_eq!(mine(&app, &office.budi).await[0]["paid_minutes"], 60);
+}

@@ -110,6 +110,7 @@ impl From<records::EmploymentChange> for EmploymentChange {
                 reason: row.reason,
                 affects_salary: row.affects_salary,
                 document_id: row.document_id,
+                never_started: row.never_started,
             },
             applied_at: row.applied_at,
             cancelled_at: row.cancelled_at,

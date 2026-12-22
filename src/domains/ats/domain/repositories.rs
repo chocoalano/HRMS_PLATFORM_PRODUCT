@@ -12,6 +12,8 @@ use super::{
     NewScorecard, NewStageChange, Offer, OfferStamp, OfferStatus, OfferTerms, Reach, Requisition, RequisitionStatus,
     Scorecard, Search, Stage, StageChange, StageKind, Stamp,
 };
+use super::{ChannelPost, DataRequest, NewChannelPost, NewDataRequest, NewSourceCost, RetentionSettings, SourceCost};
+use super::{Completion, Conversion, Moved, NewConversion, NewTask, Task, TaskNotice, Template};
 use crate::shared::tenancy::TenantScope;
 
 pub trait RequisitionRepository: Send + Sync {
@@ -119,7 +121,23 @@ pub trait CandidateRepository: Send + Sync {
         details: &CandidateDetails,
     ) -> impl Future<Output = laravel::Result<()>> + Send;
 
+    /// Writes the CV, and notes that the record holds files again.
     fn set_cv(&self, scope: TenantScope, id: u64, cv: Option<&Cv>) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// The same of the CV without contacts.
+    fn set_shared_cv(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        cv: Option<&Cv>,
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// Every record that still holds a person, the oldest first.
+    fn holding(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<Vec<Candidate>>> + Send;
+
+    /// Leaves a hired candidate's record with a name, a source and dates: the employee record holds
+    /// their contacts now. Their files stay until their time is over.
+    fn strip(&self, scope: TenantScope, id: u64) -> impl Future<Output = laravel::Result<()>> + Send;
 
     fn set_talent_pool(
         &self,
@@ -212,6 +230,16 @@ pub trait PipelineRepository: Send + Sync {
         ids: &[u64],
     ) -> impl Future<Output = laravel::Result<Vec<Application>>> + Send;
 
+    /// Every application of the company, for its reports.
+    fn applications(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<Vec<Application>>> + Send;
+
+    /// The history of these applications, each one's oldest first.
+    fn histories(
+        &self,
+        scope: TenantScope,
+        application_ids: &[u64],
+    ) -> impl Future<Output = laravel::Result<Vec<StageChange>>> + Send;
+
     fn add_application(
         &self,
         scope: TenantScope,
@@ -288,6 +316,31 @@ pub trait InterviewRepository: Send + Sync {
 
     fn add_scorecard(&self, scope: TenantScope, new: NewScorecard) -> impl Future<Output = laravel::Result<()>> + Send;
 
+    /// Puts the interview where it is now, under the next revision, and forgets who was reminded to
+    /// score it.
+    fn reschedule(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        moved: &Moved,
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// The interviews not called off that ended before `before`, each with the employees who were
+    /// not yet reminded to score.
+    fn unreminded(
+        &self,
+        scope: TenantScope,
+        before: Timestamp,
+    ) -> impl Future<Output = laravel::Result<Vec<(Interview, Vec<u64>)>>> + Send;
+
+    fn reminded(
+        &self,
+        scope: TenantScope,
+        interview_id: u64,
+        employee_id: u64,
+        on: Date,
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
+
     /// Moves the interviews and scorecards of one application to another.
     fn move_to(&self, scope: TenantScope, from: u64, to: u64) -> impl Future<Output = laravel::Result<()>> + Send;
 }
@@ -311,6 +364,13 @@ pub trait OfferRepository: Send + Sync {
         scope: TenantScope,
         application_ids: &[u64],
     ) -> impl Future<Output = laravel::Result<Vec<Offer>>> + Send;
+
+    /// The offer a signature provider knows by this reference.
+    fn by_reference(
+        &self,
+        scope: TenantScope,
+        reference: &str,
+    ) -> impl Future<Output = laravel::Result<Option<Offer>>> + Send;
 
     /// Every offer that waits for the candidate's answer.
     fn sent(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<Vec<Offer>>> + Send;
@@ -343,4 +403,233 @@ pub trait OfferRepository: Send + Sync {
         application_id: u64,
         version: u32,
     ) -> impl Future<Output = laravel::Result<()>> + Send;
+}
+
+/// The conversions, the templates and the tasks of onboarding.
+pub trait OnboardingRepository: Send + Sync {
+    fn add_conversion(
+        &self,
+        scope: TenantScope,
+        new: NewConversion,
+    ) -> impl Future<Output = laravel::Result<Conversion>> + Send;
+
+    fn conversion(
+        &self,
+        scope: TenantScope,
+        id: u64,
+    ) -> impl Future<Output = laravel::Result<Option<Conversion>>> + Send;
+
+    /// What an application became.
+    fn conversion_of(
+        &self,
+        scope: TenantScope,
+        application_id: u64,
+    ) -> impl Future<Output = laravel::Result<Option<Conversion>>> + Send;
+
+    /// Every one, the latest first day first.
+    fn conversions(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<Vec<Conversion>>> + Send;
+
+    /// The one that last made or linked this employee record.
+    fn latest_conversion_of(
+        &self,
+        scope: TenantScope,
+        employee_id: u64,
+    ) -> impl Future<Output = laravel::Result<Option<Conversion>>> + Send;
+
+    /// Marks its seat as given back. `false` when it already was.
+    fn give_seat_back(
+        &self,
+        scope: TenantScope,
+        conversion_id: u64,
+        at: Timestamp,
+    ) -> impl Future<Output = laravel::Result<bool>> + Send;
+
+    /// The applications of a requisition whose hire never started: they claim no seat any more.
+    fn seats_given_back(
+        &self,
+        scope: TenantScope,
+        requisition_id: u64,
+    ) -> impl Future<Output = laravel::Result<Vec<u64>>> + Send;
+
+    /// The saved templates with their lines, by name.
+    fn templates(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<Vec<Template>>> + Send;
+
+    /// Adds it, or rewrites the one with its id, and returns that id. `None` when there is none with
+    /// the id.
+    fn save_template(
+        &self,
+        scope: TenantScope,
+        template: &Template,
+    ) -> impl Future<Output = laravel::Result<Option<u64>>> + Send;
+
+    /// `false` when there is no such template.
+    fn remove_template(&self, scope: TenantScope, id: u64) -> impl Future<Output = laravel::Result<bool>> + Send;
+
+    /// Writes the tasks of one conversion, their places turned into the ids they were given.
+    fn add_tasks(
+        &self,
+        scope: TenantScope,
+        new: Vec<NewTask>,
+    ) -> impl Future<Output = laravel::Result<Vec<Task>>> + Send;
+
+    fn task(&self, scope: TenantScope, id: u64) -> impl Future<Output = laravel::Result<Option<Task>>> + Send;
+
+    /// The tasks of these conversions, each conversion's in its order.
+    fn tasks_of(
+        &self,
+        scope: TenantScope,
+        conversion_ids: &[u64],
+    ) -> impl Future<Output = laravel::Result<Vec<Task>>> + Send;
+
+    /// The tasks an employee was given, and those that are theirs to do as the new one, the one due
+    /// first first.
+    fn tasks_for(
+        &self,
+        scope: TenantScope,
+        employee_id: u64,
+    ) -> impl Future<Output = laravel::Result<Vec<Task>>> + Send;
+
+    /// Every task not yet done.
+    fn open_tasks(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<Vec<Task>>> + Send;
+
+    /// Gives an open task to this owner, forgetting what the one before was told of it. `false`
+    /// when it was done already.
+    fn assign(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        owner_employee_id: Option<u64>,
+    ) -> impl Future<Output = laravel::Result<bool>> + Send;
+
+    /// Marks an open task done. `false` when it was done already.
+    fn complete(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        completion: Completion,
+    ) -> impl Future<Output = laravel::Result<bool>> + Send;
+
+    /// Remembers what was said of a task, so that it is said once.
+    fn noticed(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        notice: TaskNotice,
+        on: Date,
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
+}
+
+/// How long records are kept, what candidates asked to have removed, and the removing.
+pub trait RetentionRepository: Send + Sync {
+    /// The company's own, when it has said.
+    fn settings(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<Option<RetentionSettings>>> + Send;
+
+    fn save_settings(
+        &self,
+        scope: TenantScope,
+        settings: RetentionSettings,
+        by_sub: &str,
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    fn add_request(
+        &self,
+        scope: TenantScope,
+        new: NewDataRequest,
+    ) -> impl Future<Output = laravel::Result<DataRequest>> + Send;
+
+    /// The requests of one candidate, the newest first.
+    fn requests_of(
+        &self,
+        scope: TenantScope,
+        candidate_id: u64,
+    ) -> impl Future<Output = laravel::Result<Vec<DataRequest>>> + Send;
+
+    /// Every request still waiting, the oldest first.
+    fn waiting_requests(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<Vec<DataRequest>>> + Send;
+
+    /// Takes a waiting request back. Its consents count again when `restore` says so.
+    fn cancel_request(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        restore: bool,
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// Marks every waiting request of the candidate carried out.
+    fn fulfil_requests(
+        &self,
+        scope: TenantScope,
+        candidate_id: u64,
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// Hands the requests of one record to another, as a merge does with their consents.
+    fn move_requests(&self, scope: TenantScope, from: u64, to: u64)
+    -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// Takes back every consent of the candidate for this request.
+    fn withdraw_consents(
+        &self,
+        scope: TenantScope,
+        candidate_id: u64,
+        request_id: u64,
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// Clears the free text written about these applications: reasons, interview places and notes,
+    /// scorecard notes, offer letters and answers. The rows, their dates and their counts stay.
+    fn forget_text(
+        &self,
+        scope: TenantScope,
+        application_ids: &[u64],
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// Points the record at no file, its consents at no evidence, and notes the day.
+    fn forget_files(
+        &self,
+        scope: TenantScope,
+        candidate_id: u64,
+        on: Date,
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// Leaves nothing of the person in the record.
+    fn anonymize(&self, scope: TenantScope, candidate_id: u64) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// Removes the record, what was folded into it, its consents and everything about its
+    /// applications.
+    fn delete(&self, scope: TenantScope, candidate_id: u64) -> impl Future<Output = laravel::Result<()>> + Send;
+}
+
+/// Where requisitions were published, and what sources cost.
+pub trait SourcingRepository: Send + Sync {
+    /// The newest first.
+    fn posts(
+        &self,
+        scope: TenantScope,
+        requisition_id: u64,
+    ) -> impl Future<Output = laravel::Result<Vec<ChannelPost>>> + Send;
+
+    /// The new row's id; none when the form was sent before, by its key.
+    fn add_post(
+        &self,
+        scope: TenantScope,
+        new: NewChannelPost,
+    ) -> impl Future<Output = laravel::Result<Option<u64>>> + Send;
+
+    /// `false` when the requisition has no such publication.
+    fn remove_post(
+        &self,
+        scope: TenantScope,
+        requisition_id: u64,
+        id: u64,
+    ) -> impl Future<Output = laravel::Result<bool>> + Send;
+
+    /// The newest first.
+    fn costs(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<Vec<SourceCost>>> + Send;
+
+    fn add_cost(
+        &self,
+        scope: TenantScope,
+        new: NewSourceCost,
+    ) -> impl Future<Output = laravel::Result<Option<u64>>> + Send;
+
+    fn remove_cost(&self, scope: TenantScope, id: u64) -> impl Future<Output = laravel::Result<bool>> + Send;
 }

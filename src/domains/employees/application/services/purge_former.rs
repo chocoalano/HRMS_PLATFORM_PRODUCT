@@ -12,7 +12,7 @@ use crate::domains::employees::domain::repositories::{
 use crate::domains::employees::domain::{AuditAction, AuditEntry};
 use crate::domains::organization::{People as _, Ports as _};
 use crate::shared::auth::User;
-use crate::shared::tenancy::{Tenant, TenantScope, retention};
+use crate::shared::tenancy::{self, Tenant, TenantScope, retention};
 
 const SUBJECT: &str = "former_employees";
 
@@ -44,7 +44,7 @@ pub async fn run(ports: &impl Ports, tenant: &Tenant) -> laravel::Result<usize> 
     let Some(years) = years(scope).await? else {
         return Ok(0);
     };
-    let before = laravel::now().date().checked_sub(i64::from(years).years())?;
+    let before = tenancy::today().checked_sub(i64::from(years).years())?;
     let mut purged = 0;
     for person in ports.organization().people().all(scope).await? {
         // Without a day on record there is nothing to count from, so it all stays.

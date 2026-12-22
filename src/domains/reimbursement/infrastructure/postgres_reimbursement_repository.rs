@@ -31,6 +31,15 @@ impl ReimbursementRepository for PostgresReimbursementRepository {
         Ok(())
     }
 
+    async fn lock_receipt(&self, scope: TenantScope, hash: &str) -> laravel::Result<()> {
+        let key = format!("reimbursement_receipt:{}:{hash}", scope.id());
+        db::query!("SELECT pg_advisory_xact_lock(hashtext({key}))")
+            .statement()
+            .await?;
+
+        Ok(())
+    }
+
     async fn categories(&self, scope: TenantScope) -> laravel::Result<Vec<Category>> {
         let rows = CategoryRow::query()
             .filter(CategoryRow::tenant_id.eq(scope.id()))

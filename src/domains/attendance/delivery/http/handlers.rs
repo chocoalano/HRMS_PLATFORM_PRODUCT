@@ -90,6 +90,12 @@ fn refuse_roster(refusal: RosterRefusal) -> laravel::Result<()> {
             );
             invalid!(shift => message)
         }
+        RosterRefusal::CopyOverlap { employee, date } => {
+            let message = format!(
+                "Dengan jam shift saat ini, jadwal {employee} pada {date} bentrok. Periksa jam shiftnya atau isi hari itu sendiri; belum ada yang disalin."
+            );
+            invalid!(shift => message)
+        }
         RosterRefusal::Worked { employee, date } => {
             let message = format!("{employee} sudah absen pada {date}, jadwalnya tidak bisa diubah.");
             invalid!(shift => message)
@@ -980,7 +986,8 @@ pub mod api_kiosk_punches {
             };
             // Counted by who is claimed, so that guessing one PIN cannot go on all minute.
             let claimed = idempotency::fingerprint("kiosk identifier", secret.as_bytes());
-            rate_limit::attempt(&format!("kiosk-id:{}:{claimed}", kiosk.id), Limit::per_minute(10)).await??;
+            let guesses = format!("kiosk-id:{}:{}:{claimed}", tenant.id, kiosk.id);
+            rate_limit::attempt(&guesses, Limit::per_minute(10)).await??;
 
             let photo = form.photo.bytes().await?.to_vec();
             let client_key = idempotency::fingerprint("attendance client key", key.as_bytes());

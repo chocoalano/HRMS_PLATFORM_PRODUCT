@@ -1,6 +1,6 @@
 import type { Route } from '@/domains/organization';
 
-export type EmployeeStatus = 'active' | 'inactive' | 'terminated' | 'resigned';
+export type EmployeeStatus = 'active' | 'inactive' | 'terminated' | 'resigned' | 'incoming';
 
 export type Gender = 'male' | 'female';
 
@@ -11,6 +11,8 @@ export type StatusCounts = {
     inactive: number;
     terminated: number;
     resigned: number;
+    /** Not in `all`: they have not started yet. */
+    incoming: number;
 };
 
 /** An employee as the employee pages receive it. Dates are `YYYY-MM-DD`. */
@@ -148,6 +150,8 @@ export type EmploymentChange = {
     cancel_reason: string | null;
     affects_salary: boolean;
     document_id: number | null;
+    /** An ending of someone who never came to work: the seat they held in recruitment opens again. */
+    never_started: boolean;
 };
 
 export type PersonName = { id: number; number: string; name: string };
@@ -205,7 +209,7 @@ export type Asset = {
     return_condition: string | null;
 };
 
-export type DocumentKind = 'ktp' | 'npwp' | 'kk' | 'contract' | 'sp1' | 'sp2' | 'sp3' | 'kitas' | 'passport';
+export type DocumentKind = 'ktp' | 'npwp' | 'kk' | 'contract' | 'sp1' | 'sp2' | 'sp3' | 'kitas' | 'passport' | 'cv';
 
 /** One of an employee's papers, as far as the pages know it: the file is fetched on its own. */
 export type EmployeeDocument = {

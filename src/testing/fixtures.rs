@@ -342,7 +342,8 @@ pub fn add_branch(slug: &str, company: &str, branch: &str, archived: bool) -> u6
     id.trim().parse().expect("its id")
 }
 
-fn break_writes_to(slug: &str, table: &str, broken: bool) {
+/// The same for any table, named with its schema.
+pub fn break_writes_to(slug: &str, table: &str, broken: bool) {
     let context = crate::shared::tenancy::TenantContext::of(tenant_id(slug)).expect("a test tenant");
     let mut url = crate::testing::server();
     url.set_path(context.database());

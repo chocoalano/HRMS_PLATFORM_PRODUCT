@@ -33,6 +33,7 @@ fn person(id: u64) -> Person {
         user_id: Some(id + 100),
         suspended: false,
         has_left: false,
+        incoming: false,
         joined_on: None,
         left_on: None,
         employment_type: None,

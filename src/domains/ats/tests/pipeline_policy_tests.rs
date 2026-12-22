@@ -244,6 +244,7 @@ fn a_recruiter_who_interviews_is_held_to_the_same_rule() {
 fn a_calendar_file_escapes_what_was_typed() {
     let invite = Invite {
         uid: "interview-7@hrms".to_owned(),
+        sequence: 2,
         made_at: at("2026-12-14T02:00:00Z"),
         starts_at: at("2026-12-20T02:00:00Z"),
         ends_at: at("2026-12-20T03:30:00Z"),
@@ -256,7 +257,8 @@ fn a_calendar_file_escapes_what_was_typed() {
 
     assert!(file.starts_with("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"), "{file}");
     assert!(file.ends_with("END:VEVENT\r\nEND:VCALENDAR\r\n"), "{file}");
-    assert!(file.contains("UID:interview-7@hrms\r\n"));
+    // A calendar keeps the version with the highest number, so a moved interview replaces the old one.
+    assert!(file.contains("UID:interview-7@hrms\r\nSEQUENCE:2\r\n"), "{file}");
     assert!(file.contains("DTSTAMP:20261214T020000Z\r\n"));
     assert!(file.contains("DTSTART:20261220T020000Z\r\n"));
     assert!(file.contains("DTEND:20261220T033000Z\r\n"));
@@ -274,6 +276,7 @@ fn a_calendar_file_escapes_what_was_typed() {
 fn long_lines_of_a_calendar_file_are_folded() {
     let invite = Invite {
         uid: "interview-8@hrms".to_owned(),
+        sequence: 0,
         made_at: at("2026-12-14T02:00:00Z"),
         starts_at: at("2026-12-20T02:00:00Z"),
         ends_at: at("2026-12-20T03:00:00Z"),

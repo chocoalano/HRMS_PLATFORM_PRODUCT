@@ -39,7 +39,7 @@ async fn line() -> u64 {
 }
 
 async fn propose(app: &Application, budi: &Person, employee: u64, manager: u64) {
-    let today = laravel::now().date().to_string();
+    let today = crate::shared::tenancy::today().to_string();
     budi.post(
         app,
         "/organization/reporting-lines",

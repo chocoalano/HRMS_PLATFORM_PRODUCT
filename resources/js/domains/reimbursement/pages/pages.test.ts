@@ -1,5 +1,6 @@
 /** What the reimbursement schemas say about limits and what a claim waits for. */
-import { describe, expect, it } from 'vite-plus/test';
+import { describe, expect, it, vi } from 'vite-plus/test';
+import { useCategories, useClaim } from '../composables/useReimbursement';
 
 import {
     agreedLessOf,
@@ -25,6 +26,35 @@ const category: Category = {
     min_service_months: 0,
     archived: false,
 };
+
+const sent = vi.hoisted(() => [] as Record<string, unknown>[]);
+
+vi.mock('@inertiajs/vue3', async () => {
+    const { reactive } = await import('vue');
+
+    return {
+        router: {},
+        useForm: (fields: Record<string, unknown>) => {
+            let shape = (data: Record<string, unknown>) => data;
+            const form: Record<string, any> = reactive({
+                ...fields,
+                errors: {},
+                clearErrors: () => {},
+                reset: () => {},
+                transform(next: typeof shape) {
+                    shape = next;
+
+                    return form;
+                },
+            });
+            const send = () => sent.push(shape(Object.fromEntries(Object.keys(fields).map((key) => [key, form[key]]))));
+            form.post = send;
+            form.put = send;
+
+            return form;
+        },
+    };
+});
 
 describe('the limits of a category', () => {
     it('are named in rupiah, the ones that exist only', () => {
@@ -110,5 +140,21 @@ describe('a receipt that was read', () => {
         expect(gapOver(101000, 100000)).toBe(false);
         expect(gapOver(101001, 100000)).toBe(true);
         expect(gapOver(98999, 100000)).toBe(true);
+    });
+});
+
+describe('sums typed with thousands dots, as the page shows them', () => {
+    it('are sent as whole numbers, for a claim and for the limits of a category', () => {
+        const claim = useClaim('t-1');
+        claim.form.amount = '1.500.000';
+        claim.ask();
+        expect(sent.at(-1)).toMatchObject({ amount: '1500000' });
+
+        const categories = useCategories('t-1');
+        categories.form.per_claim = 'Rp 500.000';
+        categories.form.per_year = '6.000.000';
+        categories.save();
+        expect(sent.at(-1)).toMatchObject({ per_claim: '500000', per_year: '6000000' });
+        expect(sent.at(-1)).not.toHaveProperty('per_month');
     });
 });

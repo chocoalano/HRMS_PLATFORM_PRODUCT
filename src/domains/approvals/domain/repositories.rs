@@ -79,6 +79,16 @@ pub trait ApprovalRepository: Send + Sync {
         note: Option<&str>,
     ) -> impl Future<Output = laravel::Result<bool>> + Send;
 
+    /// Puts `title` in place of everything written about these rows of the owning domain: the title,
+    /// the detail, the checks and the notes of whoever answered. Returns the requests' ids.
+    fn redact(
+        &self,
+        scope: TenantScope,
+        subject: Subject,
+        subject_ids: &[u64],
+        title: &str,
+    ) -> impl Future<Output = laravel::Result<Vec<u64>>> + Send;
+
     /// Settles a waiting request; `false` when it was not waiting.
     fn settle(
         &self,

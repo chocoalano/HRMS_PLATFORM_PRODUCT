@@ -2,7 +2,7 @@
 
 use laravel::time::civil::Date;
 
-use super::{Installment, InstallmentStatus, Payoff, Planned, Policy};
+use super::{Advance, AdvanceStatus, Installment, InstallmentStatus, Payoff, Planned, Policy};
 
 /// The largest advance anyone may ask for, far from what `i64` cannot add up.
 pub const MAX_PRINCIPAL: i64 = 1_000_000_000_000;
@@ -10,6 +10,24 @@ pub const MAX_PRINCIPAL: i64 = 1_000_000_000_000;
 /// The most one may borrow, from the wage of a month.
 pub fn ceiling(policy: &Policy, monthly_wage: i64) -> i64 {
     monthly_wage.saturating_mul(i64::from(policy.ceiling_months))
+}
+
+/// The principal one person still owes or is about to: all of what waits or was agreed, and what is
+/// left to take back of what was paid out. The ceiling holds for all of it together.
+pub fn owed_principal(advances: &[Advance], installments: &[Installment]) -> i64 {
+    advances
+        .iter()
+        .map(|advance| match advance.status {
+            AdvanceStatus::Pending | AdvanceStatus::Approved => advance.principal,
+            AdvanceStatus::Active => installments
+                .iter()
+                .filter(|one| one.advance_id == advance.id)
+                .filter(|one| matches!(one.status, InstallmentStatus::Scheduled | InstallmentStatus::Failed))
+                .map(|one| one.principal)
+                .sum(),
+            AdvanceStatus::Rejected | AdvanceStatus::Cancelled | AdvanceStatus::Settled => 0,
+        })
+        .fold(0, i64::saturating_add)
 }
 
 /// The most of a period's pay that installments may take.

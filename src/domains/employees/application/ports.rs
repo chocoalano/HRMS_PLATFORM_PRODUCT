@@ -7,8 +7,8 @@ use crate::domains::employees::domain::repositories::{
     ExportRequestRepository, HistoryRepository, IdentityRepository, OffboardingRepository, OversightRepository,
     PermissionRepository, ProfileChangeRepository, ReminderRepository, SignatureRepository,
 };
-use crate::domains::employees::domain::{Account, AuditEntry, EmployeeEvent, ReminderLine};
-use crate::domains::organization::{OrganizationPorts, manage_structure};
+use crate::domains::employees::domain::{Account, Applied, AuditEntry, EmployeeEvent, ReminderLine, SignatureReport};
+use crate::domains::organization::{Answering, OrganizationPorts, manage_structure};
 use crate::shared::auth::User;
 use crate::shared::notifications::Aside;
 use crate::shared::notifications::deadlines::Again;
@@ -129,6 +129,24 @@ pub trait SignatureProvider: Send + Sync {
     fn send(&self, title: &str, letter: &str) -> impl Future<Output = laravel::Result<String>> + Send;
 }
 
+/// Who else has letters out with the provider: a report naming no employee's letter may be theirs.
+pub trait OtherSignatures: Send + Sync {
+    /// `None` when the reference is not theirs either.
+    fn receive<'a>(
+        &'a self,
+        tenant: &'a Tenant,
+        reference: &'a str,
+        report: SignatureReport,
+        reason: Option<String>,
+    ) -> Answering<'a, Option<Applied>>;
+}
+
+/// Who else counted on someone taken on who will not come after all: removed, or let go, before
+/// their first day. Call it in the transaction that removes or ends the record.
+pub trait NoShows: Send + Sync {
+    fn never_started<'a>(&'a self, tenant: &'a Tenant, actor: Option<&'a User>, employee_id: u64) -> Answering<'a, ()>;
+}
+
 /// Everything the use cases work through. The domain's root wires the real ones; a test hands in
 /// its own.
 pub trait Ports: Send + Sync {
@@ -151,7 +169,9 @@ pub trait Ports: Send + Sync {
     type ExportRequests: ExportRequestRepository;
     type Signatures: SignatureRepository;
     type Provider: SignatureProvider;
+    type Others: OtherSignatures;
     type Offboarding: OffboardingRepository;
+    type NoShows: NoShows;
 
     fn employees(&self) -> &Self::Employees;
     fn access(&self) -> &Self::Access;
@@ -171,8 +191,10 @@ pub trait Ports: Send + Sync {
     fn oversight(&self) -> &Self::Oversight;
     fn export_requests(&self) -> &Self::ExportRequests;
     fn signatures(&self) -> &Self::Signatures;
+    fn others(&self) -> &Self::Others;
     fn provider(&self) -> &Self::Provider;
     fn offboarding(&self) -> &Self::Offboarding;
+    fn no_shows(&self) -> &Self::NoShows;
     /// The organization's own ports, for the use cases that change it along with a record.
     fn organization(&self) -> &OrganizationPorts;
 

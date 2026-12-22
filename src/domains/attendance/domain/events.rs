@@ -5,6 +5,8 @@ use serde_json::Value;
 pub const CLOCKED_IN: &str = "hrms.attendance.clocked_in.v1";
 pub const CLOCKED_OUT: &str = "hrms.attendance.clocked_out.v1";
 pub const CORRECTION_APPROVED: &str = "hrms.attendance.correction_approved.v1";
+/// A correction was answered, yes or no.
+pub const CORRECTION_DECIDED: &str = "hrms.attendance.correction_decided.v1";
 /// Something waits for someone to look at it.
 pub const EXCEPTION: &str = "hrms.attendance.exception.v1";
 

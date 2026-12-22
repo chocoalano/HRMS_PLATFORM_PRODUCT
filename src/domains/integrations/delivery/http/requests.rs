@@ -4,7 +4,8 @@ use laravel::prelude::*;
 use laravel::validation::ValidatesRequest;
 
 use crate::domains::integrations::{
-    EndpointCommand, IntegrationRefusal, ReaderCommand, ReaderProvider, SandboxReading,
+    EndpointCommand, IntegrationRefusal, ReaderCommand, ReaderProvider, SandboxReading, SubscriptionChange,
+    SubscriptionDraft,
 };
 use crate::shared::auth::access::permission;
 use crate::shared::tenancy::workspace::Workspace;
@@ -96,5 +97,61 @@ impl ReaderForm {
             sandbox,
             declared: self.declared.unwrap_or(false),
         })
+    }
+}
+
+/// A subscription as it is registered or changed. The secret is taken when it is registered alone.
+#[laravel::input]
+pub struct SubscriptionForm {
+    #[validate(required.message("Isi nama langganan."), max_length(120).message("Nama paling banyak :max karakter."), label = "Nama")]
+    pub name: String,
+    #[validate(required.message("Isi alamat penerima."), max_length(500).message("Alamat paling banyak :max karakter."), label = "Alamat")]
+    pub url: String,
+    pub patterns: Vec<String>,
+    #[validate(max_length(200).message("Rahasia paling banyak :max karakter."), label = "Rahasia penandatangan")]
+    pub secret: Option<String>,
+    /// That everything may leave, which `*` needs.
+    pub everything: Option<bool>,
+    pub tenant: Option<String>,
+}
+
+impl ValidatesRequest for SubscriptionForm {
+    async fn authorize(request: &Request) -> laravel::Result<bool> {
+        Workspace::allows_company_wide(request, permission::INTEGRATIONS_MANAGE).await
+    }
+}
+
+impl SubscriptionForm {
+    pub fn draft(self) -> SubscriptionDraft {
+        SubscriptionDraft {
+            name: self.name,
+            url: self.url,
+            patterns: self.patterns,
+            everything: self.everything.unwrap_or(false),
+            secret: self.secret.unwrap_or_default(),
+        }
+    }
+
+    pub fn change(self) -> SubscriptionChange {
+        SubscriptionChange {
+            name: self.name,
+            url: self.url,
+            patterns: self.patterns,
+            everything: self.everything.unwrap_or(false),
+        }
+    }
+}
+
+/// The new secret of a subscription.
+#[laravel::input]
+pub struct SubscriptionSecretForm {
+    #[validate(required.message("Isi rahasia baru."), max_length(200).message("Rahasia paling banyak :max karakter."), label = "Rahasia penandatangan")]
+    pub secret: String,
+    pub tenant: Option<String>,
+}
+
+impl ValidatesRequest for SubscriptionSecretForm {
+    async fn authorize(request: &Request) -> laravel::Result<bool> {
+        Workspace::allows_company_wide(request, permission::INTEGRATIONS_MANAGE).await
     }
 }

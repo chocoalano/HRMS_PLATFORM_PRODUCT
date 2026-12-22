@@ -200,7 +200,7 @@ async fn a_recruiter_registers_a_candidate_and_the_list_shows_no_contacts(app: A
     assert_eq!(found["email"], "siti@contoh.com");
     assert_eq!(found["phone"], "6281234567890");
     assert_eq!(found["consents"][0]["method"], "written");
-    assert_eq!(found["consents"][0]["text_version"], "kandidat-v1");
+    assert_eq!(found["consents"][0]["text_version"], "kandidat-v2");
     assert_eq!(found["consents"][0]["covers"], true);
     assert_eq!(found["consents"][0]["recorded_by"], "Rudi Hartono");
     // Looking at the contacts is noted, listing is not.
@@ -925,4 +925,28 @@ async fn an_import_needs_its_columns_a_way_of_consenting_and_a_readable_file(app
     );
     // The example is nobody's real address.
     assert!(text.contains("contoh.com"), "{text}");
+}
+
+/// A consent typed in late for an earlier day does not hide the one that holds longer.
+#[laravel::test(app = create)]
+async fn the_page_and_the_list_agree_on_whether_a_consent_still_holds(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let office = office(&app, &platform).await;
+    let id = siti(&app, &office.recruiter).await;
+    office
+        .recruiter
+        .post(
+            &app,
+            &format!("/ats/candidates/{id}/consents"),
+            json!({ "method": "verbal", "obtained_on": "2026-01-05" }),
+        )
+        .await
+        .assert_redirect_back_without_errors();
+
+    app.travel_to("2027-01-10T02:00:00Z".parse::<Timestamp>().unwrap());
+    let recruiter = Person::with(&app, &platform, "sub-rudi", &RECRUITS).await;
+
+    assert_eq!(listed(&app, &recruiter).await[0]["consent_covers"], true);
+    assert_eq!(shown(&app, &recruiter, id).await["consent_covers"], true);
 }

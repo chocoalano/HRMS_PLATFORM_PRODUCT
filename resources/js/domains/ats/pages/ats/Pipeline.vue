@@ -139,7 +139,9 @@ const guide = computed(() => ({
                         class="flex items-start justify-between gap-2 rounded-lg border bg-card p-3 shadow-xs"
                     >
                         <div class="flex min-w-0 flex-col gap-1">
+                            <span v-if="card.removed" class="text-sm text-muted-foreground">{{ card.name }}</span>
                             <Link
+                                v-else
                                 :href="pipelineRoutes.application(card.id)"
                                 class="rounded-sm text-sm font-medium break-words underline-offset-4 outline-none hover:underline focus-visible:ring-3 focus-visible:ring-ring/50"
                             >
@@ -151,6 +153,7 @@ const guide = computed(() => ({
                             </Badge>
                         </div>
                         <ApplicationMenu
+                            v-if="!card.removed"
                             :name="card.name"
                             :stages="stages"
                             :card="card"
@@ -170,7 +173,9 @@ const guide = computed(() => ({
             <ul class="divide-y rounded-xl border">
                 <li v-for="card in withdrawn" :key="card.id" class="flex items-center justify-between gap-3 px-3 py-2">
                     <span class="min-w-0 text-sm break-words">
+                        <span v-if="card.removed" class="text-muted-foreground">{{ card.name }}</span>
                         <Link
+                            v-else
                             :href="pipelineRoutes.application(card.id)"
                             class="font-medium underline underline-offset-4"
                         >
@@ -179,6 +184,7 @@ const guide = computed(() => ({
                         <span class="text-muted-foreground"> · dari tahap {{ stageName(card) }}</span>
                     </span>
                     <ApplicationMenu
+                        v-if="!card.removed"
                         :name="card.name"
                         :stages="stages"
                         :card="card"

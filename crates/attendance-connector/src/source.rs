@@ -86,7 +86,11 @@ async fn folder(path: &Path, columns: &Columns<'_>, zone: &TimeZone, buffer: &Bu
             tracing::warn!(file = %file.display(), skipped, "lines that are not taps were passed over");
         }
         added += buffer.add(&taps).await?;
-        buffer.set_note(&name, &version).await?;
+        // Nothing but passed-over lines is what a wrong column or time format gives, so the file
+        // is looked at again once that is put right.
+        if !taps.is_empty() || skipped == 0 {
+            buffer.set_note(&name, &version).await?;
+        }
     }
 
     Ok(added)
@@ -144,15 +148,15 @@ fn direction_of(word: &str) -> String {
 
 /// A time of the machine's clock, with its offset written out.
 fn moment(text: &str, format: Option<&str>, zone: &TimeZone) -> Option<String> {
-    // A database may add fractions of a second.
-    let text = text.split_once('.').map_or(text, |(whole, _)| whole);
-    let local = match format {
-        Some(format) => DateTime::strptime(format, text).ok()?,
+    let read = |text: &str| match format {
+        Some(format) => DateTime::strptime(format, text).ok(),
         None => PATTERNS
             .iter()
             .find_map(|format| DateTime::strptime(format, text).ok())
-            .or_else(|| text.parse().ok())?,
+            .or_else(|| text.parse().ok()),
     };
+    // A database may add fractions of a second. They follow the last dot: a format may have its own.
+    let local = read(text).or_else(|| read(text.rsplit_once('.')?.0))?;
     let there: Zoned = local.to_zoned(zone.clone()).ok()?;
 
     Some(there.strftime("%Y-%m-%dT%H:%M:%S%:z").to_string())

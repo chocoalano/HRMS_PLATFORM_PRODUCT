@@ -8,18 +8,20 @@ use serde_json::{Value, json};
 
 use super::{link_account as linking, manage_access};
 use crate::domains::employees::application::commands::{COLUMNS, EmployeeForm, REQUIRED_COLUMNS};
-use crate::domains::employees::application::ports::{Journal, Ports};
+use crate::domains::employees::application::ports::{Journal, NoShows, Ports};
 use crate::domains::employees::application::services::export_employees::Employed;
 use crate::domains::employees::domain::repositories::{
     AccountDirectory, EmployeeRepository, EmploymentRepository, HistoryRepository, IdentityRepository,
     OffboardingRepository,
 };
 use crate::domains::employees::domain::{
+    ALREADY_WORKING, Conflict, START_PASSED, incoming_problem, movement_only, movement_only_message,
+};
+use crate::domains::employees::domain::{
     AuditAction, AuditEntry, ContractEndProblem, Employee, EmployeeDetails, EmployeeEvent, EmployeeStatus,
     EmploymentChange, EmploymentTerms, EmploymentType, EventName, FieldChange, HistorySource, Movement, Note, Snapshot,
     nik_taken,
 };
-use crate::domains::employees::domain::{movement_only, movement_only_message};
 use crate::domains::organization::{Approval, Ports as _, StructureRepository};
 use crate::shared::auth::User;
 use crate::shared::files::spreadsheet::SheetRow;
@@ -165,6 +167,16 @@ async fn judge(
         {
             problems.push(error(*row, field, movement_only_message(field)));
         }
+        let before = existing.get(number);
+        if !repeated
+            && before.is_none_or(|employee| employee.deleted_at.is_none())
+            && let Some(conflict) = incoming_problem(before, &form.details(), today)
+        {
+            problems.push(match conflict {
+                Conflict::AlreadyWorking => error(*row, "status", ALREADY_WORKING),
+                _ => error(*row, "hire_date", START_PASSED),
+            });
+        }
 
         let held = existing.get(number).and_then(|employee| agreements.get(&employee.id));
         let joins = (!existing.contains_key(number)).then_some(form.hire_date).flatten();
@@ -292,6 +304,9 @@ async fn save(ports: &impl Ports, tenant: &Tenant, actor: &User, mut changes: Ch
             let name = EventName::of_change(before.status, employee.status);
             let event = EmployeeEvent::new(name, employee, fields);
             ports.journal().publish(tenant, Some(actor), event).await?;
+            if before.status == EmployeeStatus::Incoming && employee.status.has_left() {
+                ports.no_shows().never_started(tenant, Some(actor), employee.id).await?;
+            }
             records_after.push(employee.snapshot().value().clone());
             revocations.push(manage_access::follow(ports, tenant, &before, employee, &actor.sub).await?);
         }
@@ -517,7 +532,7 @@ async fn form(row: usize, cells: Cells, problems: &mut Vec<RowError>) -> laravel
             problems.push(error(
                 row,
                 "status",
-                "Status harus active, inactive, terminated, atau resigned.",
+                "Status harus active, inactive, terminated, resigned, atau incoming.",
             ));
             EmployeeStatus::Active
         }),
@@ -607,6 +622,7 @@ fn employment(
                 reason: "Impor file".to_owned(),
                 affects_salary: false,
                 document_id: None,
+                never_started: false,
             });
         }
         Some(ContractEndProblem::Missing) => "Isi akhir kontrak untuk jenis ini.",
@@ -694,6 +710,7 @@ fn employee_status(cell: &str) -> Option<EmployeeStatus> {
         "inactive" => Some(EmployeeStatus::Inactive),
         "terminated" => Some(EmployeeStatus::Terminated),
         "resigned" => Some(EmployeeStatus::Resigned),
+        "incoming" => Some(EmployeeStatus::Incoming),
         _ => None,
     }
 }

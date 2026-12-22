@@ -4,7 +4,7 @@ use serde_json::json;
 
 use crate::domains::leave::application::ports::{Journal, Ports};
 use crate::domains::leave::domain::repositories::LeaveRepository;
-use crate::domains::leave::domain::{AuditAction, AuditEntry, LedgerEntry, due, ineligibility};
+use crate::domains::leave::domain::{AuditAction, AuditEntry, LeaveStatus, LedgerEntry, due, ineligibility};
 use crate::domains::organization::{People as _, Ports as _};
 use crate::shared::auth::User;
 use crate::shared::tenancy;
@@ -25,12 +25,13 @@ pub async fn run(ports: &impl Ports, tenant: &Tenant, actor: Option<&User>) -> l
     let on = tenancy::today();
     let mut written = vec![0_u32; types.len()];
     for person in ports.organization().people().all(scope).await? {
-        if person.has_left {
+        if !person.here() {
             continue;
         }
         laravel::db::transaction(async |_| {
             ports.leave().lock(scope, person.id).await?;
             let ledger = ports.leave().ledger(scope, Some(person.id)).await?;
+            let requests = ports.leave().requests_of(scope, person.id).await?;
             for (kind, count) in types.iter().zip(&mut written) {
                 let theirs: Vec<LedgerEntry> = ledger
                     .iter()
@@ -38,7 +39,12 @@ pub async fn run(ports: &impl Ports, tenant: &Tenant, actor: Option<&User>) -> l
                     .cloned()
                     .collect();
                 let eligible = ineligibility(kind, person.joined_on, person.employment_type.as_deref(), on).is_none();
-                for owed in due(kind, &theirs, on, eligible) {
+                let waiting: Vec<_> = requests
+                    .iter()
+                    .filter(|one| one.status == LeaveStatus::Pending && one.leave_type_id == kind.id)
+                    .map(|one| one.starts_on)
+                    .collect();
+                for owed in due(kind, &theirs, on, eligible, &waiting) {
                     let entry = LedgerEntry {
                         employee_id: person.id,
                         leave_type_id: kind.id,

@@ -8,7 +8,11 @@ use serde_json::json;
 use sha2::{Digest, Sha256};
 
 use super::link_account as linking;
-use crate::domains::employees::application::ports::{Files, Journal, Notices, Ports, SignatureProvider};
+use super::manage_documents::take_back;
+use crate::domains::employees::application::ports::{
+    Files, Journal, Notices, OtherSignatures, Ports, SignatureProvider,
+};
+pub use crate::domains::employees::domain::Applied;
 use crate::domains::employees::domain::repositories::{
     DocumentRepository, EmployeeRepository, EmploymentRepository, IdentityRepository, SignatureRepository,
 };
@@ -40,14 +44,6 @@ pub enum Sending {
     NotADraft,
     /// The employee has no account to read and sign with.
     NoAccount,
-}
-
-/// What a report did.
-#[derive(Debug, PartialEq, Eq)]
-pub enum Applied {
-    Done,
-    Duplicate,
-    Ignored,
 }
 
 /// A report about one letter, from the provider or from the employee's own page.
@@ -196,16 +192,17 @@ pub async fn discard(ports: &impl Ports, tenant: &Tenant, actor: &User, id: u64)
     let Some(request) = ports.signatures().find(scope, id).await? else {
         return Err(laravel::abort_with(404, "Dokumen tidak ditemukan."));
     };
-    let employee = ports.employees().find(scope, request.employee_id).await?;
+    // Found within the branches the actor works in, so nobody else's draft goes, or goes unrecorded.
+    let Some(employee) = ports.employees().find(scope, request.employee_id).await? else {
+        return Err(laravel::abort_with(404, "Karyawan tidak ditemukan."));
+    };
 
     db::transaction(async |_| {
         if !ports.signatures().discard(scope, id).await? {
             return Ok(false);
         }
-        if let Some(employee) = &employee {
-            let entry = entry(AuditAction::SignatureDiscarded, employee, id);
-            ports.journal().audit(tenant, Some(actor), entry).await?;
-        }
+        let entry = entry(AuditAction::SignatureDiscarded, &employee, id);
+        ports.journal().audit(tenant, Some(actor), entry).await?;
 
         Ok(true)
     })
@@ -242,6 +239,7 @@ pub async fn receive(
     };
     let uploader = actor.map_or(request.requested_by_sub.as_str(), |actor| actor.sub.as_str());
 
+    let mut written = false;
     let moved = db::transaction(async |_| {
         let moved = signatures
             .move_on(scope, request, to, signer.as_deref(), report.reason.as_deref())
@@ -267,11 +265,20 @@ pub async fn receive(
                 .audit(tenant, actor, entry(action, &employee, request.id))
                 .await?;
         }
+        written = true;
 
         Ok(true)
     })
-    .await?;
-    if !moved {
+    .await;
+    // Nobody is named by the copy when another report got there first, or when writing failed.
+    let unnamed = match &moved {
+        Ok(moved) => !moved,
+        Err(_) => !written,
+    };
+    if unnamed && let Some(details) = &copy {
+        take_back(ports, &details.path).await;
+    }
+    if !moved? {
         return Ok(Applied::Ignored);
     }
 
@@ -292,6 +299,28 @@ pub async fn receive(
     }
 
     Ok(Applied::Done)
+}
+
+/// What the provider says of a letter it holds, which may be an employee's or one that another part
+/// of the application sent. `None` when nobody knows the reference.
+pub async fn reported(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    reference: &str,
+    report: Report,
+) -> laravel::Result<Option<Applied>> {
+    let scope = TenantScope::of(tenant);
+
+    match ports.signatures().by_reference(scope, reference).await? {
+        Some(letter) => receive(ports, tenant, None, &letter, report).await.map(Some),
+        // Not an employee's letter: it may be one another part of the application sent.
+        None => {
+            ports
+                .others()
+                .receive(tenant, reference, report.report, report.reason)
+                .await
+        }
+    }
 }
 
 /// The signed copy as a file on the private disk.

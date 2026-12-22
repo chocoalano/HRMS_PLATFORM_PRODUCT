@@ -33,3 +33,33 @@ pub struct ReaderCommand {
     /// The person says the files may leave the application.
     pub declared: bool,
 }
+
+/// A new subscription as it is asked for. It cannot be printed: it holds the secret.
+#[derive(Clone)]
+pub struct SubscriptionDraft {
+    pub name: String,
+    pub url: String,
+    pub patterns: Vec<String>,
+    /// The person says that everything may leave, which `*` needs.
+    pub everything: bool,
+    /// The secret itself, or `env:HRMS_INTEGRATION_<NAME>`.
+    pub secret: String,
+}
+
+/// What may be changed of a subscription. The secret is rotated on its own.
+#[derive(Clone, Debug)]
+pub struct SubscriptionChange {
+    pub name: String,
+    pub url: String,
+    pub patterns: Vec<String>,
+    pub everything: bool,
+}
+
+/// A report as it arrived, nothing of it believed yet.
+pub struct Incoming<'a> {
+    pub provider: &'a str,
+    pub event_id: &'a str,
+    pub timestamp: &'a str,
+    pub signature: &'a str,
+    pub content: &'a [u8],
+}

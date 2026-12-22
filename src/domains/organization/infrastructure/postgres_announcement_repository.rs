@@ -1,5 +1,6 @@
 //! Announcements and who opened them, in PostgreSQL.
 
+use laravel::db;
 use laravel::model::{create, update};
 use laravel::time::Timestamp;
 
@@ -119,6 +120,19 @@ impl AnnouncementRepository for PostgresAnnouncementRepository {
     async fn publish(&self, scope: TenantScope, id: u64) -> laravel::Result<()> {
         update!(Row::query().filter(one(scope, id)) {
             published_at: Some(laravel::now().timestamp()),
+        })
+        .await?;
+
+        Ok(())
+    }
+
+    async fn rename_department(&self, scope: TenantScope, from: &str, to: &str) -> laravel::Result<()> {
+        let name = from.to_lowercase();
+        let named = Row::query()
+            .filter(Row::tenant_id.eq(scope.id()))
+            .filter(db::raw!("lower(department) = {name}"));
+        update!(named {
+            department: Some(to.to_owned()),
         })
         .await?;
 

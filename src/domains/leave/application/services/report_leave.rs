@@ -59,7 +59,10 @@ pub async fn run(ports: &impl Ports, scope: TenantScope) -> laravel::Result<Repo
         .await?
         .into_iter()
         .filter(|person| branch_access::sees(person.id))
-        .map(|person| (person.id, (person.name, person.has_left)))
+        .map(|person| {
+            let here = person.here();
+            (person.id, (person.name, here))
+        })
         .collect();
     let types: HashMap<u64, String> = ports
         .leave()
@@ -81,9 +84,9 @@ pub async fn run(ports: &impl Ports, scope: TenantScope) -> laravel::Result<Repo
     let mut balances: Vec<Balance> = sums
         .into_iter()
         .filter_map(|((employee_id, type_id), (balance, expired))| {
-            let (name, has_left) = names.get(&employee_id)?;
+            let (name, here) = names.get(&employee_id)?;
 
-            (!has_left).then(|| Balance {
+            here.then(|| Balance {
                 name: name.clone(),
                 kind: kind(type_id),
                 balance,

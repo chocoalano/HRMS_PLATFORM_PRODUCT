@@ -1,5 +1,6 @@
 /** What the earned wage schemas say about fees, terms and who needs attention. */
-import { describe, expect, it } from 'vite-plus/test';
+import { describe, expect, it, vi } from 'vite-plus/test';
+import { usePolicy, useWithdrawing } from '../composables/useEarnedWage';
 
 import {
     attentionOf,
@@ -35,6 +36,35 @@ const policy: Policy = {
     declared_at: null,
     declaration_version: null,
 };
+
+const sent = vi.hoisted(() => [] as Record<string, unknown>[]);
+
+vi.mock('@inertiajs/vue3', async () => {
+    const { reactive } = await import('vue');
+
+    return {
+        router: {},
+        useForm: (fields: Record<string, unknown>) => {
+            let shape = (data: Record<string, unknown>) => data;
+            const form: Record<string, any> = reactive({
+                ...fields,
+                errors: {},
+                clearErrors: () => {},
+                reset: () => {},
+                transform(next: typeof shape) {
+                    shape = next;
+
+                    return form;
+                },
+            });
+            const send = () => sent.push(shape(Object.fromEntries(Object.keys(fields).map((key) => [key, form[key]]))));
+            form.post = send;
+            form.put = send;
+
+            return form;
+        },
+    };
+});
 
 describe('the fee', () => {
     it('is worked out as the server does, in basis points and rounded half up', () => {
@@ -108,5 +138,21 @@ describe('a withdrawal that was not paid', () => {
         expect(repaymentOf({ status: 'unknown', repayment: 'open' })).toBe('Dipotong bila terbukti dibayarkan');
         expect(repaymentOf({ status: 'paid', repayment: 'open' })).toBe('Akan dipotong dari gaji');
         expect(repaymentOf({ status: 'paid', repayment: 'deducted' })).toBe('Sudah dipotong');
+    });
+});
+
+describe('sums typed with thousands dots, as the page shows them', () => {
+    it('are sent as whole numbers, for a withdrawal and for the rules', () => {
+        const { form, withdraw } = useWithdrawing('t-1', 1);
+        form.amount = '1.500.000';
+        withdraw();
+        expect(sent.at(-1)).toMatchObject({ amount: '1500000' });
+
+        const rules = usePolicy('t-1', { min_amount: 100000, max_amount: 2000000, fee_value: 5000 } as Policy);
+        rules.form.min_amount = 'Rp 100.000';
+        rules.form.max_amount = '2.000.000';
+        rules.form.fee_value = '5.000';
+        rules.save();
+        expect(sent.at(-1)).toMatchObject({ min_amount: '100000', max_amount: '2000000', fee_value: '5000' });
     });
 });

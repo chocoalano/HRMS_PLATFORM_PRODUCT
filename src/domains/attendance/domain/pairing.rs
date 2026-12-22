@@ -9,8 +9,8 @@ use laravel::time::{Timestamp, ToSpan};
 
 use super::day::{IN_BEFORE_START_MINUTES, OUT_AFTER_END_MINUTES, UNSCHEDULED_HOURS};
 use super::{
-    Correction, Direction, Punch, Punched, Review, RosterEntry, Source, Target, Zone, corrected, still_open,
-    target_for_in,
+    Correction, Direction, Punch, Punched, Review, RosterEntry, Source, Target, Zone, after_the_days_work, corrected,
+    still_open, target_for_in,
 };
 
 /// Taps closer together than this are one touch of the machine, made twice.
@@ -108,12 +108,18 @@ pub fn place(
 }
 
 /// Marks the taps that add nothing: those on record already, and those too close to one that is kept.
-/// One that says its direction is only crowded out by another of the same direction.
+/// One that says its direction is only crowded out by another of the same direction. One that does not
+/// is also crowded out by a punch made moments before it on a phone or a kiosk.
 fn debounce(taps: &[Tap], recorded: &[Punch]) -> Vec<Option<Verdict>> {
     let mut kept: Vec<(Timestamp, Option<Direction>)> = recorded
         .iter()
         .filter(|punch| punch.source == Source::Machine)
         .map(|punch| (punch.received_at, Some(punch.direction)))
+        .collect();
+    let elsewhere: Vec<Timestamp> = recorded
+        .iter()
+        .filter(|punch| punch.source != Source::Machine && punch.review != Review::Rejected)
+        .map(|punch| punch.received_at)
         .collect();
 
     taps.iter()
@@ -125,7 +131,11 @@ fn debounce(taps: &[Tap], recorded: &[Punch]) -> Vec<Option<Verdict>> {
                 at.as_second().abs_diff(tap.at.as_second()) <= DEBOUNCE_SECONDS.unsigned_abs()
                     && (tap.direction.is_none() || *direction == tap.direction)
             });
-            if crowded {
+            let echoed = tap.direction.is_none()
+                && elsewhere
+                    .iter()
+                    .any(|at| (0..=DEBOUNCE_SECONDS).contains(&(tap.at.as_second() - at.as_second())));
+            if crowded || echoed {
                 return Some(Verdict::Ignored);
             }
             kept.push((tap.at, tap.direction));
@@ -286,7 +296,7 @@ fn still_at_work(at: Timestamp, punched: &[Punched], zone: Zone) -> laravel::Res
     let night = hour < SMALL_HOURS && within(UNSCHEDULED_HOURS)
         || hour < NOON && zone.local(opened.at).hour() >= NOON && within(NIGHT_HOURS);
 
-    Ok((!closed && night).then_some(*opened))
+    Ok((!closed && night && !after_the_days_work(opened, punched)).then_some(*opened))
 }
 
 /// What needs looking at once the taps are placed: whether each new one waits for review, and which

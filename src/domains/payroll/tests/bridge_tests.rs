@@ -491,3 +491,69 @@ async fn the_page_says_why_an_installment_cannot_be_settled_yet_or_without_a_rea
         .await
         .assert_redirect_back_without_errors();
 }
+
+#[laravel::test(app = create)]
+async fn settling_early_closes_the_failed_deduction_of_that_advance(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let office = bridge(&app, &platform).await;
+    office
+        .finance
+        .post(
+            &app,
+            "/payroll/salaries",
+            json!({ "employee_id": office.budi_id, "effective_from": "2026-12-01", "basic": 1_000_000 }),
+        )
+        .await
+        .assert_redirect_back_without_errors();
+    locked(&office).await;
+
+    office
+        .within(async || {
+            let fina = user("sub-fina").await;
+            let id = budi_advance(&office).await.advance.id;
+            request_cash_advance::settle_early(
+                &crate::domains::cash_advance::ports(),
+                &office.tenant,
+                &fina,
+                id,
+                "TRF-LUNAS",
+            )
+            .await
+            .unwrap()
+            .unwrap();
+
+            let cutoff = ports().cutoffs().cutoff(office.scope(), PERIOD).await.unwrap().unwrap();
+            let exceptions = ports().cutoffs().exceptions(office.scope(), cutoff.id).await.unwrap();
+            assert_eq!(exceptions.len(), 1);
+            assert_eq!(exceptions[0].status, ExceptionStatus::Resolved);
+        })
+        .await;
+}
+
+#[laravel::test(app = create)]
+async fn an_acknowledgement_repeated_with_another_total_is_refused(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let office = bridge(&app, &platform).await;
+    locked(&office).await;
+
+    office
+        .within(async || {
+            let fina = user("sub-fina").await;
+            bridge_export::export(&ports(), &office.tenant, &fina, PERIOD)
+                .await
+                .unwrap()
+                .unwrap();
+            let ack = async |total: i64| {
+                bridge_export::acknowledge(&ports(), &office.tenant, &fina, PERIOD, "BANK-1", total)
+                    .await
+                    .unwrap()
+            };
+            ack(16_250_000).await.unwrap();
+
+            assert!(ack(16_250_001).await.is_err());
+            ack(16_250_000).await.unwrap();
+        })
+        .await;
+}

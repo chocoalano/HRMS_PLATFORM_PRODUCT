@@ -1,6 +1,9 @@
 //! What a use case needs from outside, and the set of ports it is handed.
 
 use std::pin::Pin;
+use std::sync::Arc;
+
+use laravel::time::civil::Date;
 
 use crate::domains::organization::domain::repositories::{
     AnnouncementRepository, PlaceRepository, ReportingRepository, StructureRepository, TimeZoneRepository,
@@ -25,6 +28,16 @@ pub trait People: Send + Sync {
     fn rename<'a>(&'a self, scope: TenantScope, field: Field, from: &'a str, to: &'a str) -> Answering<'a, u64>;
 }
 
+/// What another domain keeps under a department's or a position's name. A rename tells each, in
+/// its own transaction, so that none is left pointing at a name that is gone.
+pub trait NamedRecords: Send + Sync {
+    fn rename<'a>(&'a self, scope: TenantScope, field: Field, from: &'a str, to: &'a str) -> Answering<'a, ()>;
+}
+
+/// Everyone who keeps such names. The application registers them in the container, since they all
+/// depend on the organization already.
+pub struct NameKeepers(pub Vec<Arc<dyn NamedRecords>>);
+
 /// When the pay period closes, served by whoever runs payroll. The application registers it in the
 /// container, since payroll already depends on the organization.
 pub trait PayCalendar: Send + Sync {
@@ -34,6 +47,10 @@ pub trait PayCalendar: Send + Sync {
     /// How many periods have their figures fixed, by locking or by handing them to finance, and are
     /// not yet acknowledged.
     fn fixed_periods(&self, scope: TenantScope) -> Answering<'_, usize>;
+
+    /// Whether any of these days is in a period whose figures are fixed, so that nothing may change
+    /// its pay any more. Call it in the transaction that makes such a change: a lock waits for it.
+    fn closed(&self, scope: TenantScope, from: Date, to: Date) -> Answering<'_, bool>;
 }
 
 /// What is kept about a change, in the tenant's database. Call it in the transaction that makes the

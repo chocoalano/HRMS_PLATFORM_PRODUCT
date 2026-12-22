@@ -1,6 +1,6 @@
 # Task 008 — ATS, Onboarding, dan Dokumen HR
 
-**Status:** `PARTIAL_RUNTIME` (Fase A1: permintaan tenaga kerja; Fase A2a: kandidat, persetujuan data, CV, impor; Fase A2b: pipeline, wawancara, scorecard, talent pool; Fase A3: offer)  
+**Status:** `PARTIAL_RUNTIME` (Fase A1: permintaan tenaga kerja; Fase A2a: kandidat, persetujuan data, CV, impor; Fase A2b: pipeline, wawancara, scorecard, talent pool; Fase A3: offer; Fase A4: konversi dan onboarding; Fase A5: laporan, retensi, dan penutupan celah)  
 **Fase:** P3  
 **Owner:** Recruiter + HR + IT/GA  
 **Dependensi:** 002, 003, 006
@@ -50,19 +50,81 @@ Kandidat (`/ats/candidates`, halaman rincian, dan `/ats/candidate-imports`), han
 - Templat dokumen mendapat isian `{{salary}}` (gaji) dan `{{offer_expires_on}}` (batas jawaban offer).
 - Audit `ats.offer_*` dan outbox `hrms.ats.offer_*.v1`, tanpa nama dan gaji.
 
+## Yang sudah ada (Fase A4, 2026-12-17)
+
+- **Jadikan karyawan** dari lamaran di tahap Hired (`ats.manage` dan `employees.create` atau `employees.view`): terisi dari kandidat dan offer, cek duplikat NIK/email/telepon, data baru atau tautkan ke data lama, sekali jalan dan utuh. Gaji ke `payroll` atau menjadi tugas; CV dipindahkan ke dokumen karyawan atau tetap di rekrutmen sampai masa simpan habis; data kontak kandidat dihapus dari rekrutmen.
+- **Status "Belum mulai"** sampai tanggal masuk (`employees:start`, tiap jam), atau **Aktifkan sekarang**. Undangan masuk mulai H-7.
+- **Tugas onboarding** dari templat per departemen: pemilik HR/IT/GA/karyawan/atasan, tenggat terhadap hari pertama, prasyarat, berkas bukti.
+- **Onboarding** (papan kesiapan email, laptop, kartu akses, dokumen, orientasi), **Tugas onboarding** (tugas sendiri), **Templat tugas**.
+- **Pengingat** `ats:onboarding-due` pukul 07.15 WIB: H-1 ke pemilik, terlambat ke pemilik dan HR.
+- Audit `ats.candidate_converted` dan `ats.onboarding_*`, outbox `hrms.ats.candidate_converted.v1` dan `hrms.ats.onboarding_task_completed.v1`, tanpa nama dan gaji.
+
+## Yang sudah ada (Fase A5, 2026-12-17)
+
+- **Laporan rekrutmen** (`/ats/reports`): waktu merekrut, corong dan drop-off, sumber (konversi dan biaya per karyawan), umur pipeline dan permintaan, penerimaan offer, tugas onboarding terlambat, kesiapan hari pertama. `ats.manage` melihat semua; `ats.recruit` hanya corong dan biaya sumber. Unduhan CSV diaudit dan tanpa nama orang.
+- **Publikasi lowongan** di halaman permintaan: kanal, tautan, tanggal. Hanya catatan; tidak ada yang dikirim ke luar.
+- **Retensi data kandidat** (`/ats/retention-settings`, `ats.manage`): masa simpan 1–12 bulan (bawaan 12) dan *anonimkan* atau *hapus*; `ats:retention` tiap hari pukul 01.00 WIB. Kandidat yang dipekerjakan tidak dihapus, hanya CV, bukti, dan catatannya.
+- **Permintaan kandidat** (cabut persetujuan atau hapus data) dicatat di halaman kandidat; berlaku seketika, data dibuang pada jalannya retensi berikutnya.
+- **Ubah jadwal wawancara**, **pengingat scorecard** (`ats:scorecards-due`, 08.00 WIB), **CV tanpa kontak** untuk pewawancara, **Akhiri semuanya** pada permintaan yang berakhir, dan jawaban offer lewat **webhook** penyedia tanda tangan.
+- Teks persetujuan menjadi `kandidat-v2`; yang dicatat dengan `kandidat-v1` tidak disimpan lebih lama daripada 12 bulan sejak diperoleh.
+
+`ats:retention` dan `ats:scorecards-due` memerlukan `schedule:work` atau cron `schedule:run`.
+
 ## Belum ada
 
-- Pencabutan persetujuan atau permintaan penghapusan data oleh kandidat: belum ada tindakannya (hingga A5, hapus/anonimkan hanya lewat penggabungan).
-- Pengiriman offer ke kandidat oleh HRMS, tanda tangan elektronik tersertifikasi, dan penarikan offer otomatis saat permintaan ditutup.
-- Konversi menjadi karyawan dan checklist onboarding (A4); izin `onboarding.work` sudah terdaftar tetapi belum dipakai. Tahap Hired baru berarti "terpilih"; angka "dipekerjakan" terisi setelah A4.
-- Pipeline: seret-lepas, ubah jadwal wawancara (batalkan lalu buat baru), akses CV untuk pewawancara, pengingat scorecard, dan penutupan otomatis lamaran saat permintaan ditutup.
-- Laporan rekrutmen dan retensi data kandidat (A5): belum ada job yang menghapus atau menganonimkan setelah masa simpan, dan kedaluwarsa persetujuan hanya ditandai.
-- Halaman karier publik, bursa kerja, sinkronisasi kalender, tiket IT/GA, tanda tangan tersertifikasi (di luar cakupan).
+- Pengiriman offer ke kandidat oleh HRMS dan tanda tangan elektronik tersertifikasi (penyedia masih simulasi; webhook offer belum diuji terhadap penyedia nyata).
+- Onboarding: mengubah atau menambah tugas yang sudah dibuat, membatalkan konversi, integrasi tiket IT/GA.
+- Pipeline: seret-lepas, dan penutupan otomatis lamaran (penutupan hanya atas pilihan lewat **Akhiri semuanya**). Lamaran yang dibiarkan berjalan pada permintaan macet tidak pernah jatuh tempo retensi.
+- Retensi tidak menjangkau berkas yang sudah diunduh atau diteruskan ke luar, dan salinan di penyedia tanda tangan.
+- Kandidat tidak punya halaman sendiri: permintaan cabut atau hapus selalu dicatat staf.
+- Halaman karier publik, bursa kerja, sinkronisasi kalender (di luar cakupan).
 - API bearer dan aplikasi mobile untuk permintaan tenaga kerja: permintaan sengaja tidak muncul di `GET /api/v1/hrms/approvals`.
+
+## Panduan Fase A5
+
+### Pengelola rekrutmen (`ats.manage`)
+
+1. Buka **Rekrutmen → Laporan rekrutmen**, pilih periode, **Tampilkan**. Tombol **CSV** mengunduh tabelnya.
+2. Buka **Retensi data kandidat**, atur masa simpan dan mode, **Simpan**. Menurunkan masa simpan atau memilih *Hapus* meminta penegasan, dan yang sudah dibuang tidak bisa dikembalikan.
+
+### Recruiter (`ats.recruit`)
+
+1. Di halaman permintaan, **Catat publikasi**. Di halaman laporan, **Catat biaya** tiap sumber.
+2. Bila kandidat mencabut persetujuan atau meminta datanya dihapus, buka halaman kandidat, **Catat permintaan kandidat**. Salah catat dibatalkan di kartu yang sama sebelum retensi berjalan.
+3. Unggah **CV tanpa kontak** bila pewawancara perlu membacanya; hapus sendiri kontaknya sebelum mengunggah.
+4. **Ubah jadwal** di halaman lamaran selama belum ada penilaian; unduh ulang `.ics`.
+5. Setelah permintaan ditutup atau terpenuhi, **Akhiri semuanya** supaya masa simpan data pelamar lain mulai dihitung.
+
+### Bila ada yang tidak berjalan
+
+- Data belum dibuang: periksa `schedule:run`, dan lihat kalimat di kartu **Penyimpanan data** (lamaran yang masih berjalan menahan hitungan).
+- Offer ditandatangani tetapi tidak menjadi diterima: pengirim offer mendapat lonceng; periksa kursi dan persetujuan data, lalu catat jawabannya sendiri.
+
+## Panduan Fase A4
+
+### HR (`ats.manage`)
+
+1. Sekali saja: di **Kelola akses** beri orang IT/GA izin mengerjakan onboarding (`onboarding.work`), lalu di **Onboarding → Templat tugas** atur daftar tugas dan penanggung jawabnya.
+2. Di lamaran pada tahap Hired, **Jadikan karyawan**. Periksa data, isi nomor karyawan dan jenis hubungan kerja. Bila orangnya sudah tercatat, **Tautkan**.
+3. Di **Onboarding**, buka karyawannya: beri penanggung jawab tugas yang belum ada, pantau yang terlambat.
+4. Mulai seminggu sebelum hari pertama, **Undang masuk**. Statusnya aktif sendiri pada tanggal mulai.
+
+### Pemilik tugas (IT, GA, atasan, karyawan baru)
+
+1. Buka **Rekrutmen → Tugas onboarding** (atau dari lonceng).
+2. **Selesaikan**, unggah bukti bila diminta. Tugas yang menunggu tugas lain belum bisa diselesaikan.
+
+### Bila konversi ditolak
+
+- "Kursi sudah penuh": periksa offer diterima lain pada permintaan yang sama.
+- "Persetujuan data tidak berlaku": catat persetujuan baru di halaman kandidat.
+- "Sudah tercatat sebagai karyawan" padahal tidak ada di daftar cocok (NIK sama, email dan telepon beda): samakan email atau teleponnya di data karyawan, lalu tautkan.
 
 ## Panduan Fase A3
 
 ### HR (templat)
+
+Templat dokumen memerlukan izin data karyawan rahasia (`employees.sensitive`), yang tidak otomatis dimiliki Manajer HR.
 
 1. Buka **Templat dokumen**, buat surat penawaran, sisipkan isian nama lengkap, jabatan, gaji, tanggal mulai, dan batas jawaban. Jangan memakai NIK atau tanggal berakhir: kandidat belum punya keduanya.
 
@@ -180,12 +242,12 @@ Kandidat (`/ats/candidates`, halaman rincian, dan `/ats/candidate-imports`), han
 
 ## Checklist arsitektur
 
-Dipenuhi sebelum task ini dianggap selesai (`docs/04_Architecture/Domain_Modular_Architecture.md` §7–§9):
+Dipenuhi sebelum task ini dianggap selesai (`docs/04_Architecture/Domain_Modular_Architecture.md` §7–§9). Dicentang hanya yang sudah diperiksa; tes struktur (`src/testing/architecture_tests.rs`, `resources/js/architecture.test.ts`), `cargo test` penuh, dan `npm test` **tidak dijalankan** atas permintaan pengguna.
 
-- [ ] Kode berada di `src/domains/<domain>/` dan `resources/js/domains/<domain>/`; yang lain hanya memakai akarnya.
-- [ ] Handler tanpa query atau transaksi; use case menerima `Ports`; repository menerima `TenantScope`.
-- [ ] Setiap mutation punya keputusan audit, event outbox, idempotency, dan transaksi, dicatat di tabel §10.
-- [ ] Job membawa `tenant_public_id`, correlation ID, actor/subject, dan idempotency key.
-- [ ] Halaman punya state pending, kosong, error, dan tanpa izin, beserta tesnya.
-- [ ] Tabel tenant baru di `database/tenant/`, punya `tenant_id`, tanpa mengubah berkas yang sudah dijalankan.
-- [ ] `cargo test` (termasuk aturan struktur di `src/testing/architecture_tests.rs`), `npm test`, `npm run types:check`, dan `npm run build` lulus.
+- [ ] Kode berada di `src/domains/<domain>/` dan `resources/js/domains/<domain>/`; yang lain hanya memakai akarnya. *(Diikuti, tetapi tes struktur belum dijalankan.)*
+- [ ] Handler tanpa query atau transaksi; use case menerima `Ports`; repository menerima `TenantScope`. *(Diikuti, tetapi tes struktur belum dijalankan.)*
+- [x] Setiap mutation punya keputusan audit, event outbox, idempotency, dan transaksi, dicatat di tabel §10.
+- [ ] Job membawa `tenant_public_id`, correlation ID, actor/subject, dan idempotency key. *(Belum dinilai: pekerjaan terjadwal A3–A5 adalah perintah konsol per tenant, bukan job antrean.)*
+- [ ] Halaman punya state pending, kosong, error, dan tanpa izin, beserta tesnya. *(Kosong, galat formulir, dan 403/404 diuji; state pending belum punya tes.)*
+- [x] Tabel tenant baru di `database/tenant/`, punya `tenant_id`, tanpa mengubah berkas yang sudah dijalankan.
+- [ ] `cargo test` (termasuk aturan struktur di `src/testing/architecture_tests.rs`), `npm test`, `npm run types:check`, dan `npm run build` lulus. *(`types:check`, `check`, `build`, clippy, dan tes modul yang diubah lulus; `cargo test` penuh dan `npm test` tidak dijalankan.)*

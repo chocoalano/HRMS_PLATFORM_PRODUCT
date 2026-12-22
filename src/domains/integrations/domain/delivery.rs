@@ -15,6 +15,8 @@ pub enum DeliveryStatus {
     Failed,
     /// Its period was opened again, so what it carries is not what finance should have.
     Cancelled,
+    /// Set aside by a person, with a reason.
+    Discarded,
 }
 
 impl DeliveryStatus {
@@ -24,6 +26,7 @@ impl DeliveryStatus {
             Self::Accepted => "accepted",
             Self::Failed => "failed",
             Self::Cancelled => "cancelled",
+            Self::Discarded => "discarded",
         }
     }
 }

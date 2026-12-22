@@ -32,6 +32,7 @@ Karyawan absen masuk dan pulang dari browser dengan GPS dan selfie, server yang 
 
 - Template shift: kode, nama, jam mulai, jam selesai (selesai ≤ mulai berarti lewat tengah malam), menit istirahat, toleransi terlambat.
 - Roster per karyawan per tanggal: satu shift, beberapa shift yang tidak tumpang tindih (split), atau libur.
+- "Salin minggu sebelumnya" menyalin susunan shift; jamnya diambil dari pengaturan shift saat disalin, bukan jam minggu lalu. Shift yang diarsipkan dilewati, dan bila jam yang baru membuat jadwal bentrok, tidak ada yang disalin (diputuskan 2026-12-18).
 - Disusun sekaligus untuk banyak orang: pilih orang, rentang tanggal, hari dalam minggu. Bisa menyalin minggu sebelumnya.
 - Pemegang `attendance.manage` mengatur semua; atasan utama mengatur bawahan langsungnya.
 - Jadwal yang sudah ada absennya tidak bisa diubah.

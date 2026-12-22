@@ -39,8 +39,8 @@ Setiap dossier wajib memuat:
 | 005 | [Cuti Izin dan Lembur](./05_Cuti_Izin_dan_Lembur_005/) | `PARTIAL_RUNTIME` | 003, 004 |
 | 006 | [ESS Approval dan Notifikasi](./06_ESS_Approval_dan_Notifikasi_006/) | `PARTIAL_RUNTIME` | 001–005 |
 | 007 | [Payroll Reimbursement dan Kasbon](./07_Payroll_Reimbursement_dan_Kasbon_007/) | `PARTIAL_RUNTIME` | 004–006 |
-| 008 | [ATS Onboarding dan Dokumen](./08_ATS_Onboarding_dan_Dokumen_008/) | `PLANNED` | 002, 003, 006 |
-| 009 | [Kinerja dan LMS](./09_Kinerja_dan_LMS_009/) | `PLANNED` | 003, 006 |
+| 008 | [ATS Onboarding dan Dokumen](./08_ATS_Onboarding_dan_Dokumen_008/) | `PARTIAL_RUNTIME` | 002, 003, 006 |
+| 009 | [Kinerja dan LMS](./09_Kinerja_dan_LMS_009/) | `PARTIAL_RUNTIME` | 003, 006 |
 | 010 | [Analytics Audit dan Integrasi](./10_Analytics_Audit_dan_Integrasi_010/) | `DESIGN_READY` | semua domain terkait |
 | 011 | [Migrasi Adopsi dan Go-Live](./11_Migrasi_Adopsi_dan_GoLive_011/) | `DISCOVERY_REQUIRED` | seluruh increment |
 

@@ -78,6 +78,8 @@ pub async fn deliver_due(ports: &impl Ports, tenant: &Tenant) -> laravel::Result
     let now = laravel::now().timestamp();
 
     for id in ports.deliveries().due(scope, now, BATCH).await? {
+        // The tries before this one took their time: it is held and signed from when it is made.
+        let now = laravel::now().timestamp();
         let until = now + LEASE_MINUTES.minutes();
         let Some(delivery) = ports.deliveries().claim(scope, id, now, until).await? else {
             continue;
@@ -106,7 +108,7 @@ pub async fn deliver_due(ports: &impl Ports, tenant: &Tenant) -> laravel::Result
         match settle(ports, tenant, &delivery, outcome, now).await? {
             DeliveryStatus::Accepted => done.accepted += 1,
             DeliveryStatus::Failed => done.failed += 1,
-            DeliveryStatus::Pending | DeliveryStatus::Cancelled => done.retrying += 1,
+            DeliveryStatus::Pending | DeliveryStatus::Cancelled | DeliveryStatus::Discarded => done.retrying += 1,
         }
     }
 
@@ -126,6 +128,7 @@ async fn settle(
 
     laravel::db::transaction(async |_| {
         if let Outcome::Accepted(code) = outcome {
+            // Written even over a delivery called off meanwhile: the receiver does have it.
             ports
                 .deliveries()
                 .accepted(scope, delivery.id, now, i32::from(code))
@@ -137,18 +140,26 @@ async fn settle(
         let error = outcome.describe();
         match wait_after(delivery.attempts) {
             Some(minutes) => {
-                ports
+                let waiting = ports
                     .deliveries()
                     .retry_at(scope, delivery.id, now + minutes.minutes(), outcome.status(), &error)
                     .await?;
 
-                Ok(DeliveryStatus::Pending)
+                Ok(if waiting {
+                    DeliveryStatus::Pending
+                } else {
+                    DeliveryStatus::Cancelled
+                })
             }
             None => {
-                ports
+                let given_up = ports
                     .deliveries()
                     .give_up(scope, delivery.id, now, outcome.status(), &error)
                     .await?;
+                // Called off while it was out: there is nothing to tell of and nothing to send again.
+                if !given_up {
+                    return Ok(DeliveryStatus::Cancelled);
+                }
                 ports.outcomes().gave_up(tenant, key).await?;
                 let entry = AuditEntry {
                     action: AuditAction::DeliveryFailed,

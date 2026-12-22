@@ -6,11 +6,12 @@ use std::collections::HashMap;
 use laravel::db::Json;
 use laravel::model::{create, update};
 use laravel::time::Timestamp;
+use laravel::time::civil::Date;
 
 use super::mappers;
 use super::records::{AtsInterview as Row, AtsInterviewer as PanelRow, AtsScorecard as CardRow};
 use crate::domains::ats::domain::repositories::InterviewRepository;
-use crate::domains::ats::domain::{Interview, NewInterview, NewScorecard, Scorecard};
+use crate::domains::ats::domain::{Interview, Moved, NewInterview, NewScorecard, Scorecard};
 use crate::shared::tenancy::TenantScope;
 
 pub struct PostgresInterviewRepository;
@@ -56,6 +57,7 @@ impl InterviewRepository for PostgresInterviewRepository {
             criteria: Json(new.criteria),
             client_key: new.client_key,
             created_by_sub: new.created_by_sub,
+            revision: 0,
         })
         .await?;
         for &employee_id in &new.interviewers {
@@ -135,6 +137,62 @@ impl InterviewRepository for PostgresInterviewRepository {
     async fn call_off(&self, scope: TenantScope, id: u64, at: Timestamp) -> laravel::Result<()> {
         let held = Row::tenant_id.eq(scope.id()) & Row::id.eq(id);
         update!(Row::query().filter(held) { cancelled_at: Some(at) }).await?;
+
+        Ok(())
+    }
+
+    async fn reschedule(&self, scope: TenantScope, id: u64, moved: &Moved) -> laravel::Result<()> {
+        let mut row = Row::query()
+            .filter(Row::tenant_id.eq(scope.id()) & Row::id.eq(id))
+            .first_or_fail()
+            .await?;
+        let revision = row.revision.saturating_add(1);
+        update!(row {
+            starts_at: moved.starts_at,
+            ends_at: moved.ends_at,
+            place: moved.place.clone(),
+            note: moved.note.clone(),
+            revision: revision,
+        })
+        .await?;
+        let panel = PanelRow::tenant_id.eq(scope.id()) & PanelRow::interview_id.eq(id);
+        update!(PanelRow::query().filter(panel) { reminded_on: None }).await?;
+
+        Ok(())
+    }
+
+    async fn unreminded(&self, scope: TenantScope, before: Timestamp) -> laravel::Result<Vec<(Interview, Vec<u64>)>> {
+        let waiting = PanelRow::query()
+            .filter(PanelRow::tenant_id.eq(scope.id()) & PanelRow::reminded_on.is_null())
+            .get()
+            .await?;
+        if waiting.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ids: Vec<u64> = waiting.iter().map(|one| one.interview_id).collect();
+        let held =
+            Row::tenant_id.eq(scope.id()) & Row::id.is_in(ids) & Row::cancelled_at.is_null() & Row::ends_at.lt(before);
+        let rows = Row::query().filter(held).order_by(Row::id.asc()).get().await?;
+        let mut unreminded: HashMap<u64, Vec<u64>> = HashMap::new();
+        for one in waiting {
+            unreminded.entry(one.interview_id).or_default().push(one.employee_id);
+        }
+
+        Ok(with_panels(scope, rows)
+            .await?
+            .into_iter()
+            .map(|interview| {
+                let theirs = unreminded.remove(&interview.id).unwrap_or_default();
+                (interview, theirs)
+            })
+            .collect())
+    }
+
+    async fn reminded(&self, scope: TenantScope, interview_id: u64, employee_id: u64, on: Date) -> laravel::Result<()> {
+        let one = PanelRow::tenant_id.eq(scope.id())
+            & PanelRow::interview_id.eq(interview_id)
+            & PanelRow::employee_id.eq(employee_id);
+        update!(PanelRow::query().filter(one) { reminded_on: Some(on) }).await?;
 
         Ok(())
     }

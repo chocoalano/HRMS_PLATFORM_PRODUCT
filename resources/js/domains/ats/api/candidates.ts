@@ -11,4 +11,7 @@ export const candidateRoutes = {
     evidence: (id: number, consent: number) => `/ats/candidates/${id}/consents/${consent}/evidence`,
     talentPool: (id: number) => `/ats/candidates/${id}/talent-pool`,
     merges: (id: number) => `/ats/candidates/${id}/merges`,
+    sharedCv: (id: number) => `/ats/candidates/${id}/shared-cv`,
+    dataRequests: (id: number) => `/ats/candidates/${id}/data-requests`,
+    dataRequest: (id: number, request: number) => `/ats/candidates/${id}/data-requests/${request}`,
 };

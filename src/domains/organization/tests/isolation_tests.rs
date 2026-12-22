@@ -37,7 +37,7 @@ async fn keep(slug: &str, tenant: Option<u64>) -> Kept {
                 .id
             }
         };
-        let today = laravel::now().date();
+        let today = crate::shared::tenancy::today();
         let department = create!(Department {
             tenant_id: tenant,
             code: "RHS",
@@ -212,7 +212,7 @@ async fn a_row_of_another_tenant_in_this_database_is_shown_to_no_one(app: Applic
             ("employee_id", &person.0.to_string()),
             ("manager_id", &person.1.to_string()),
             ("kind", "primary"),
-            ("effective_from", &laravel::now().date().to_string()),
+            ("effective_from", &crate::shared::tenancy::today().to_string()),
             ("reason", "Coba"),
         ],
     )

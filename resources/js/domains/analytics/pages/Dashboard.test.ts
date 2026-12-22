@@ -68,7 +68,7 @@ describe('dashboard', () => {
 
     it('shows figures and shortcuts to someone who may', async () => {
         inertia.can = { 'employees.view': true };
-        const html = await render({ all: 3, active: 2, inactive: 1, terminated: 0, resigned: 0 });
+        const html = await render({ all: 3, active: 2, inactive: 1, terminated: 0, resigned: 0, incoming: 0 });
 
         expect(html).toContain('href="/employees"');
         expect(html).toContain('Tidak aktif');

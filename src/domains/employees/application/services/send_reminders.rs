@@ -11,8 +11,8 @@ use crate::domains::employees::domain::repositories::{
     ReminderRepository,
 };
 use crate::domains::employees::domain::{
-    AGREEMENT_STEPS, Account, ESCALATE_FROM, EmployeeCriteria, EmploymentChange, EmploymentType, Reminder,
-    ReminderLine, STEPS, step,
+    AGREEMENT_STEPS, Account, ESCALATE_FROM, EmployeeCriteria, EmployeeStatus, EmploymentChange, EmploymentType,
+    Reminder, ReminderLine, STEPS, step,
 };
 use crate::domains::organization::{People as _, Ports as _, manage_reporting, manager_on};
 use crate::shared::auth::access::permission;
@@ -149,7 +149,7 @@ async fn managers_of(
     let mut by_account: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
     for at in agreements {
         let account = manager_on(&lines, due[at].1.employee_id, today)
-            .and_then(|manager| people.iter().find(|person| person.id == manager && !person.has_left))
+            .and_then(|manager| people.iter().find(|person| person.id == manager && person.here()))
             .and_then(|manager| manager.user_id);
         if let Some(account) = account {
             by_account.entry(account).or_default().push(at);
@@ -199,7 +199,10 @@ async fn due(ports: &impl Ports, scope: TenantScope, today: Date) -> laravel::Re
         let Some(employee) = ports.employees().find(scope, ending.employee_id).await? else {
             continue;
         };
-        if employee.status.has_left() || ports.reminders().was_sent(scope, &notice).await? {
+        // Before the first day there is no birthday at work and no agreement running out. A paper
+        // of theirs does expire, and may be what keeps them from starting.
+        let not_yet = employee.status == EmployeeStatus::Incoming && notice.kind != DOCUMENT;
+        if employee.status.has_left() || not_yet || ports.reminders().was_sent(scope, &notice).await? {
             continue;
         }
         let who = format!("{} ({})", employee.full_name, employee.employee_number);

@@ -103,6 +103,48 @@ async fn a_pending_event_is_delivered_once_and_signed(_app: Application) {
 }
 
 #[laravel::test(app = delivering)]
+async fn relay_still_sends_old_fields_with_the_signature_unchanged(_app: Application) {
+    leave_event("maju-jaya", "E-001").await;
+    let http = client::fake();
+
+    events::relay().await.unwrap();
+
+    let event = outbox("maju-jaya").await.remove(0);
+    http.assert_sent(|request| {
+        let timestamp = request.header("x-hrms-timestamp").expect("a timestamp");
+        let mut mac = Hmac::<Sha256>::new_from_slice(SECRET.as_bytes()).unwrap();
+        mac.update(format!("{timestamp}.").as_bytes());
+        mac.update(request.body());
+        let signature: String = mac
+            .finalize()
+            .into_bytes()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let body: Value = request.data();
+        let old = [
+            "event_id",
+            "name",
+            "tenant_id",
+            "subject",
+            "occurred_at",
+            "correlation_id",
+            "actor_sub",
+            "payload",
+        ];
+
+        request.has_header("x-hrms-signature", &format!("sha256={signature}"))
+            && request.has_header("x-hrms-event", "hrms.employee.created.v1")
+            && old.iter().all(|key| body.get(key).is_some())
+            && body["occurred_at"] == json!(event.occurred_at.to_string())
+            && body["spec_version"] == json!("1")
+            && body["version"] == json!(1)
+            && body["schema"] == json!("urn:hrms:event:hrms.employee.created.v1")
+            && body.get("causation_id").is_some()
+    });
+}
+
+#[laravel::test(app = delivering)]
 async fn a_failed_delivery_is_tried_again_later_and_holds_back_what_came_after(app: Application) {
     app.freeze_time();
     leave_event("maju-jaya", "E-001").await;

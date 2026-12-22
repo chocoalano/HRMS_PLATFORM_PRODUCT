@@ -1,7 +1,7 @@
 //! Clocking in and out. The server says when it was and what it counts for.
 
 use laravel::db;
-use laravel::time::ToSpan;
+use laravel::time::{Timestamp, ToSpan};
 use serde_json::json;
 
 use crate::domains::attendance::application::commands::ClockCommand;
@@ -11,9 +11,9 @@ use crate::domains::attendance::domain::repositories::{
     CorrectionRepository, PunchRepository, RosterRepository, SiteRepository,
 };
 use crate::domains::attendance::domain::{
-    AuditAction, AuditEntry, CLOCKED_IN, CLOCKED_OUT, Direction, EXCEPTION, LOW_ACCURACY_M, NetworkRule, Punch,
-    PunchRefusal, Punched, Review, Source, Target, clock_of, corrected, judge, kept_time, on_network, still_open,
-    target_for_in,
+    AuditAction, AuditEntry, CLOCKED_IN, CLOCKED_OUT, DEBOUNCE_SECONDS, Direction, EXCEPTION, LOW_ACCURACY_M,
+    NetworkRule, Punch, PunchRefusal, Punched, Review, Source, Target, after_the_days_work, clock_of, corrected, judge,
+    kept_time, on_network, still_open, target_for_in,
 };
 use crate::domains::organization::{Person, manage_delegations};
 use crate::shared::auth::User;
@@ -119,16 +119,17 @@ pub(super) async fn record(
         let today = zone.date(at);
         let (from, to) = (today.checked_sub(2.days())?, today.checked_add(1.day())?);
         let entries = ports.rosters().entries_of(scope, person.id, from, to).await?;
-        let punched: Vec<Punched> = ports
-            .punches()
-            .of(scope, person.id, from, to)
-            .await?
-            .iter()
-            .map(Punched::from)
-            .collect();
+        let recorded = ports.punches().of(scope, person.id, from, to).await?;
+        // Left to the server, a second tap moments later is the first one made twice, not the way back.
+        if auto && let Some(last) = just_made(&recorded, at) {
+            return Ok(Ok(last.clone()));
+        }
+        let punched: Vec<Punched> = recorded.iter().map(Punched::from).collect();
         let punched = corrected(punched, &ports.corrections().of(scope, person.id, from, to).await?);
         let until: Vec<Punched> = punched.iter().filter(|one| one.at <= at).copied().collect();
-        let open = still_open(&until, &entries, at, zone)?;
+        // Left to the server, a session opened after the day's work is not closed on a later day.
+        let open = still_open(&until, &entries, at, zone)?
+            .filter(|opened| !(auto && opened.work_date != today && after_the_days_work(opened, &until)));
         let direction = match (auto, &open) {
             (true, Some(_)) => Direction::Out,
             (true, None) => Direction::In,
@@ -192,6 +193,14 @@ pub(super) async fn record(
         Ok(Ok(punch))
     })
     .await
+}
+
+fn just_made(recorded: &[Punch], at: Timestamp) -> Option<&Punch> {
+    recorded
+        .iter()
+        .filter(|punch| punch.review != Review::Rejected)
+        .filter(|punch| punch.received_at.as_second().abs_diff(at.as_second()) <= DEBOUNCE_SECONDS.unsigned_abs())
+        .max_by_key(|punch| punch.received_at)
 }
 
 /// What follows a new punch: the audit entry, the platform's events, and whoever should look at it.

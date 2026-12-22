@@ -5,4 +5,7 @@ export const requisitionRoutes = {
     submission: (id: number) => `/ats/requisitions/${id}/submission`,
     decision: (id: number) => `/ats/requisition-decisions/${id}`,
     status: (id: number) => `/ats/requisition-status/${id}`,
+    posts: (id: number) => `/ats/requisitions/${id}/channel-posts`,
+    post: (id: number, post: number) => `/ats/requisitions/${id}/channel-posts/${post}`,
+    closures: (id: number) => `/ats/requisitions/${id}/closures`,
 };

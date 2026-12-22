@@ -173,6 +173,10 @@ pub struct Candidate {
     pub id: u64,
     pub details: CandidateDetails,
     pub cv: Option<Cv>,
+    /// A CV with no way to reach them in it, for those who interview.
+    pub shared_cv: Option<Cv>,
+    /// The day their files and free text were removed, while nothing was added since.
+    pub purged_on: Option<Date>,
     pub status: CandidateStatus,
     pub talent_pool: bool,
     /// When the clock of how long the record is kept started.
@@ -213,6 +217,8 @@ pub struct Consent {
     pub method: ConsentMethod,
     pub term: ConsentTerm,
     pub evidence: Option<Evidence>,
+    /// Taken back by a request that waits or was carried out.
+    pub withdrawn: bool,
     pub recorded_by_sub: String,
     pub created_at: Timestamp,
 }

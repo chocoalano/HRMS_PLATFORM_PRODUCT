@@ -114,6 +114,41 @@ async fn exported_files_are_read_once_and_again_when_they_change() {
     assert_eq!(kept.len(), 3);
 }
 
+#[test]
+fn a_time_format_with_dots_is_read_whole_and_a_fraction_is_still_dropped() {
+    let zone = jiff::tz::offset(7).to_time_zone();
+    let read = |line: &str, format| {
+        let columns = source::Columns {
+            pin: 0,
+            time: 1,
+            direction: None,
+            format,
+        };
+        let (taps, skipped) = source::read_lines(line, &columns, &zone);
+
+        (taps.into_iter().map(|tap| tap.at).collect::<Vec<_>>(), skipped)
+    };
+    let eight = (vec!["2026-12-17T08:00:00+07:00".to_owned()], 0);
+
+    assert_eq!(read("12;17.12.2026 08:00", Some("%d.%m.%Y %H:%M")), eight);
+    assert_eq!(read("12;17.12.2026 08:00:00.123", Some("%d.%m.%Y %H:%M:%S")), eight);
+    assert_eq!(read("12;2026-12-17 08:00:00.123", Some("%Y-%m-%d %H:%M:%S")), eight);
+    assert_eq!(read("12;2026-12-17 08:00:00.123", None), eight);
+}
+
+#[tokio::test]
+async fn a_file_nothing_could_be_read_from_is_read_again_once_the_settings_are_right() {
+    let folder = TempDir::new().unwrap();
+    let source = folder_source(folder.path());
+    let wrong = config(&folder, "http://localhost", &format!("{source}pin_column = 5\n"));
+    let buffer = Buffer::open(&wrong.buffer).await.unwrap();
+    export(&folder, "log.csv", "12,2026-12-14 07:55:00\n");
+
+    assert_eq!(source::collect(&wrong, &buffer).await.unwrap(), 0);
+    let right = config(&folder, "http://localhost", &source);
+    assert_eq!(source::collect(&right, &buffer).await.unwrap(), 1);
+}
+
 #[tokio::test]
 async fn a_file_still_being_written_is_left_for_later() {
     let folder = TempDir::new().unwrap();

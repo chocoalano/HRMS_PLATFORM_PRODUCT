@@ -4,7 +4,9 @@ use laravel::db;
 use serde_json::json;
 
 use crate::domains::organization::application::ports::{Journal, People, Ports};
-use crate::domains::organization::domain::repositories::{PlaceRepository, StructureRepository};
+use crate::domains::organization::domain::repositories::{
+    AnnouncementRepository, PlaceRepository, StructureRepository,
+};
 use crate::domains::organization::domain::{
     AuditAction, AuditEntry, Branch, CHANGED, Department, DepartmentDetails, Field, Person, Position, PositionDetails,
     StructureRefusal, department_in_use, department_refusal, holders, position_refusal, same_name,
@@ -26,11 +28,12 @@ pub struct Overview {
 
 pub async fn overview(ports: &impl Ports, scope: TenantScope) -> laravel::Result<Overview> {
     let people = ports.people().all(scope).await?;
+    let working: Vec<Person> = people.iter().filter(|person| !person.incoming).cloned().collect();
     let departments = departments(ports, scope)
         .await?
         .into_iter()
         .map(|department| {
-            let held = holders(&people, &department.name, |person| person.department.as_deref()).count();
+            let held = holders(&working, &department.name, |person| person.department.as_deref()).count();
             (department, held)
         })
         .collect();
@@ -38,7 +41,7 @@ pub async fn overview(ports: &impl Ports, scope: TenantScope) -> laravel::Result
         .await?
         .into_iter()
         .map(|position| {
-            let held = holders(&people, &position.title, |person| person.position.as_deref()).count();
+            let held = holders(&working, &position.title, |person| person.position.as_deref()).count();
             (position, held)
         })
         .collect();
@@ -128,6 +131,10 @@ pub async fn save_department(
                     renamed = ports
                         .people()
                         .rename(scope, Field::Department, &current.name, &details.name)
+                        .await?;
+                    ports
+                        .announcements()
+                        .rename_department(scope, &current.name, &details.name)
                         .await?;
                 }
                 current.id

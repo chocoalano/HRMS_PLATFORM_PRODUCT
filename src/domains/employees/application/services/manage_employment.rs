@@ -7,10 +7,10 @@ use serde_json::json;
 
 use super::manage_access;
 use crate::domains::employees::application::jobs::RevokeAccess;
-use crate::domains::employees::application::ports::{Journal, Notices, Ports};
+use crate::domains::employees::application::ports::{Journal, NoShows, Notices, Ports};
 use crate::domains::employees::domain::repositories::{EmployeeRepository, EmploymentRepository, HistoryRepository};
 use crate::domains::employees::domain::{
-    AuditAction, AuditEntry, ChangeRefusal, Employee, EmployeeDetails, EmployeeEvent, EmploymentChange,
+    AuditAction, AuditEntry, ChangeRefusal, Employee, EmployeeDetails, EmployeeEvent, EmployeeStatus, EmploymentChange,
     EmploymentTerms, EventName, FieldChange, HistorySource, MovementFacts, Note,
 };
 use crate::domains::organization::{
@@ -437,24 +437,34 @@ fn movement_event(employee: &Employee, terms: &EmploymentTerms, cancelled: bool,
 }
 
 fn entry(action: AuditAction, employee: &Employee, change: &EmploymentChange) -> AuditEntry {
+    let mut meta = json!({
+        "change": change.id,
+        "movement": change.terms.movement,
+        "employment_type": change.terms.employment_type,
+        "effective_date": change.terms.effective_date.to_string(),
+    });
+    marked(&mut meta, change);
+
     AuditEntry {
         action,
         subject: employee.employee_number.clone(),
-        meta: json!({
-            "change": change.id,
-            "movement": change.terms.movement,
-            "employment_type": change.terms.employment_type,
-            "effective_date": change.terms.effective_date.to_string(),
-        }),
+        meta,
         before: None,
         after: None,
+    }
+}
+
+/// Says in the audit trail that HR marked the person as never having come to work.
+fn marked(meta: &mut serde_json::Value, change: &EmploymentChange) {
+    if change.terms.never_started {
+        meta["never_started"] = json!(true);
     }
 }
 
 /// Marks the change applied and moves what it names onto the record, unless one already in
 /// overtakes it. Call it inside a transaction, and send what it returns once that has
 /// committed.
-async fn apply(
+pub(super) async fn apply(
     ports: &impl Ports,
     tenant: &Tenant,
     actor: Option<&User>,
@@ -497,10 +507,12 @@ async fn apply(
         ports.employees().place(scope, employee, id, name).await?;
         fields.push("branch");
     }
+    let mut meta = json!({ "fields": fields, "change": change.id });
+    marked(&mut meta, change);
     let entry = AuditEntry {
         action: AuditAction::Updated,
         subject: employee.employee_number.clone(),
-        meta: json!({ "fields": fields, "change": change.id }),
+        meta,
         before: Some(before.snapshot()),
         after: Some(employee.snapshot()),
     };
@@ -522,6 +534,10 @@ async fn apply(
     let name = EventName::of_change(before.status, employee.status);
     let event = EmployeeEvent::new(name, employee, fields);
     ports.journal().publish(tenant, actor, event).await?;
+    // The mark is HR's word, for someone already working as for someone still to come.
+    if employee.status.has_left() && (before.status == EmployeeStatus::Incoming || change.terms.never_started) {
+        ports.no_shows().never_started(tenant, actor, employee.id).await?;
+    }
     // What the system applies is on behalf of whoever asked for it.
     let actor_sub = actor_sub.unwrap_or(&change.recorded_by_sub);
     manage_access::follow(ports, tenant, &before, employee, actor_sub).await

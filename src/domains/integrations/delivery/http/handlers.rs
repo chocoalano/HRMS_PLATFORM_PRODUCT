@@ -199,3 +199,213 @@ pub mod accounting_delivery_resends {
         Ok(Redirect::back().status(303))
     }
 }
+
+pub mod webhook_subscriptions {
+    //! A tenant's webhook subscriptions. For K19; there is no route to it yet.
+
+    use laravel::prelude::*;
+
+    use crate::domains::integrations::delivery::http::requests::SubscriptionForm;
+    use crate::domains::integrations::delivery::http::responses::SubscriptionView;
+    use crate::domains::integrations::delivery::http::responses::subscription_status;
+    use crate::domains::integrations::{manage_subscriptions, webhook_ports};
+    use crate::shared::errors::{api_data, api_error};
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn index(workspace: Workspace) -> laravel::Result<Response> {
+        match manage_subscriptions::list(&webhook_ports(), &workspace.tenant, &workspace.user).await? {
+            Ok(all) => Ok(api_data(all.iter().map(SubscriptionView::from).collect::<Vec<_>>())),
+            Err(refusal) => {
+                let (status, code, message) = subscription_status(refusal);
+
+                Ok(api_error(status, code, message))
+            }
+        }
+    }
+
+    pub async fn store(workspace: Workspace, Valid(form): Valid<SubscriptionForm>) -> laravel::Result<Response> {
+        let (ports, draft) = (webhook_ports(), form.draft());
+
+        match manage_subscriptions::create(&ports, &workspace.tenant, &workspace.user, draft).await? {
+            Ok(made) => Ok(api_data(SubscriptionView::from(&made))),
+            Err(refusal) => {
+                let (status, code, message) = subscription_status(refusal);
+
+                Ok(api_error(status, code, message))
+            }
+        }
+    }
+
+    pub async fn update(
+        workspace: Workspace,
+        Params(id): Params<u64>,
+        Valid(form): Valid<SubscriptionForm>,
+    ) -> laravel::Result<Response> {
+        let (ports, change) = (webhook_ports(), form.change());
+
+        match manage_subscriptions::update(&ports, &workspace.tenant, &workspace.user, id, change).await? {
+            Ok(changed) => Ok(api_data(SubscriptionView::from(&changed))),
+            Err(refusal) => {
+                let (status, code, message) = subscription_status(refusal);
+
+                Ok(api_error(status, code, message))
+            }
+        }
+    }
+}
+
+pub mod webhook_subscription_activations {
+    //! Switching a subscription on and off. For K19; there is no route to it yet.
+
+    use laravel::prelude::*;
+
+    use crate::domains::integrations::delivery::http::requests::ActionForm;
+    use crate::domains::integrations::delivery::http::responses::SubscriptionView;
+    use crate::domains::integrations::delivery::http::responses::subscription_status;
+    use crate::domains::integrations::{manage_subscriptions, webhook_ports};
+    use crate::shared::errors::{api_data, api_error};
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn store(
+        workspace: Workspace,
+        Params(id): Params<u64>,
+        Valid(_): Valid<ActionForm>,
+    ) -> laravel::Result<Response> {
+        switch(workspace, id, true).await
+    }
+
+    pub async fn destroy(
+        workspace: Workspace,
+        Params(id): Params<u64>,
+        Valid(_): Valid<ActionForm>,
+    ) -> laravel::Result<Response> {
+        switch(workspace, id, false).await
+    }
+
+    async fn switch(workspace: Workspace, id: u64, active: bool) -> laravel::Result<Response> {
+        let ports = webhook_ports();
+
+        match manage_subscriptions::set_active(&ports, &workspace.tenant, &workspace.user, id, active).await? {
+            Ok(changed) => Ok(api_data(SubscriptionView::from(&changed))),
+            Err(refusal) => {
+                let (status, code, message) = subscription_status(refusal);
+
+                Ok(api_error(status, code, message))
+            }
+        }
+    }
+}
+
+pub mod webhook_subscription_secrets {
+    //! Rotating the secret of a subscription. For K19; there is no route to it yet.
+
+    use laravel::prelude::*;
+
+    use crate::domains::integrations::delivery::http::requests::SubscriptionSecretForm;
+    use crate::domains::integrations::delivery::http::responses::SubscriptionView;
+    use crate::domains::integrations::delivery::http::responses::subscription_status;
+    use crate::domains::integrations::{manage_subscriptions, webhook_ports};
+    use crate::shared::errors::{api_data, api_error};
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn update(
+        workspace: Workspace,
+        Params(id): Params<u64>,
+        Valid(form): Valid<SubscriptionSecretForm>,
+    ) -> laravel::Result<Response> {
+        let ports = webhook_ports();
+        let secret = form.secret.clone();
+
+        match manage_subscriptions::rotate_secret(&ports, &workspace.tenant, &workspace.user, id, secret).await? {
+            Ok(changed) => Ok(api_data(SubscriptionView::from(&changed))),
+            Err(refusal) => {
+                let (status, code, message) = subscription_status(refusal);
+
+                Ok(api_error(status, code, message))
+            }
+        }
+    }
+}
+
+pub mod webhook_deliveries {
+    //! A subscription's latest deliveries. For K19; there is no route to it yet.
+
+    use laravel::prelude::*;
+
+    use crate::domains::integrations::delivery::http::responses::WebhookDeliveryView;
+    use crate::domains::integrations::delivery::http::responses::subscription_status;
+    use crate::domains::integrations::{deliver_webhooks, webhook_ports};
+    use crate::shared::errors::{api_data, api_error};
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn index(workspace: Workspace, Params(id): Params<u64>) -> laravel::Result<Response> {
+        match deliver_webhooks::history(&webhook_ports(), &workspace.tenant, &workspace.user, id).await? {
+            Ok(all) => Ok(api_data(all.iter().map(WebhookDeliveryView::from).collect::<Vec<_>>())),
+            Err(refusal) => {
+                let (status, code, message) = subscription_status(refusal);
+
+                Ok(api_error(status, code, message))
+            }
+        }
+    }
+}
+
+pub mod webhook_delivery_resends {
+    //! Sending a failed webhook again. For K19; there is no route to it yet.
+
+    use laravel::prelude::*;
+
+    use crate::domains::integrations::delivery::http::requests::ActionForm;
+    use crate::domains::integrations::delivery::http::responses::subscription_status;
+    use crate::domains::integrations::{deliver_webhooks, webhook_ports};
+    use crate::shared::errors::{api_data, api_error};
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn store(
+        workspace: Workspace,
+        Params(id): Params<u64>,
+        Valid(_): Valid<ActionForm>,
+    ) -> laravel::Result<Response> {
+        match deliver_webhooks::resend(&webhook_ports(), &workspace.tenant, &workspace.user, id).await? {
+            Ok(()) => Ok(api_data(id)),
+            Err(refusal) => {
+                let (status, code, message) = subscription_status(refusal);
+
+                Ok(api_error(status, code, message))
+            }
+        }
+    }
+}
+
+pub mod inbound_webhooks {
+    //! What another system reports. It has no token: what it signs is checked instead.
+
+    use laravel::prelude::*;
+    use serde_json::json;
+
+    use crate::domains::integrations::receive_webhook::{self, Received};
+    use crate::domains::integrations::{Incoming, inbox_ports};
+    use crate::shared::errors::api_error;
+
+    pub async fn store(Params(provider): Params<String>, request: Request) -> laravel::Result<Response> {
+        let header = |name: &str| request.header(name).unwrap_or_default().to_owned();
+        let (event_id, timestamp) = (header("x-event-id"), header("x-provider-timestamp"));
+        let signature = header("x-provider-signature");
+        let content = request.content().map(|content| content.to_vec()).unwrap_or_default();
+        let incoming = Incoming {
+            provider: &provider,
+            event_id: &event_id,
+            timestamp: &timestamp,
+            signature: &signature,
+            content: &content,
+        };
+
+        Ok(match receive_webhook::receive(&inbox_ports(), incoming).await? {
+            Received::Accepted => Json(json!({ "status": "accepted" })).into_response().with_status(202),
+            Received::Duplicate => Json(json!({ "status": "duplicate" })).into_response(),
+            Received::Unknown => api_error(404, "not_found", "Data tidak ditemukan."),
+            Received::Forged => api_error(401, "unauthenticated", "Tanda tangan webhook tidak berlaku."),
+            Received::Unreadable => api_error(422, "validation_failed", "Event tidak dikenal."),
+        })
+    }
+}

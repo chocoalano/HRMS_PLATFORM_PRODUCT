@@ -118,6 +118,28 @@ export function formatNumber(value: number, options?: Intl.NumberFormatOptions):
     return new Intl.NumberFormat('id-ID', options).format(value);
 }
 
+/** Thousands dotted as the app shows them: "1.500", "1.500.000,25". */
+const dotted = /^[1-9]\d{0,2}(\.\d{3})+(,\d+)?$/;
+
+/**
+ * A number as a person typed it, written as the server reads it: "1.500,25" is "1500.25" and "1,5" is "1.5".
+ * A dot before groups of three digits separates thousands; any other single dot is a decimal mark. `null`
+ * when it is no number.
+ */
+export function typedNumber(typed: string): string | null {
+    const text = typed.trim();
+    if (dotted.test(text)) return text.replaceAll('.', '').replace(',', '.');
+
+    return /^\d+([.,]\d+)?$/.test(text) ? text.replace(',', '.') : null;
+}
+
+/** A sum typed with or without "Rp" and thousands dots, as digits. What is none goes as typed, to be refused. */
+export function typedRupiah(typed: string): string {
+    const amount = typed.replace(/rp|\s/gi, '');
+
+    return /^\d+$/.test(amount) || (dotted.test(amount) && !amount.includes(',')) ? amount.replaceAll('.', '') : typed;
+}
+
 /** Whole rupiah, such as "Rp 1.250.000". */
 export function formatRupiah(amount: number): string {
     return formatNumber(amount, { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 });
@@ -138,6 +160,11 @@ export function formatDateTime(instant: string): string {
     }
 
     return `${zoneFormat(zone, { dateStyle: 'medium', timeStyle: 'short' }).format(parsed)} ${zoneAbbreviation(parsed)}`;
+}
+
+/** The company's day of a moment, written as a date. The text of a moment begins with its UTC day. */
+export function formatDayOf(instant: string): string {
+    return formatDate(todayInZone(new Date(instant)));
 }
 
 /** A `YYYY-MM-DD` date moved by whole days. */

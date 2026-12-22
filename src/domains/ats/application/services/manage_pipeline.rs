@@ -12,10 +12,10 @@ use laravel::time::Timestamp;
 use laravel::time::civil::Date;
 use serde_json::{Value, json};
 
-use super::manage_offers;
+use super::{manage_interviews, manage_offers};
 use crate::domains::ats::application::ports::{Journal, Ports};
 use crate::domains::ats::domain::repositories::{
-    CandidateRepository, InterviewRepository, PipelineRepository, RequisitionRepository,
+    CandidateRepository, InterviewRepository, OnboardingRepository, PipelineRepository, RequisitionRepository,
 };
 use crate::domains::ats::domain::{
     APPLICATION_ADDED, APPLICATION_MOVED, APPLICATION_WITHDRAWN, Application, ApplicationStatus, AuditAction,
@@ -101,7 +101,7 @@ pub(super) async fn covered(
         .consents(scope, &[candidate_id])
         .await?
         .iter()
-        .any(|consent| consent_covers(&consent.term, today)))
+        .any(|consent| !consent.withdrawn && consent_covers(&consent.term, today)))
 }
 
 /// The record, while it still holds a person.
@@ -306,6 +306,186 @@ pub(super) async fn held(
     Ok(requisition.map(|requisition| (application, requisition)))
 }
 
+/// How an application is ended from outside the board.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Ending {
+    /// The candidate leaves, on the stage they were on.
+    Withdrawn,
+    /// The company turns them down: the card goes to the rejected stage.
+    Rejected,
+}
+
+/// Ends a running application for a reason of the company's, with its offers and the interviews
+/// still to come. Call it in a transaction that holds the candidates lock.
+pub(super) async fn end(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    user: &User,
+    application: &Application,
+    ending: Ending,
+    reason: &str,
+) -> laravel::Result<()> {
+    let scope = TenantScope::of(tenant);
+    ports.requisitions().lock(scope, application.requisition_id).await?;
+    let stages = ports.pipeline().stages(scope, &[application.requisition_id]).await?;
+    let from = stages.iter().find(|stage| stage.id == application.stage_id);
+    let to = match ending {
+        Ending::Withdrawn => from,
+        Ending::Rejected => stages.iter().find(|stage| stage.kind == StageKind::Rejected),
+    };
+    let stage_id = to.map_or(application.stage_id, |stage| stage.id);
+    let (status, event, action, told_as) = match ending {
+        Ending::Withdrawn => (
+            ApplicationStatus::Withdrawn,
+            HistoryEvent::Withdrawn,
+            AuditAction::ApplicationWithdrawn,
+            APPLICATION_WITHDRAWN,
+        ),
+        Ending::Rejected => (
+            ApplicationStatus::Rejected,
+            HistoryEvent::Moved,
+            AuditAction::ApplicationMoved,
+            APPLICATION_MOVED,
+        ),
+    };
+    let now = laravel::now().timestamp();
+    ports
+        .pipeline()
+        .place(scope, application.id, stage_id, status, now)
+        .await?;
+    let history = NewStageChange {
+        application_id: application.id,
+        event,
+        from_stage_name: from.map(|stage| stage.name.clone()),
+        to_stage_id: stage_id,
+        to_stage_name: to.map(|stage| stage.name.clone()).unwrap_or_default(),
+        by_sub: user.sub.clone(),
+        reason: Some(reason.to_owned()),
+        at: now,
+    };
+    ports.pipeline().record(scope, history).await?;
+    manage_offers::end_for_application(ports, tenant, user, application.id, reason).await?;
+    // Boxed: a conversion reaches this many calls deep.
+    Box::pin(manage_interviews::call_off_coming(ports, tenant, user, application.id)).await?;
+    let payload = told(
+        application.id,
+        application.candidate_id,
+        application.requisition_id,
+        stage_id,
+        status,
+    );
+
+    record(
+        ports,
+        tenant,
+        user,
+        action,
+        told_as,
+        format!("ats_application:{}", application.id),
+        payload,
+    )
+    .await
+}
+
+/// Ends the other applications of someone who has been taken on, with their offers. Call it in the
+/// transaction that makes them an employee.
+pub(super) async fn leave_the_rest(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    user: &User,
+    candidate_id: u64,
+    taken: u64,
+) -> laravel::Result<()> {
+    let scope = TenantScope::of(tenant);
+    let others: Vec<Application> = ports
+        .pipeline()
+        .applications_of_candidates(scope, &[candidate_id])
+        .await?
+        .into_iter()
+        .filter(|one| one.id != taken && one.status.runs())
+        .collect();
+    for application in others {
+        let reason = "Sudah diterima di lowongan lain";
+        end(ports, tenant, user, &application, Ending::Withdrawn, reason).await?;
+    }
+
+    Ok(())
+}
+
+/// What ending the rest of a requisition did: how many applications ended, and how many were left
+/// because they were picked or had accepted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ended {
+    pub ended: usize,
+    pub left: usize,
+}
+
+/// The applications of a requisition that ending the rest would turn down.
+pub async fn remaining(ports: &impl Ports, scope: TenantScope, requisition_id: u64) -> laravel::Result<usize> {
+    let accepted = manage_offers::accepted(ports, scope, requisition_id).await?;
+
+    Ok(ports
+        .pipeline()
+        .applications_of_requisition(scope, requisition_id)
+        .await?
+        .iter()
+        .filter(|one| one.status == ApplicationStatus::Active)
+        .filter(|one| !accepted.iter().any(|offer| offer.application_id == one.id))
+        .count())
+}
+
+/// Turns down what still runs for a requisition that is closed, filled or cancelled: its offers are
+/// withdrawn and the interviews still to come called off. Those in the hired stage and those who
+/// accepted an offer are left for HR. Doing it twice ends nothing more.
+pub async fn end_remaining(ports: &impl Ports, tenant: &Tenant, user: &User, requisition_id: u64) -> Done<Ended> {
+    let scope = TenantScope::of(tenant);
+
+    db::transaction(async |_| {
+        ports.candidates().lock(scope).await?;
+        ports.requisitions().lock(scope, requisition_id).await?;
+        let Some(requisition) = ports.requisitions().find(scope, requisition_id).await? else {
+            return Ok(Err(PipelineRefusal::Unknown));
+        };
+        if !matches!(
+            requisition.status,
+            RequisitionStatus::Closed | RequisitionStatus::Filled | RequisitionStatus::Cancelled
+        ) {
+            return Ok(Err(PipelineRefusal::StillOpen));
+        }
+        let running: Vec<Application> = ports
+            .pipeline()
+            .applications_of_requisition(scope, requisition_id)
+            .await?
+            .into_iter()
+            .filter(|one| one.status.runs())
+            .collect();
+        let accepted = manage_offers::accepted(ports, scope, requisition_id).await?;
+        let mut done = Ended { ended: 0, left: 0 };
+        for application in running {
+            let kept = application.status == ApplicationStatus::Hired
+                || accepted.iter().any(|offer| offer.application_id == application.id);
+            if kept {
+                done.left += 1;
+                continue;
+            }
+            end(
+                ports,
+                tenant,
+                user,
+                &application,
+                Ending::Rejected,
+                "Permintaan ditutup",
+            )
+            .await?;
+            settle_standing(ports, scope, application.candidate_id).await?;
+            done.ended += 1;
+        }
+
+        Ok(Ok(done))
+    })
+    .await
+}
+
 /// Whether this is the application an employee was made from, which nothing here ends or moves.
 pub(super) fn converted(candidate: &Candidate, application: &Application) -> bool {
     candidate.status == CandidateStatus::Hired && application.status == ApplicationStatus::Hired
@@ -373,12 +553,15 @@ pub async fn move_to(
             }
         }
         if target.kind == StageKind::Hired {
+            // Someone who never started is still shown there, without holding the seat.
+            let given_back = ports.onboarding().seats_given_back(scope, requisition.id).await?;
             let picked = ports
                 .pipeline()
                 .applications_of_requisition(scope, requisition.id)
                 .await?
                 .iter()
                 .filter(|one| one.status == ApplicationStatus::Hired && one.id != application.id)
+                .filter(|one| !given_back.contains(&one.id))
                 .count();
             if u32::try_from(picked).unwrap_or(u32::MAX) >= requisition.details.headcount {
                 return Ok(Err(PipelineRefusal::HiredFull));
@@ -411,6 +594,7 @@ pub async fn move_to(
         settle_standing(ports, scope, candidate.id).await?;
         if target.kind == StageKind::Rejected {
             manage_offers::end_for_application(ports, tenant, user, application.id, "Lamaran ditolak").await?;
+            manage_interviews::call_off_coming(ports, tenant, user, application.id).await?;
         }
         let mut payload = told(application.id, candidate.id, requisition.id, target.id, status);
         payload["from_stage_id"] = json!(application.stage_id);
@@ -496,6 +680,7 @@ pub async fn withdraw(
         ports.pipeline().record(scope, history).await?;
         settle_standing(ports, scope, application.candidate_id).await?;
         manage_offers::end_for_application(ports, tenant, user, application.id, "Kandidat mundur").await?;
+        manage_interviews::call_off_coming(ports, tenant, user, application.id).await?;
         let payload = told(
             application.id,
             application.candidate_id,
@@ -802,7 +987,7 @@ async fn consented(ports: &impl Ports, scope: TenantScope, ids: &[u64]) -> larav
         .consents(scope, ids)
         .await?
         .into_iter()
-        .filter(|consent| consent_covers(&consent.term, today))
+        .filter(|consent| !consent.withdrawn && consent_covers(&consent.term, today))
         .map(|consent| consent.candidate_id)
         .collect())
 }

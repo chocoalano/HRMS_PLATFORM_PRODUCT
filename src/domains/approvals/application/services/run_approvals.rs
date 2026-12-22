@@ -94,7 +94,7 @@ pub async fn submit(
     let sender = (submission.subject == Subject::Offer).then_some(actor.id);
     let with_account: HashSet<u64> = people
         .iter()
-        .filter(|person| person.user_id.is_some() && !person.has_left)
+        .filter(|person| person.user_id.is_some() && person.here())
         .filter(|person| sender.is_none() || person.user_id != sender)
         .map(|person| person.id)
         .collect();
@@ -107,7 +107,7 @@ pub async fn submit(
         _ => None,
     };
     // Someone who left heads nothing.
-    let head = head.filter(|head| people.iter().any(|person| person.id == *head && !person.has_left));
+    let head = head.filter(|head| people.iter().any(|person| person.id == *head && person.here()));
     let turns = with_extra_turns(
         plan(&route, &with_account, rule.levels),
         rule.extra,
@@ -231,7 +231,7 @@ pub async fn escalate(ports: &impl Ports, tenant: &Tenant, request: &Request) ->
     };
     let scope = TenantScope::of(tenant);
     let people = people(ports, scope).await?;
-    let except: Vec<u64> = account_of(&people, request.employee_id).into_iter().collect();
+    let except = not_asked(ports, request, &people).await?;
     let key = turn_key(request.id, turn.level);
     ports.bell().settled(tenant, &format!("{key}:reminder")).await?;
     let title = format!("Lewat batas waktu: {}", request.title);
@@ -279,7 +279,7 @@ async fn remind_turn(ports: &impl Ports, tenant: &Tenant, request: &Request, peo
     };
     let key = format!("{}:reminder", turn_key(request.id, turn.level));
     let title = format!("Pengingat: {} menunggu persetujuan Anda", request.title);
-    let except: Vec<u64> = account_of(people, request.employee_id).into_iter().collect();
+    let except = not_asked(ports, request, people).await?;
     tell_turn(ports, tenant, request, turn, people, &except, &key, &title).await?;
 
     ports
@@ -633,6 +633,23 @@ pub async fn of(
     ports.requests().of(scope, subject, subject_ids).await
 }
 
+/// Takes out of the requests about these rows, and out of what was told of them, whatever the owning
+/// domain may no longer keep: `title` stands in for what was written. How they were answered stays.
+pub async fn redact(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    subject: Subject,
+    subject_ids: &[u64],
+    title: &str,
+) -> laravel::Result<()> {
+    let scope = TenantScope::of(tenant);
+    for id in ports.requests().redact(scope, subject, subject_ids, title).await? {
+        ports.bell().forget(tenant, &format!("approval:{id}:")).await?;
+    }
+
+    Ok(())
+}
+
 /// Tells again whoever can answer each waiting request: the structure and the permissions move
 /// after it was asked. Nobody is told the same thing twice.
 pub async fn remind(ports: &impl Ports, tenant: &Tenant) -> laravel::Result<()> {
@@ -643,12 +660,12 @@ pub async fn remind(ports: &impl Ports, tenant: &Tenant) -> laravel::Result<()> 
     for request in ports.requests().pending(scope).await? {
         ask_next(ports, tenant, &request, &people, None).await?;
         let Some(turn) = request.current() else { continue };
+        let except = not_asked(ports, &request, &people).await?;
         let delegates = delegations
             .iter()
-            .filter(|one| one.holds_on(today) && Some(one.manager_id) == turn.approver_id)
-            .filter(|one| one.delegate_id != request.employee_id);
+            .filter(|one| one.holds_on(today) && Some(one.manager_id) == turn.approver_id);
         for one in delegates {
-            if let Some(user_id) = account_of(&people, one.delegate_id) {
+            if let Some(user_id) = account_of(&people, one.delegate_id).filter(|id| !except.contains(id)) {
                 let key = turn_key(request.id, turn.level);
                 let title = format!("Menunggu persetujuan Anda: {}", request.title);
                 ports.bell().tell(tenant, user_id, &key, &title).await?;
@@ -687,8 +704,22 @@ async fn stands_for(ports: &impl Ports, scope: TenantScope, actor: &Actor) -> la
 fn account_of(people: &[Person], employee_id: u64) -> Option<u64> {
     people
         .iter()
-        .find(|person| person.id == employee_id && !person.has_left)
+        .find(|person| person.id == employee_id && person.here())
         .and_then(|person| person.user_id)
+}
+
+/// The accounts that may not answer, as `may_decide` has it: whoever asked, and whoever it is about.
+/// Neither is told that it waits for them.
+async fn not_asked(ports: &impl Ports, request: &Request, people: &[Person]) -> laravel::Result<Vec<u64>> {
+    let asker = &request.requested_by_sub;
+    let accounts = ports.bell().accounts(vec![asker.clone()]).await?;
+
+    Ok(accounts
+        .get(asker)
+        .map(|(id, _)| *id)
+        .into_iter()
+        .chain(account_of(people, request.employee_id))
+        .collect())
 }
 
 fn turn_key(id: u64, level: u8) -> String {
@@ -707,11 +738,8 @@ async fn ask_next(
     };
     let key = turn_key(request.id, turn.level);
     let title = format!("Menunggu persetujuan Anda: {}", request.title);
-    // Neither whoever asked nor whoever it is about may answer it.
-    let except: Vec<u64> = asked_by
-        .into_iter()
-        .chain(account_of(people, request.employee_id))
-        .collect();
+    let mut except = not_asked(ports, request, people).await?;
+    except.extend(asked_by);
 
     tell_turn(ports, tenant, request, turn, people, &except, &key, &title).await
 }
@@ -729,7 +757,9 @@ async fn tell_turn(
     title: &str,
 ) -> laravel::Result<()> {
     let (subject, about) = (request.subject, request.employee_id);
-    match turn.approver_id.and_then(|approver| account_of(people, approver)) {
+    // An approver who is also the one asking may not answer it, so it is said to HR, who may.
+    let approver = turn.approver_id.and_then(|approver| account_of(people, approver));
+    match approver.filter(|id| !except.contains(id)) {
         Some(user_id) => ports.bell().tell(tenant, user_id, key, title).await,
         None if turn.pool == Some(Pool::Finance) => {
             ports

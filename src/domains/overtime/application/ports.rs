@@ -2,6 +2,7 @@
 
 use laravel::time::Timestamp;
 use laravel::time::civil::Date;
+use serde_json::Value;
 
 use crate::domains::approvals::ApprovalPorts;
 use crate::domains::attendance::DayKind;
@@ -49,19 +50,30 @@ pub trait Attendance: Send + Sync {
 #[derive(Clone, Debug)]
 pub struct Seen {
     pub window: (Timestamp, Timestamp),
-    pub came: Option<Timestamp>,
-    pub left: Option<Timestamp>,
+    /// The stretches at work that touch the window; one still going on has no end.
+    pub stretches: Vec<(Timestamp, Option<Timestamp>)>,
     /// The day each shift counts for, and when it starts and ends.
     pub shifts: Vec<(Date, Timestamp, Timestamp)>,
 }
 
-/// The audit trail, in the tenant's database. Call it in the transaction that makes the change.
+/// The audit trail and the outbox, in the tenant's database. Call it in the transaction that makes
+/// the change, so that neither is saved without the other. No actor when the system acts.
 pub trait Journal: Send + Sync {
     fn audit(
         &self,
         tenant: &Tenant,
         actor: Option<&User>,
         entry: AuditEntry,
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// Leaves an event for the rest of the platform.
+    fn publish(
+        &self,
+        tenant: &Tenant,
+        actor: Option<&User>,
+        name: &'static str,
+        subject: &str,
+        payload: Value,
     ) -> impl Future<Output = laravel::Result<()>> + Send;
 }
 

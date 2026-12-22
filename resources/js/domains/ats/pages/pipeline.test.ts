@@ -80,6 +80,7 @@ const card = (over: Partial<Card> = {}): Card => ({
     version: 1,
     days: 0,
     consent_covers: true,
+    removed: false,
     ...over,
 });
 
@@ -218,6 +219,18 @@ describe('the pipeline board', () => {
         expect(html).toContain('Atur tahap');
     });
 
+    it('leaves no menu on an application whose candidate data is gone', async () => {
+        const html = await renderToString(
+            createSSRApp({
+                render: () => h(PipelinePage, { ...props, cards: [card({ name: 'Data dihapus', removed: true })] }),
+            }),
+        );
+
+        expect(html).toContain('Data dihapus');
+        expect(html).not.toContain('aria-label="Tindakan untuk');
+        expect(html).not.toContain('/ats/applications/');
+    });
+
     it('says a held requisition takes nothing and offers no way to add', async () => {
         const text = await show(PipelinePage, {
             ...props,
@@ -259,13 +272,16 @@ describe('one application', () => {
         mine: true,
         can_score: true,
         can_cancel: false,
+        can_move: false,
+        date: '2026-12-16',
+        starts: '09:00',
         ...over,
     });
     const evaluator: ApplicationAllowed = { recruit: false, forward: false, end: false, schedule: false };
     const props = {
         tenant: 't1',
         application: { id: 11, status: 'active' as const, stage_id: 2, stage: 'Screening', version: 2 },
-        candidate: { id: null, name: 'Siti Aminah', consent_covers: true },
+        candidate: { id: null, name: 'Siti Aminah', consent_covers: true, shared_cv: false },
         requisition,
         stages,
         history: [
@@ -295,7 +311,7 @@ describe('one application', () => {
     it('gives a recruiter the candidate, the moves and the scores', async () => {
         const text = await show(ApplicationPage, {
             ...props,
-            candidate: { id: 7, name: 'Siti Aminah', consent_covers: true },
+            candidate: { id: 7, name: 'Siti Aminah', consent_covers: true, shared_cv: false },
             can: { recruit: true, forward: true, end: true, schedule: true },
             hidden_scores: 0,
             scorecards: [
@@ -317,6 +333,22 @@ describe('one application', () => {
         expect(text).toContain('Jadwalkan wawancara');
         expect(text).toContain('80 dari 100');
         expect(text).toContain('Teknis 4/5');
+    });
+
+    it('offers to move an interview and to read the CV without contacts', async () => {
+        const html = await renderToString(
+            createSSRApp({
+                render: () =>
+                    h(ApplicationPage, {
+                        ...props,
+                        candidate: { id: null, name: 'Siti Aminah', consent_covers: true, shared_cv: true },
+                        interviews: [interview({ can_move: true })],
+                    }),
+            }),
+        );
+
+        expect(html).toContain('Ubah jadwal');
+        expect(html).toContain('/ats/applications/11/shared-cv');
     });
 
     it('tells an interviewer without the permission why they cannot score', async () => {

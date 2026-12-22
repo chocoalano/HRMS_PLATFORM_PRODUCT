@@ -116,6 +116,8 @@ pub struct Requisition {
     pub opened_at: Option<Timestamp>,
     pub closed_at: Option<Timestamp>,
     pub close_reason: Option<String>,
+    /// Whether it was on hold when its last seat was taken; says something only while it is filled.
+    pub filled_while_held: bool,
     pub created_at: Timestamp,
 }
 

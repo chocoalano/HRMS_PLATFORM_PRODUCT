@@ -56,6 +56,16 @@ impl DeliveryRepository for PostgresDeliveryRepository {
         Ok(row.map(Delivery::from))
     }
 
+    async fn by_correlation(&self, scope: TenantScope, correlation_id: &str) -> laravel::Result<Vec<Delivery>> {
+        let rows = Row::query()
+            .filter(Row::tenant_id.eq(scope.id()) & Row::correlation_id.eq(correlation_id.to_owned()))
+            .order_by(Row::id.asc())
+            .get()
+            .await?;
+
+        Ok(rows.into_iter().map(Delivery::from).collect())
+    }
+
     async fn recent(&self, scope: TenantScope, limit: u64) -> laravel::Result<Vec<Delivery>> {
         let rows = Row::query()
             .filter(Row::tenant_id.eq(scope.id()))
@@ -101,7 +111,8 @@ impl DeliveryRepository for PostgresDeliveryRepository {
             return Ok(None);
         };
         // Whoever changes `attempts` first has the try; the other finds nothing to change.
-        let taken = update!(Row::query().filter(mine(scope, id) & Row::attempts.eq(row.attempts)) {
+        let untaken = mine(scope, id) & Row::status.eq(DeliveryStatus::Pending) & Row::attempts.eq(row.attempts);
+        let taken = update!(Row::query().filter(untaken) {
             attempts: row.attempts + 1,
             last_attempt_at: Some(now),
             next_attempt_at: Some(until),
@@ -138,15 +149,16 @@ impl DeliveryRepository for PostgresDeliveryRepository {
         at: Timestamp,
         status: Option<i32>,
         error: &str,
-    ) -> laravel::Result<()> {
-        update!(Row::query().filter(mine(scope, id)) {
+    ) -> laravel::Result<bool> {
+        let waiting = mine(scope, id) & Row::status.eq(DeliveryStatus::Pending);
+        let written = update!(Row::query().filter(waiting) {
             next_attempt_at: Some(at),
             last_status: status,
             last_error: Some(error.to_owned()),
         })
         .await?;
 
-        Ok(())
+        Ok(written > 0)
     }
 
     async fn give_up(
@@ -156,8 +168,9 @@ impl DeliveryRepository for PostgresDeliveryRepository {
         now: Timestamp,
         status: Option<i32>,
         error: &str,
-    ) -> laravel::Result<()> {
-        update!(Row::query().filter(mine(scope, id)) {
+    ) -> laravel::Result<bool> {
+        let waiting = mine(scope, id) & Row::status.eq(DeliveryStatus::Pending);
+        let written = update!(Row::query().filter(waiting) {
             status: DeliveryStatus::Failed,
             next_attempt_at: None::<Timestamp>,
             failed_at: Some(now),
@@ -166,7 +179,7 @@ impl DeliveryRepository for PostgresDeliveryRepository {
         })
         .await?;
 
-        Ok(())
+        Ok(written > 0)
     }
 
     async fn requeue(&self, scope: TenantScope, id: u64, now: Timestamp) -> laravel::Result<bool> {

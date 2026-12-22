@@ -9,7 +9,7 @@ use crate::domains::attendance::application::ports::{Journal, Ports, PrivateFile
 use crate::domains::attendance::domain::repositories::{CorrectionRepository, PunchRepository};
 use crate::domains::attendance::domain::{AuditAction, AuditEntry};
 use crate::shared::auth::User;
-use crate::shared::tenancy::{Tenant, TenantScope, retention};
+use crate::shared::tenancy::{self, Tenant, TenantScope, retention};
 
 const SUBJECT: &str = "punches";
 const EVIDENCE_DAYS: i64 = 90;
@@ -73,7 +73,7 @@ async fn punches(ports: &impl Ports, tenant: &Tenant) -> laravel::Result<usize> 
     let Some(years) = punch_years(scope).await? else {
         return Ok(0);
     };
-    let before = laravel::now().date().checked_sub(i64::from(years).years())?;
+    let before = tenancy::today().checked_sub(i64::from(years).years())?;
     let old = ports.punches().dated_before(scope, before).await?;
     if old.is_empty() {
         return Ok(0);

@@ -89,6 +89,7 @@ function detail(over: Partial<CandidateDetail> = {}): CandidateDetail {
         birth_date: '1998-05-04',
         source_note: 'Lowongan kasir',
         cv: null,
+        shared_cv: null,
         consents: [],
         duplicates: [],
         ...over,
@@ -194,6 +195,12 @@ describe('candidate rules', () => {
         expect(phoneShown(null)).toBe('');
     });
 
+    it('sends a kept foreign number back as the foreign number it is', () => {
+        // Without its plus, a number starting with 8 would be read as an Indonesian mobile.
+        expect(candidateDraft(detail({ phone: '8613800138000' })).phone).toBe('+8613800138000');
+        expect(candidateDraft(detail({ phone: null })).phone).toBe('');
+    });
+
     it('sends only the filters that narrow something', () => {
         expect(searchPayload({ q: ' siti ', source: 'all', status: 'active', talent_pool: 'all' }, 2)).toEqual({
             q: 'siti',
@@ -255,7 +262,14 @@ describe('the candidate list', () => {
 });
 
 describe('one candidate', () => {
-    const props = { tenant: 't1', today: '2026-12-14', consent, applications: [], openings: [] };
+    const props = {
+        tenant: 't1',
+        today: '2026-12-14',
+        consent,
+        applications: [],
+        openings: [],
+        retention: { requests: [], kept_until: null },
+    };
 
     it('shows the contacts and says what is still missing', async () => {
         const text = await show(CandidatePage, { ...props, candidate: detail() });
@@ -265,6 +279,53 @@ describe('one candidate', () => {
         expect(text).toContain('Belum ada CV');
         expect(text).toContain('Belum ada persetujuan');
         expect(text).not.toContain('Kemungkinan duplikat');
+    });
+
+    it('says until when the data is kept and what the candidate asked', async () => {
+        const text = await show(CandidatePage, {
+            ...props,
+            candidate: detail({ shared_cv: { name: 'cv-tanpa-kontak.pdf' } }),
+            retention: {
+                requests: [
+                    {
+                        id: 3,
+                        kind: 'erasure',
+                        method: 'email',
+                        received_on: '2026-12-10',
+                        recorded_by: 'Rina',
+                        state: 'waiting',
+                        ended_on: null,
+                    },
+                ],
+                kept_until: null,
+            },
+        });
+
+        expect(text).toContain('Data ini dibuang pada jalannya retensi berikutnya');
+        expect(text).toContain('Meminta datanya dihapus');
+        expect(text).toContain('Batalkan catatan ini');
+        expect(text).not.toContain('Catat permintaan kandidat');
+        expect(text).toContain('cv-tanpa-kontak.pdf');
+    });
+
+    it('dates the record by the company day, not the UTC one', async () => {
+        // 06.30 on the 15th in Jakarta.
+        const candidate = detail({ created_at: '2026-12-14T23:30:00Z' });
+
+        const text = await show(CandidatePage, { ...props, candidate });
+
+        expect(text).toContain('15 Desember 2026');
+    });
+
+    it('offers to record a request while none waits', async () => {
+        const text = await show(CandidatePage, {
+            ...props,
+            candidate: detail(),
+            retention: { requests: [], kept_until: '2027-12-14' },
+        });
+
+        expect(text).toContain('Data disimpan sampai 14 Desember 2027.');
+        expect(text).toContain('Catat permintaan kandidat');
     });
 
     it('offers to fold in a record that looks like the same person', async () => {

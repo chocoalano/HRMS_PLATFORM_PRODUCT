@@ -44,6 +44,7 @@ tags:
     - name: Earned Wage
     - name: Receipts
     - name: Reports
+    - name: Analytics
     - name: Integrations
 
 security:
@@ -92,7 +93,7 @@ paths:
                   schema: { type: string }
                 - name: status
                   in: query
-                  schema: { type: string, enum: [ACTIVE, INACTIVE, RESIGNED, TERMINATED] }
+                  schema: { type: string, enum: [ACTIVE, INACTIVE, RESIGNED, TERMINATED, INCOMING] }
                 - name: branch_id
                   in: query
                   description: Must be within the caller's branch scope.
@@ -515,8 +516,9 @@ paths:
                 them by) or `code` (what `GET /attendance/kiosk-code` gave their phone, good
                 for 60 seconds), and send a photo of the face. Only people assigned to the
                 kiosk's site are taken. The server's clock says when. Without `direction` the
-                server decides: out when a session is open, else in. The site's network rules
-                judge the kiosk's own address; a punch from off the list is taken and waits
+                server decides: out when a session is open, else in; a tap within 3 minutes of
+                the person's last punch is taken for the same one and answers that punch,
+                recording nothing. The site's network rules judge the kiosk's own address; a punch from off the list is taken and waits
                 for review, since a kiosk has no one to ask for a reason, unless the site
                 blocks, which refuses it. A kiosk set to compare faces records the result on
                 the punch: a matching face needs nothing, while another face, a picture, a
@@ -2041,7 +2043,11 @@ paths:
                 e-signature. X-Provider-Signature is the hex HMAC-SHA256 of
                 "{X-Provider-Timestamp}.{X-Event-ID}.{raw body}" keyed with
                 HRMS_ESIGN_WEBHOOK_SECRET. The timestamp may differ by 300 seconds
-                at most. Each event ID is applied once, in the request itself.
+                at most. The body may be 2 MB at most. A report that passes these
+                checks is stored and answered 202 at once; it is applied afterwards
+                by a job, once per event ID, with retries after 1, 5, 30 and 120
+                minutes. The answer says nothing about what the report will change,
+                and a reference nobody knows is no longer a 404.
             operationId: receiveProviderWebhook
             security: []
             parameters:
@@ -2061,7 +2067,7 @@ paths:
                 - name: X-Event-ID
                   in: header
                   required: true
-                  schema: { type: string }
+                  schema: { type: string, maxLength: 120 }
             requestBody:
                 required: true
                 content:
@@ -2075,17 +2081,269 @@ paths:
                                 event: { type: string, enum: [viewed, signed, declined] }
                                 reason: { type: string, maxLength: 500 }
             responses:
-                '200':
-                    description: Applied, already applied, or changes nothing
+                '202':
+                    description: Stored, and will be processed
                     content:
                         application/json:
                             schema:
                                 type: object
                                 properties:
-                                    status: { type: string, enum: [applied, duplicate, ignored] }
+                                    status: { type: string, enum: [accepted] }
+                '200':
+                    description: This event ID was received before; nothing is stored again
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                properties:
+                                    status: { type: string, enum: [duplicate] }
                 '401': { $ref: '#/components/responses/Unauthorized' }
+                '404':
+                    description: Unknown provider or organisation, or no secret configured
+                '413':
+                    description: The body is larger than 2 MB
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429':
+                    description: More than 60 requests a minute
+
+    /reports/{report}/runs:
+        parameters:
+            - name: report
+              in: path
+              required: true
+              description: Public ID of the report definition. A private report of someone else, an unknown ID, and another tenant's report all answer 404.
+              schema: { type: string, format: uuid }
+        post:
+            tags: [Analytics]
+            summary: Ask for a run of a custom report
+            description: >-
+                Writes the run down as `queued` and hands it to a job, then answers 202 at once; read
+                how it goes with GET. The rows a run reads are the caller's own view, worked out by
+                the server when the job runs (a permission taken away in between fails the run, with
+                no file). The body can only narrow: it has no place for a tenant, a branch, or a
+                view, and a filter on a branch the caller was not given leaves no rows. A report
+                whose figures are money or the law is refused with 422 until their metrics are
+                certified; an operational report runs and is labelled `uncertified`. The same
+                Idempotency-Key answers the same 202 and makes no second run.
+            operationId: createReportRun
+            parameters:
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            additionalProperties: false
+                            properties:
+                                version: { type: integer, minimum: 1, description: The latest when left out }
+                                period:
+                                    type: object
+                                    additionalProperties: false
+                                    required: [from, to]
+                                    description: At most 366 days; this month so far when left out
+                                    properties:
+                                        from: { type: string, format: date }
+                                        to: { type: string, format: date }
+                                filters:
+                                    type: array
+                                    description: Filters like the ones a report is saved with (`is`, `in`, `between`); only fields the report may name, and none more revealing than the report
+                                    items: { type: object }
+                                purpose: { type: string, maxLength: 200 }
+            responses:
+                '202':
+                    description: The run is queued
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data: { $ref: '#/components/schemas/ReportRun' }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
                 '404': { $ref: '#/components/responses/NotFound' }
                 '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /reports/{report}/runs/{run}:
+        parameters:
+            - name: report
+              in: path
+              required: true
+              schema: { type: string, format: uuid }
+            - name: run
+              in: path
+              required: true
+              schema: { type: string, format: uuid }
+        get:
+            tags: [Analytics]
+            summary: Read how a run went
+            description: >-
+                Only the person who asked reads a run: someone else's run, another tenant's, and an
+                unknown one all answer 404. The file is not named here; it is fetched through the
+                export gate.
+            operationId: getReportRun
+            responses:
+                '200':
+                    description: The run
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data: { $ref: '#/components/schemas/ReportRun' }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '404': { $ref: '#/components/responses/NotFound' }
+
+    /reports/{report}/runs/{run}/exports:
+        parameters:
+            - name: report
+              in: path
+              required: true
+              schema: { type: string, format: uuid }
+            - name: run
+              in: path
+              required: true
+              schema: { type: string, format: uuid }
+        post:
+            tags: [Analytics]
+            summary: Ask for the file of a run
+            description: >-
+                Only the person who ran the report may ask for its file, and only while the run is
+                `succeeded` and its file is still kept (someone else's run, another tenant's, and an
+                unknown one answer 404). What is asked depends on the class of the report: `internal`
+                needs neither a purpose nor an approval; `confidential` needs `analytics.export` and a
+                purpose, and an approval only when the tenant turned that on; `sensitive` needs
+                `analytics.export`, a purpose, and the approval of someone else who holds
+                `employees.sensitive` and `analytics.export`. The grant lasts 24 hours from approval
+                and gives the file once. The answer carries no row of the report.
+            operationId: createReportExport
+            parameters:
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            additionalProperties: false
+                            properties:
+                                format: { type: string, enum: [csv, xlsx, pdf], default: csv }
+                                purpose: { type: string, maxLength: 200 }
+            responses:
+                '201':
+                    description: The request is written down; `status` says whether it waits for an approval
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data: { $ref: '#/components/schemas/ReportExport' }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '404': { $ref: '#/components/responses/NotFound' }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /reports/{report}/runs/{run}/exports/{export}:
+        parameters:
+            - name: report
+              in: path
+              required: true
+              schema: { type: string, format: uuid }
+            - name: run
+              in: path
+              required: true
+              schema: { type: string, format: uuid }
+            - name: export
+              in: path
+              required: true
+              schema: { type: integer }
+        put:
+            tags: [Analytics]
+            summary: Approve, reject or take back an export
+            description: >-
+                `approve` and `reject` are for someone other than the asker who holds
+                `employees.sensitive` and `analytics.export`; a request is decided once. `revoke` is
+                for the one who approved or a holder of `audit.manage`, until the grant is used up.
+            operationId: decideReportExport
+            parameters:
+                - $ref: '#/components/parameters/IdempotencyKey'
+                - $ref: '#/components/parameters/CorrelationId'
+            requestBody:
+                required: true
+                content:
+                    application/json:
+                        schema:
+                            type: object
+                            additionalProperties: false
+                            required: [decision]
+                            properties:
+                                decision: { type: string, enum: [approve, reject, revoke] }
+            responses:
+                '200':
+                    description: The export as it stands now
+                    content:
+                        application/json:
+                            schema:
+                                type: object
+                                required: [data]
+                                properties:
+                                    data: { $ref: '#/components/schemas/ReportExport' }
+                                    correlation_id: { type: string, format: uuid }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { $ref: '#/components/responses/Forbidden' }
+                '404': { $ref: '#/components/responses/NotFound' }
+                '409': { description: Already decided, or nothing left to take back }
+                '422': { $ref: '#/components/responses/ValidationError' }
+                '429': { $ref: '#/components/responses/RateLimited' }
+
+    /reports/{report}/runs/{run}/exports/{export}/file:
+        parameters:
+            - name: report
+              in: path
+              required: true
+              schema: { type: string, format: uuid }
+            - name: run
+              in: path
+              required: true
+              schema: { type: string, format: uuid }
+            - name: export
+              in: path
+              required: true
+              schema: { type: integer }
+        get:
+            tags: [Analytics]
+            summary: Take the file of an approved export, once
+            description: >-
+                Only the one who asked takes the file (anyone else, and another tenant, answer 404).
+                The file carries a mark: name, email, time, purpose, run id and a token that is kept in
+                the request. A second download, a grant past its 24 hours, a grant taken back, and one
+                whose asker was suspended, left the company or no longer holds the right to export are
+                refused and written in the trail. There is no Idempotency-Key: the grant is used up by
+                the first download that is let through.
+            operationId: downloadReportExport
+            responses:
+                '200':
+                    description: The file
+                    content:
+                        text/csv: { schema: { type: string, format: binary } }
+                        application/vnd.openxmlformats-officedocument.spreadsheetml.sheet: { schema: { type: string, format: binary } }
+                        application/pdf: { schema: { type: string, format: binary } }
+                '401': { $ref: '#/components/responses/Unauthorized' }
+                '403': { description: Not approved or rejected, taken back, the asker's account or right is gone }
+                '404': { $ref: '#/components/responses/NotFound' }
+                '410': { description: Already taken, past its time, or the run's file was cleared away }
+                '429': { $ref: '#/components/responses/RateLimited' }
 
 components:
     securitySchemes:
@@ -2158,6 +2416,43 @@ components:
             content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } }
 
     schemas:
+        ReportRun:
+            type: object
+            properties:
+                id: { type: string, format: uuid }
+                report_id: { type: string, format: uuid }
+                version: { type: integer }
+                kind: { type: string, enum: [preview, run] }
+                status: { type: string, enum: [queued, running, succeeded, failed, expired, cancelled] }
+                dataset: { type: string }
+                params: { type: object, description: The days read and the client's filters }
+                effective_scope:
+                    type: [object, 'null']
+                    description: How far the caller's view reached, as the server worked it out (audience, people, branches)
+                row_count: { type: [integer, 'null'] }
+                as_of: { type: [string, 'null'], format: date-time }
+                lineage:
+                    type: [object, 'null']
+                    description: Dataset, report version, period, as_of, metric versions, payroll snapshots, certification label
+                certification: { type: [string, 'null'], enum: [certified, uncertified, null] }
+                output_available: { type: boolean }
+                output_expires_at: { type: [string, 'null'], format: date-time }
+                error: { type: [string, 'null'], description: A fixed sentence; never raw error text }
+                created_at: { type: string, format: date-time }
+                finished_at: { type: [string, 'null'], format: date-time }
+        ReportExport:
+            type: object
+            properties:
+                id: { type: integer }
+                report_id: { type: string, format: uuid }
+                run_id: { type: string, format: uuid }
+                status: { type: string, enum: [pending, rejected, approved, revoked, expired, spent] }
+                class: { type: string, enum: [internal, confidential, sensitive] }
+                format: { type: string, enum: [csv, xlsx, pdf] }
+                purpose: { type: [string, 'null'] }
+                expires_at: { type: [string, 'null'], format: date-time }
+                downloads_left: { type: integer }
+                created_at: { type: string, format: date-time }
         ProfileChange:
             type: object
             properties:
@@ -2581,6 +2876,11 @@ components:
                 manager_id: { type: integer, nullable: true }
                 affects_salary: { type: boolean }
                 document_id: { type: integer, nullable: true }
+                never_started:
+                    {
+                        type: boolean,
+                        description: 'Hanya berarti pada termination dan resignation (diabaikan pada jenis lain): orang ini tidak pernah masuk kerja, sehingga kursi lowongan rekrutmen asalnya dibuka lagi saat perubahan diterapkan.',
+                    }
         ReportingLineRequest:
             type: object
             required: [employee_id, kind, effective_from, reason]
@@ -2642,7 +2942,7 @@ components:
                 position: { type: string, maxLength: 120, description: A name, not an id }
                 address: { type: string, maxLength: 500 }
                 join_date: { type: string, format: date }
-                status: { type: string, enum: [ACTIVE, INACTIVE, RESIGNED, TERMINATED] }
+                status: { type: string, enum: [ACTIVE, INACTIVE, RESIGNED, TERMINATED, INCOMING] }
                 employment_status: { type: string, enum: [PROBATION, PKWT, PKWTT, INTERN, FREELANCE] }
                 contract_end_date:
                     type: string
@@ -2680,7 +2980,7 @@ components:
                 position: { type: string, nullable: true }
                 address: { type: string, nullable: true }
                 join_date: { type: string, format: date, nullable: true }
-                status: { type: string, enum: [ACTIVE, INACTIVE, RESIGNED, TERMINATED] }
+                status: { type: string, enum: [ACTIVE, INACTIVE, RESIGNED, TERMINATED, INCOMING] }
                 employment_status:
                     type: string
                     enum: [PROBATION, PKWT, PKWTT, INTERN, FREELANCE]
@@ -2918,22 +3218,51 @@ x-hrms-integration-contract:
         actor_token_lifetime_seconds: 900
         client_secret_exposure: forbidden_to_browser
         protected_targets: [tenant_owner, tenant_admin, application_admin]
+    # Envelope spec version 1 (shared/events/envelope.rs): the body of every delivery. event_id, name,
+    # tenant_id, subject, occurred_at, correlation_id, actor_sub and payload are what receivers have
+    # always read; spec_version, version, causation_id and schema were added in K11.
     event_envelope:
+        spec_version: '1'
         required:
             [
+                spec_version,
                 event_id,
-                type,
+                name,
                 version,
                 tenant_id,
-                company_id,
-                producer,
-                entity_id,
                 occurred_at,
                 correlation_id,
                 causation_id,
-                schema_version,
+                actor_sub,
+                subject,
                 payload,
+                schema,
             ]
+        # `name` ends in `.v<N>` and `version` is that N; `schema` is `urn:hrms:event:<name>`, which
+        # shared/events/catalog.rs describes (keys the payload may carry, data class). The body is
+        # signed as `timestamp.body` (HMAC-SHA256) and `Idempotency-Key` is `event_id`.
+        version_policy: a key a receiver may ignore is added to the same version; a key removed or a changed meaning is a new `.v<N>` name, and the old one is published for the transition written in the catalog
+    # Outbound webhooks (K12): one delivery per matching subscription of a tenant, sent on its own.
+    # HRMS_WEBHOOK_URL, the platform's built-in consumer, is apart and unchanged.
+    outbound_webhooks:
+        method: POST
+        body: the event envelope above, exactly as signed
+        headers:
+            x-hrms-event: the event name
+            x-hrms-timestamp: Unix seconds at which this try was made
+            x-hrms-signature: 'sha256=<hex>, HMAC-SHA256 of `timestamp.body` with the subscription secret'
+            x-hrms-signature-previous: 'the same with the replaced secret, for 24 hours after it was rotated; absent otherwise'
+            idempotency-key: the event_id; the same on every try and on a resend
+            x-correlation-id: the correlation id of the request behind the event
+        accepted: any 2xx within 10 seconds
+        redirects: never followed; a 3xx answer is a failed try
+        retry_after_minutes: [1, 5, 30, 120, 720]
+        attempts: 6
+        after_the_last_attempt: the delivery is `failed` and can be sent again by someone with integrations.manage
+        address: https; http only to localhost outside production; internal network addresses refused in production, also after DNS resolution
+        secret: at least 24 characters; kept sealed, or read from a process variable starting with HRMS_INTEGRATION_
+        patterns: ['*', an event name of the list below, 'hrms.<domain>.*']
+        delivery: at least once; order is not promised between events
     # What SSO-AUTH really sends: signed security event tokens (RFC 8935) to
     # /api/sso-sas/events, and OpenID back-channel logout. Handled by sso-sas.
     sso_events:
@@ -2943,15 +3272,104 @@ x-hrms-integration-contract:
         - 'urn:<platform>:event:account-deleted'
         - 'urn:<platform>:event:access-changed'
         - 'urn:<platform>:event:ping'
-    # HRMS's own events: a target, no publisher yet.
+    # HRMS's own events: exactly shared/events/catalog.rs (a test keeps the two equal).
     events:
-        - hrms.employee.created.v1
-        - hrms.employee.updated.v1
-        - hrms.employee.terminated.v1
+        - hrms.analytics.metric_certified.v1
+        - hrms.analytics.report_saved.v1
+        - hrms.ats.application_added.v1
+        - hrms.ats.application_moved.v1
+        - hrms.ats.application_withdrawn.v1
+        - hrms.ats.candidate_consent_recorded.v1
+        - hrms.ats.candidate_converted.v1
+        - hrms.ats.candidate_created.v1
+        - hrms.ats.candidate_cv_uploaded.v1
+        - hrms.ats.candidate_data_removed.v1
+        - hrms.ats.candidate_data_request_cancelled.v1
+        - hrms.ats.candidate_data_request_recorded.v1
+        - hrms.ats.candidate_talent_pool_changed.v1
+        - hrms.ats.candidate_updated.v1
+        - hrms.ats.candidates_merged.v1
+        - hrms.ats.interview_cancelled.v1
+        - hrms.ats.interview_rescheduled.v1
+        - hrms.ats.interview_scheduled.v1
+        - hrms.ats.offer_accepted.v1
+        - hrms.ats.offer_approved.v1
+        - hrms.ats.offer_created.v1
+        - hrms.ats.offer_declined.v1
+        - hrms.ats.offer_expired.v1
+        - hrms.ats.offer_no_response.v1
+        - hrms.ats.offer_rejected.v1
+        - hrms.ats.offer_sent.v1
+        - hrms.ats.offer_submitted.v1
+        - hrms.ats.offer_updated.v1
+        - hrms.ats.offer_withdrawn.v1
+        - hrms.ats.onboarding_task_completed.v1
+        - hrms.ats.requisition_approved.v1
+        - hrms.ats.requisition_cancelled.v1
+        - hrms.ats.requisition_closed.v1
+        - hrms.ats.requisition_created.v1
+        - hrms.ats.requisition_filled.v1
+        - hrms.ats.requisition_headcount_changed.v1
+        - hrms.ats.requisition_held.v1
+        - hrms.ats.requisition_opened.v1
+        - hrms.ats.requisition_rejected.v1
+        - hrms.ats.requisition_resumed.v1
+        - hrms.ats.requisition_submitted.v1
+        - hrms.ats.scorecard_submitted.v1
+        - hrms.ats.stages_changed.v1
         - hrms.attendance.clocked_in.v1
-        - hrms.timeoff.approved.v1
-        - hrms.payroll.cutoff_locked.v1
+        - hrms.attendance.clocked_out.v1
+        - hrms.attendance.correction_approved.v1
+        - hrms.attendance.correction_decided.v1
+        - hrms.attendance.exception.v1
+        - hrms.cash_advance.disbursed.v1
+        - hrms.cash_advance.settled.v1
+        - hrms.earned_wage.paid.v1
+        - hrms.earned_wage.repaid.v1
+        - hrms.employee.created.v1
+        - hrms.employee.movement.v1
+        - hrms.employee.terminated.v1
+        - hrms.employee.updated.v1
+        - hrms.lms.certificate_issued.v1
+        - hrms.lms.course_assigned.v1
+        - hrms.lms.course_completed.v1
+        - hrms.lms.course_published.v1
+        - hrms.organization.announcement_published.v1
+        - hrms.organization.changed.v1
+        - hrms.organization.reporting_line_changed.v1
+        - hrms.organization.time_zone_changed.v1
+        - hrms.overtime.approved.v1
+        - hrms.overtime.cancelled.v1
+        - hrms.overtime.rejected.v1
+        - hrms.overtime.requested.v1
+        - hrms.payroll.cutoff_acknowledged.v1
         - hrms.payroll.cutoff_exported.v1
+        - hrms.payroll.cutoff_locked.v1
+        - hrms.payroll.cutoff_reopened.v1
+        - hrms.payroll.deduction_reconciled.v1
+        - hrms.performance.action_item_saved.v1
+        - hrms.performance.checkin_recorded.v1
+        - hrms.performance.cycle_advanced.v1
+        - hrms.performance.cycle_created.v1
+        - hrms.performance.feedback_given.v1
+        - hrms.performance.goal_removed.v1
+        - hrms.performance.goal_saved.v1
+        - hrms.performance.meeting_scheduled.v1
+        - hrms.performance.participants_changed.v1
+        - hrms.performance.peer_decided.v1
+        - hrms.performance.peers_proposed.v1
+        - hrms.performance.plan_approved.v1
+        - hrms.performance.plan_returned.v1
+        - hrms.performance.plan_submitted.v1
+        - hrms.performance.result_acknowledged.v1
+        - hrms.performance.result_calibrated.v1
+        - hrms.performance.results_published.v1
+        - hrms.performance.review_submitted.v1
+        - hrms.reimbursement.paid.v1
+        - hrms.timeoff.approved.v1
+        - hrms.timeoff.cancelled.v1
+        - hrms.timeoff.rejected.v1
+        - hrms.timeoff.requested.v1
     delivery:
         outbox: required
         inbox: required

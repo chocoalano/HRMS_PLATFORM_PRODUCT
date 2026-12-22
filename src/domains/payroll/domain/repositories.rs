@@ -26,6 +26,10 @@ pub trait CutoffRepository: Send + Sync {
     /// Makes whoever works on one period take turns until the transaction ends.
     fn lock_period(&self, scope: TenantScope, period: &str) -> impl Future<Output = laravel::Result<()>> + Send;
 
+    /// Holds back, until the transaction ends, whoever would change overtime or leave without pay
+    /// that a period is composed from.
+    fn hold_inputs(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<()>> + Send;
+
     /// Every period that has a row, the newest first.
     fn cutoffs(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<Vec<Cutoff>>> + Send;
 
@@ -147,6 +151,16 @@ pub trait CutoffRepository: Send + Sync {
         scope: TenantScope,
         cutoff_id: u64,
         kind: ExceptionKind,
+        note: &str,
+        by_sub: &str,
+    ) -> impl Future<Output = laravel::Result<u64>> + Send;
+
+    /// Closes the open exception over an installment the pay could not carry and that was paid off
+    /// since, whichever period it is of.
+    fn resolve_paid_off(
+        &self,
+        scope: TenantScope,
+        installment_id: u64,
         note: &str,
         by_sub: &str,
     ) -> impl Future<Output = laravel::Result<u64>> + Send;

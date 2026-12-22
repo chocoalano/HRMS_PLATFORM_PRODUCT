@@ -74,9 +74,10 @@ export function useConsentForm(tenant: string, today: string, id: () => number) 
     return { form, errorOf, start, save };
 }
 
-/** Uploading a CV, or replacing the one there is. */
-export function useCvForm(tenant: string, id: () => number) {
+/** Uploading a CV, or replacing the one there is. `route` says which of the two. */
+export function useCvForm(tenant: string, id: () => number, route: (id: number) => string = candidateRoutes.cv) {
     const form = useForm({ tenant, file: null as File | null });
+    const removal = useForm({ tenant });
 
     function pick(file: File | null) {
         form.file = file;
@@ -87,7 +88,7 @@ export function useCvForm(tenant: string, id: () => number) {
 
     function save() {
         if (!form.file || (form.errors as Problems).file) return;
-        form.post(candidateRoutes.cv(id()), {
+        form.post(route(id()), {
             forceFormData: true,
             preserveScroll: true,
             onSuccess: () => {
@@ -96,7 +97,11 @@ export function useCvForm(tenant: string, id: () => number) {
         });
     }
 
-    return { form, pick, save };
+    function remove(done: () => void) {
+        removal.delete(route(id()), { preserveScroll: true, onFinish: done });
+    }
+
+    return { form, removal, pick, save, remove };
 }
 
 /** The talent pool mark, and folding another record of the same person into this one. */

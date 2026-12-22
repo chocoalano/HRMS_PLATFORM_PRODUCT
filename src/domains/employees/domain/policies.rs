@@ -1,7 +1,12 @@
 use super::repositories::{EmployeeRepository, IdentityRepository};
-use super::{AccessStatus, Conflict, Employee, EmployeeDetails, LoginAccess};
+use super::{AccessStatus, Conflict, Employee, EmployeeDetails, EmployeeStatus, LoginAccess};
 use crate::domains::organization::same_name;
 use crate::shared::tenancy::TenantScope;
+use laravel::time::ToSpan;
+use laravel::time::civil::Date;
+
+/// How many days before their first day someone may be let in.
+const INVITED_AHEAD_DAYS: i32 = 7;
 
 /// What stands in the way of giving an employee access, as far as their email goes.
 pub const MISSING: &str = "missing";
@@ -92,6 +97,35 @@ pub fn movement_only(before: &Employee, after: &EmployeeDetails) -> Option<&'sta
     }
 
     (after.status.has_left() && !before.status.has_left()).then_some("status")
+}
+
+/// What a form, a file or another system is told about each thing `incoming_problem` finds.
+pub const START_PASSED: &str = "Karyawan berstatus Belum mulai memerlukan tanggal masuk hari ini atau sesudahnya.";
+pub const ALREADY_WORKING: &str = "Karyawan yang sudah bekerja tidak dapat dikembalikan ke status Belum mulai.";
+
+/// What stands in the way of saving a record that waits to start.
+pub fn incoming_problem(before: Option<&Employee>, after: &EmployeeDetails, today: Date) -> Option<Conflict> {
+    if after.status != EmployeeStatus::Incoming {
+        return None;
+    }
+    match before {
+        Some(before) if before.status != EmployeeStatus::Incoming => return Some(Conflict::AlreadyWorking),
+        // Their day has come and the clock has not caught up: the rest may still be put right.
+        Some(before) if before.hire_date == after.hire_date && after.hire_date.is_some() => return None,
+        _ => {}
+    }
+
+    (after.hire_date.is_none_or(|day| day < today)).then_some(Conflict::StartDate)
+}
+
+/// Whether someone may be asked to sign in: not once they have left, and not long before they start.
+pub fn may_invite(status: EmployeeStatus, hire_date: Option<Date>, today: Date) -> bool {
+    match status {
+        EmployeeStatus::Incoming => {
+            hire_date.is_some_and(|day| day <= today.checked_add(i64::from(INVITED_AHEAD_DAYS).days()).unwrap_or(today))
+        }
+        status => !status.has_left(),
+    }
 }
 
 /// What a form, a file or another system is told about such a field.

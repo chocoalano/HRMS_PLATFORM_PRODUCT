@@ -97,6 +97,7 @@ impl EmployeeRepository for PostgresEmployeeRepository {
         let inactive = count(EmployeeStatus::Inactive).await?;
         let terminated = count(EmployeeStatus::Terminated).await?;
         let resigned = count(EmployeeStatus::Resigned).await?;
+        let incoming = count(EmployeeStatus::Incoming).await?;
 
         Ok(StatusCounts {
             all: active + inactive + terminated + resigned,
@@ -104,7 +105,18 @@ impl EmployeeRepository for PostgresEmployeeRepository {
             inactive,
             terminated,
             resigned,
+            incoming,
         })
+    }
+
+    async fn everyone(&self, scope: TenantScope) -> laravel::Result<Vec<Employee>> {
+        let found = Row::query()
+            .filter(live(scope))
+            .order_by(Row::employee_number.asc())
+            .get()
+            .await?;
+
+        Ok(entities(found))
     }
 
     async fn number_taken(&self, scope: TenantScope, number: &str, except: Option<u64>) -> laravel::Result<bool> {

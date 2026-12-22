@@ -84,7 +84,9 @@ use infrastructure::tenant_journal::TenantJournal;
 
 pub use infrastructure::branch_audience::BranchAudience;
 
-pub use application::ports::{Answering, Directory, Files, Journal, Notices, PayCalendar, People, Ports};
+pub use application::ports::{
+    Answering, Directory, Files, Journal, NameKeepers, NamedRecords, Notices, PayCalendar, People, Ports,
+};
 pub use application::services::{
     manage_announcements, manage_delegations, manage_reporting, manage_structure, manage_time_zone, read_announcements,
     report_organization,

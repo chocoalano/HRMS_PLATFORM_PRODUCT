@@ -30,6 +30,8 @@ export type Card = {
     /** Whole days since it last moved. */
     days: number;
     consent_covers: boolean;
+    /** Their data was removed: there is no page of theirs to open. */
+    removed: boolean;
 };
 
 export type Choice = { id: number; name: string };
@@ -58,6 +60,10 @@ export type Interview = {
     mine: boolean;
     can_score: boolean;
     can_cancel: boolean;
+    can_move: boolean;
+    /** The day and the start as a form writes them. */
+    date: string;
+    starts: string;
 };
 
 export type Scorecard = {
@@ -92,7 +98,13 @@ export type ApplicationDetail = {
 };
 
 /** `id` is null for an evaluator, who has no access to the candidate's page. */
-export type Applicant = { id: number | null; name: string; consent_covers: boolean };
+export type Applicant = {
+    id: number | null;
+    name: string;
+    consent_covers: boolean;
+    /** There is a CV without contacts to read. */
+    shared_cv: boolean;
+};
 
 export type ApplicationAllowed = { recruit: boolean; forward: boolean; end: boolean; schedule: boolean };
 

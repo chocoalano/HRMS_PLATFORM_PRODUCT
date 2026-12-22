@@ -154,10 +154,31 @@ Dikerjakan dalam dua bagian berurutan (A2a lalu A2b), masing-masing berakhir den
 
 **Tinjauan fokus A3:** gaji tepat sama dengan maksimum tidak perlu persetujuan, satu rupiah di atasnya perlu; klik ganda kirim hanya satu pengiriman; dua offer hidup untuk satu lamaran ditolak; kedaluwarsa memakai tanggal zona tenant; templat yang meminta nilai yang tidak ada (mis. NIK) menolak dengan menyebut namanya.
 
-## Fase A4 — Konversi dan onboarding (rincian saat A4 dimulai)
+## Fase A4 — Konversi dan onboarding
 
-`convert_candidate(candidate, form) -> Employee` atomik (cek duplikat karyawan, syarat persetujuan, karyawan `Inactive` dengan tanggal mulai), `ats_onboarding_templates`, `ats_onboarding_tasks` (pemilik, tenggat relatif, ketergantungan, bukti), undangan SSO lewat layanan akses `employees`, aktivasi hari pertama; keputusan akhir soal status `Inactive` setelah memeriksa semua kueri yang terdampak.
+Gerbang pengujian sama dengan A3 (hanya tes untuk berkas yang diubah).
 
-## Fase A5 — Laporan, audit, dokumentasi, uji (rincian saat A5 dimulai)
+**Keputusan status calon karyawan (spec §6):** sebelum menulis kode, daftar semua kueri dan layar yang membaca status karyawan (absensi, cuti, payroll, analitik, laporan, penagihan kursi bila ada). Bila `Inactive` + tanggal bergabung di masa depan tidak membuat calon ikut terhitung atau digaji sebelum mulai, pakai itu; bila ikut terhitung, tambahkan status tersendiri dan perbaiki setiap kueri terdampak. Tulis daftarnya di spec.
 
-Laporan: time-to-hire, funnel dan drop-off, konversi per sumber, umur pipeline, penerimaan offer, onboarding terlambat, kesiapan hari pertama; CSV `safe_cell`; purge retensi; uji peramban seluruh alur; README dan panduan.
+**Konversi** (`ats.manage`, dari lamaran pada tahap berjenis Hired):
+- Syarat: persetujuan data berlaku, requisition tidak batal, kursi tersedia (`register_hire` dalam transaksi yang sama). Offer `accepted` mengisi awal gaji, tanggal mulai, dan jabatan; tanpa offer diterima, HR diberi peringatan dan harus menegaskan.
+- Cek duplikat karyawan (NIK, email, telepon) lewat antarmuka publik `employees`. Duplikat ditolak dengan tautan; HR boleh menautkan ke karyawan yang sudah ada tanpa menimpa datanya. Tidak pernah menimpa diam-diam.
+- Karyawan dibuat lewat layanan `create_employee` milik `employees` dengan validator yang sama; formulir konversi hanya meminta yang diwajibkan. Pemetaan bidang dicatat di audit.
+- Gaji: hanya setelah HR menegaskan, diajukan lewat antarmuka publik `payroll` berlaku mulai tanggal mulai; bila tidak bisa, menjadi tugas onboarding berisi nilainya.
+- CV boleh dipindahkan menjadi dokumen karyawan (pilihan HR). Catatan kandidat menjadi minimal: kontak dan CV yang tidak dipindahkan dikosongkan, `closed_on` diisi.
+- Atomik: gagal di tengah tidak meninggalkan karyawan, hitungan hire, atau tugas setengah jadi. Klik ganda satu karyawan.
+
+**Onboarding:** `ats_onboarding_templates` (+ butir: judul, kelompok HR/IT/GA/karyawan/atasan, tenggat relatif tanggal mulai, ketergantungan, wajib bukti), `ats_onboarding_tasks`. Satu templat bawaan berisi email, laptop, kartu akses, dokumen, orientasi, dan "Lengkapi data karyawan"; templat per departemen boleh menggantikan. Ketergantungan melingkar ditolak; tugas tidak bisa diselesaikan sebelum prasyaratnya. Pemilik tugas seorang karyawan (penanggung jawab IT/GA dipilih di templat; atasan dan karyawan baru diturunkan); `onboarding.work` hanya melihat tugasnya sendiri. Bukti lewat vault. Lonceng saat ditugaskan; perintah harian mengingatkan yang jatuh tempo dan menaikkan yang terlambat ke `ats.manage`.
+
+**Hari pertama:** papan kesiapan per karyawan baru (email, laptop, kartu akses, dokumen, orientasi); aktivasi karyawan oleh HR atau otomatis pada tanggal mulai; undangan SSO lewat layanan akses `employees`, hanya setelah memenuhi syarat dan HR menekan undang.
+
+**Tinjauan fokus A4:** dua konversi bersamaan pada kursi terakhir; tanggal mulai sudah lewat; kandidat tanpa email; karyawan baru belum punya akun (tugasnya dikerjakan HR); karyawan lama yang direkrut lagi.
+
+## Fase A5 — Laporan, retensi, penutupan celah
+
+- Halaman laporan (`ats.manage`; `ats.recruit` untuk funnel): time-to-hire, funnel dan drop-off per tahap, konversi dan biaya per sumber (biaya dicatat recruiter), umur pipeline, penerimaan offer, onboarding terlambat, kesiapan hari pertama. CSV `safe_cell`, unduhan diaudit, tanpa data pribadi yang tidak perlu.
+- **Koreksi A4:** konversi tidak lagi menghapus CV yang tidak dipindahkan. CV (dan bukti persetujuan) kandidat yang dipekerjakan disimpan sampai masa simpan habis, dihitung dari tanggal konversi, lalu dihapus oleh `ats:retention` (spec §6a butir 4). Sesuaikan teks di layar konversi, tes, dan bagian "Fase A4: yang dibangun" butir 8.
+- Catatan kanal publikasi per requisition (kanal, tautan, tanggal) — tanpa mengirim apa pun ke luar.
+- Retensi: pencabutan persetujuan dan permintaan penghapusan dicatat staf; masa simpan per tenant (bawaan 12 bulan) dan mode anonimkan/hapus; job harian `ats:retention`. Anonimisasi mencakup kontak, CV, bukti, catatan lamaran dan scorecard, surat offer, catatan persetujuan dan lonceng yang memuat nama atau gaji.
+- Celah: ubah jadwal wawancara; pengingat scorecard; CV tanpa kontak opsional untuk pewawancara; menutup/membatalkan requisition menawarkan penutupan lamaran dan offer hidup; webhook penyedia tanda tangan untuk offer lewat jalur bertanda tangan yang ada; tes tanda tangan karyawan memakai `storage::fake`.
+- Uji peramban seluruh alur dari requisition sampai tugas onboarding selesai; README, panduan, spec, dan checklist arsitektur diisi jujur.

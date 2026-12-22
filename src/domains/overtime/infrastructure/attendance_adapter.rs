@@ -47,18 +47,18 @@ impl Attendance for AttendanceAdapter {
         let start = around.zone.instant(day.to_datetime(time))?;
         let end = start.checked_add(i64::from(minutes).minutes())?;
         // A stretch nobody closed stops counting a day after it began.
-        let during: Vec<_> = around
+        let during = around
             .stretches
             .iter()
             .filter(|(came, left)| {
                 *came < end && left.map_or(start.as_second() - came.as_second() < DAY_SECONDS, |left| left > start)
             })
+            .copied()
             .collect();
 
         Ok(Seen {
             window: (start, end),
-            came: during.iter().map(|(came, _)| *came).min(),
-            left: during.iter().filter_map(|(_, left)| *left).max(),
+            stretches: during,
             shifts: around.shifts,
         })
     }

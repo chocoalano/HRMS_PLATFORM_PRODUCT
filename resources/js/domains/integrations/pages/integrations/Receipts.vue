@@ -43,7 +43,7 @@ const guide = {
         {
             target: 'pernyataan',
             title: 'Pernyataan',
-            text: 'Menyalakan pembaca berarti Anda menyatakan perusahaan boleh mengirim berkas struk karyawan ke penyedia itu.',
+            text: 'Menyalakan pembaca, atau mengganti layanan atau alamatnya, berarti Anda menyatakan perusahaan boleh mengirim berkas struk karyawan ke sana. Centang lagi setiap kali itu berubah.',
         },
     ],
     steps: [

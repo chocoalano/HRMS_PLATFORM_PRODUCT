@@ -195,6 +195,7 @@ impl RequisitionRepository for PostgresRequisitionRepository {
             headcount: whole(headcount),
             hired_count: whole(hired),
             status: to,
+            filled_while_held: to == RequisitionStatus::Filled && from == RequisitionStatus::OnHold,
         })
         .await?;
 

@@ -43,6 +43,8 @@ mod application {
         pub mod report_turnover;
         pub mod review_history;
         pub mod send_reminders;
+        pub mod share_figures;
+        pub mod start_incoming;
         pub mod update_employee;
     }
 }
@@ -88,19 +90,21 @@ mod domain {
         SENSITIVE_ACTIONS, SENSITIVE_ELSEWHERE, Source, SourceRow, compare, duplicates,
     };
     pub use policies::{
-        access_state, address, conflicts, email_problem, movement_only, movement_only_message, nik_taken,
+        ALREADY_WORKING, START_PASSED, access_state, address, conflicts, email_problem, incoming_problem, may_invite,
+        movement_only, movement_only_message, nik_taken,
     };
     pub use profile_change::{Evidence, ProfileChange, ProfileRefusal, ProfileRequest, ProfileRequestState};
     pub use reminder::{AGREEMENT_STEPS, ESCALATE_FROM, Reminder, ReminderLine, STEPS, step};
     pub use signature::{
-        LetterValues, PLACEHOLDERS, SignatureReport, SignatureRequest, SignatureState, Template, TemplateDetails, fill,
-        placeholders,
+        Applied, LetterValues, PLACEHOLDERS, SignatureReport, SignatureRequest, SignatureState, Template,
+        TemplateDetails, fill, placeholders,
     };
 }
 
 /// How the ports are served: PostgreSQL for storage, HTTP for the platform.
 mod infrastructure {
     pub mod encrypted_disk;
+    pub mod esign_consumer;
     pub mod mail_notices;
     pub mod mappers;
     pub mod org_people;
@@ -120,6 +124,8 @@ mod infrastructure {
     pub mod postgres_reminder_repository;
     pub mod postgres_signature_repository;
     pub mod records;
+    pub mod registered_no_shows;
+    pub mod registered_signatures;
     pub mod simulated_signatures;
     pub mod sso_app_access;
     pub mod tenant_journal;
@@ -140,6 +146,7 @@ mod tests {
     mod history_tests;
     mod identity_tests;
     mod import_tests;
+    mod incoming_tests;
     mod linking_tests;
     mod model_tests;
     mod movement_api_tests;
@@ -156,6 +163,7 @@ mod tests {
     mod retention_tests;
     mod routes_contract_tests;
     mod service_tests;
+    mod share_figures_tests;
     mod signature_tests;
     mod stored_names_tests;
     mod structure_edit_tests;
@@ -178,6 +186,8 @@ use infrastructure::postgres_permission_repository::PostgresPermissionRepository
 use infrastructure::postgres_profile_change_repository::PostgresProfileChangeRepository;
 use infrastructure::postgres_reminder_repository::PostgresReminderRepository;
 use infrastructure::postgres_signature_repository::PostgresSignatureRepository;
+use infrastructure::registered_no_shows::RegisteredNoShows;
+use infrastructure::registered_signatures::RegisteredSignatures;
 use infrastructure::simulated_signatures::SimulatedSignatures;
 use infrastructure::sso_app_access::SsoAppAccess;
 use infrastructure::tenant_journal::TenantJournal;
@@ -187,33 +197,39 @@ use crate::domains::organization::OrganizationPorts;
 pub use application::commands::Starting;
 pub use application::commands::{COLUMNS, EmployeeFilters, EmployeeForm, IDENTITY_FIELDS, IdentityForm, PTKP_STATUSES};
 pub use application::jobs::RevokeAccess;
-pub use application::ports::{Answer, AppAccess, Files, Journal, Notices, Ports, SignatureProvider};
+pub use application::ports::{
+    Answer, AppAccess, Files, Journal, NoShows, Notices, OtherSignatures, Ports, SignatureProvider,
+};
 pub use application::services::export_employees::Employed;
+pub use application::services::manage_access::Invitation;
+pub use application::services::share_figures::{MovementRow, RosterRow};
 pub use application::services::{
     browse_employees, change_profile, create_employee, delete_employee, export_employees, export_identities,
     import_employees, link_account, manage_access, manage_assets, manage_documents, manage_employment, manage_identity,
     manage_offboarding, manage_permissions, manage_signatures, manage_templates, purge_former, reconcile,
-    report_attention, report_turnover, review_history, send_reminders, update_employee,
+    report_attention, report_turnover, review_history, send_reminders, share_figures, start_incoming, update_employee,
 };
 pub use domain::repositories::{
     AccessRepository, AccountDirectory, AssetRepository, DocumentRepository, EmployeeRepository, EmploymentRepository,
     ExportRequestRepository, HistoryRepository, IdentityRepository, OffboardingRepository, OversightRepository,
     PermissionRepository, ProfileChangeRepository, ReminderRepository, SignatureRepository,
 };
+pub use domain::{ALREADY_WORKING, START_PASSED};
 pub use domain::{
-    AccessChange, AccessRecord, AccessStatus, Account, Asset, AssetDetails, AssetKind, AssetRefusal, AssetStatus,
-    AuditAction, AuditEntry, COMPARED, ChangeRefusal, CompanyAsset, Conflict, ContractEndProblem, Decision,
-    DeletionRefusal, Difference, Document, DocumentDetails, DocumentKind, Duplicate, ESCALATE_FROM, Employee,
+    AccessChange, AccessRecord, AccessStatus, Account, Applied, Asset, AssetDetails, AssetKind, AssetRefusal,
+    AssetStatus, AuditAction, AuditEntry, COMPARED, ChangeRefusal, CompanyAsset, Conflict, ContractEndProblem,
+    Decision, DeletionRefusal, Difference, Document, DocumentDetails, DocumentKind, Duplicate, ESCALATE_FROM, Employee,
     EmployeeCriteria, EmployeeDetails, EmployeeEvent, EmployeeIdentity, EmployeeStatus, EmploymentChange,
     EmploymentTerms, EmploymentType, EventName, FieldChange, HOURS_TO_DOWNLOAD, Handover, HistoryEntry, HistorySource,
     IdentityRequest, ImportRun, Issue, LetterValues, LinkRefusal, LoginAccess, MISSING_IN_HRMS, MISSING_IN_SOURCE,
     Member, Movement, MovementFacts, Note, PLACEHOLDERS, PermissionRefusal, Reminder, ReminderLine, RequestState,
     Return, RowError, SENSITIVE_ACTIONS, SENSITIVE_ELSEWHERE, SignatureReport, SignatureRequest, SignatureState,
     Snapshot, Source, SourceRow, StatusCounts, Template, TemplateDetails, Wanted, access_state, compare, conflicts,
-    duplicates, email_problem, fill, movement_only, movement_only_message,
+    duplicates, email_problem, fill, incoming_problem, may_invite, movement_only, movement_only_message,
 };
 pub use domain::{Evidence, ProfileChange, ProfileRefusal, ProfileRequest, ProfileRequestState};
 pub use domain::{OffboardingItem, OffboardingLine, Tick};
+pub use infrastructure::esign_consumer::ESignConsumer;
 pub use infrastructure::mail_notices::ReminderDigest;
 pub use infrastructure::org_people::OrgPeople;
 pub use infrastructure::simulated_signatures::ESignWebhook;
@@ -250,7 +266,9 @@ pub fn ports() -> impl Ports {
         export_requests: PostgresExportRepository,
         signatures: PostgresSignatureRepository,
         provider: SimulatedSignatures,
+        others: RegisteredSignatures,
         offboarding: PostgresOffboardingRepository,
+        no_shows: RegisteredNoShows,
         organization: crate::domains::organization::ports(),
     }
 }
@@ -275,7 +293,9 @@ struct Wired {
     export_requests: PostgresExportRepository,
     signatures: PostgresSignatureRepository,
     provider: SimulatedSignatures,
+    others: RegisteredSignatures,
     offboarding: PostgresOffboardingRepository,
+    no_shows: RegisteredNoShows,
     organization: OrganizationPorts,
 }
 
@@ -299,7 +319,9 @@ impl Ports for Wired {
     type ExportRequests = PostgresExportRepository;
     type Signatures = PostgresSignatureRepository;
     type Provider = SimulatedSignatures;
+    type Others = RegisteredSignatures;
     type Offboarding = PostgresOffboardingRepository;
+    type NoShows = RegisteredNoShows;
 
     fn employees(&self) -> &Self::Employees {
         &self.employees
@@ -377,8 +399,16 @@ impl Ports for Wired {
         &self.provider
     }
 
+    fn others(&self) -> &Self::Others {
+        &self.others
+    }
+
     fn offboarding(&self) -> &PostgresOffboardingRepository {
         &self.offboarding
+    }
+
+    fn no_shows(&self) -> &Self::NoShows {
+        &self.no_shows
     }
 
     fn organization(&self) -> &OrganizationPorts {

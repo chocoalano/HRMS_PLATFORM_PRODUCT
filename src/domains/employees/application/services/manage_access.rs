@@ -13,9 +13,10 @@ use crate::domains::employees::application::jobs::RevokeAccess;
 use crate::domains::employees::application::ports::{Answer, AppAccess, Journal, Ports};
 use crate::domains::employees::domain::repositories::{AccessRepository, AccountDirectory, EmployeeRepository};
 use crate::domains::employees::domain::{
-    AccessChange, AccessStatus, AuditAction, AuditEntry, Employee, LoginAccess, address, email_problem,
+    AccessChange, AccessStatus, AuditAction, AuditEntry, Employee, LoginAccess, address, email_problem, may_invite,
 };
 use crate::shared::auth::User;
+use crate::shared::tenancy;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
 /// The most people the platform takes in one request.
@@ -59,9 +60,11 @@ pub async fn waiting(ports: &impl Ports, scope: TenantScope, limit: usize) -> la
     let asked: HashSet<u64> = ports.access().asked_for(scope).await?;
     let employees = ports.employees().without_account(scope).await?;
     let problems = email_problems(ports, scope, &employees).await?;
+    let today = tenancy::today();
 
     Ok(employees
         .into_iter()
+        .filter(|employee| may_invite(employee.status, employee.hire_date, today))
         .filter(|employee| !asked.contains(&employee.id) && !problems.contains_key(&employee.id))
         .take(limit)
         .collect())
@@ -72,7 +75,7 @@ pub async fn waiting(ports: &impl Ports, scope: TenantScope, limit: usize) -> la
 pub struct Invitation {
     pub invited: usize,
     pub failed: usize,
-    /// Left out: gone, without an email, or sharing one.
+    /// Left out: gone, starting more than a week from now, without an email, or sharing one.
     pub skipped: usize,
     /// Why the platform was not, or not fully, asked.
     pub problem: Option<String>,
@@ -92,7 +95,8 @@ pub async fn invite(
     let total = employees.len();
     let eligible: Vec<Employee> = employees
         .into_iter()
-        .filter(|employee| !employee.status.has_left() && !problems.contains_key(&employee.id))
+        .filter(|employee| may_invite(employee.status, employee.hire_date, tenancy::today()))
+        .filter(|employee| !problems.contains_key(&employee.id))
         .collect();
     let mut report = Invitation {
         skipped: total - eligible.len(),

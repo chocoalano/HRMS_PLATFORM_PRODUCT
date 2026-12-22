@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use laravel::db;
 use laravel::model::update;
 
-use super::records::{Employee, EmploymentChange};
+use super::records::{Employee, EmployeeHistory, EmploymentChange};
 use crate::domains::employees::domain::EmployeeStatus;
 use crate::domains::organization::{Answering, Field, People, Person};
 use crate::shared::auth::User;
@@ -51,6 +51,7 @@ impl People for OrgPeople {
             for change in &changes {
                 latest.insert(change.employee_id, change);
             }
+            let undone = undone(scope, &rows, &latest).await?;
 
             Ok(rows
                 .into_iter()
@@ -60,6 +61,8 @@ impl People for OrgPeople {
                         .get(&row.id)
                         // Someone set back to work by a direct edit has not left either.
                         .filter(|change| change.movement.ends().is_some() && EmployeeStatus::has_left(row.status))
+                        // Nor is it the day of this leaving, when they came back after it.
+                        .filter(|change| !undone.contains(&change.id))
                         .map(|change| change.effective_date)
                         .or_else(|| row.deleted_at.map(tenancy::date_of)),
                     employment_type: latest
@@ -75,6 +78,7 @@ impl People for OrgPeople {
                     user_id: row.user_id,
                     suspended: row.user_id.is_some_and(|id| suspended.contains(&id)),
                     has_left: EmployeeStatus::has_left(row.status) || row.deleted_at.is_some(),
+                    incoming: row.status == EmployeeStatus::Incoming && row.deleted_at.is_none(),
                 })
                 .collect())
         })
@@ -118,4 +122,53 @@ impl People for OrgPeople {
             Ok(renamed)
         })
     }
+}
+
+/// The leavings that someone who has left again came back from by a direct edit, which records no
+/// change of its own. Gone a second time the same way, the day they left is not known.
+async fn undone(
+    scope: TenantScope,
+    rows: &[Employee],
+    latest: &HashMap<u64, &EmploymentChange>,
+) -> laravel::Result<HashSet<u64>> {
+    let leavings: HashMap<u64, &EmploymentChange> = rows
+        .iter()
+        .filter(|row| row.status.has_left())
+        .filter_map(|row| latest.get(&row.id))
+        .filter(|change| change.movement.ends().is_some())
+        .map(|change| (change.employee_id, *change))
+        .collect();
+    let Some(since) = leavings.values().filter_map(|change| change.applied_at).min() else {
+        return Ok(HashSet::new());
+    };
+    let employees: Vec<u64> = leavings.keys().copied().collect();
+    let written = EmployeeHistory::query()
+        .filter(
+            EmployeeHistory::tenant_id.eq(scope.id())
+                & EmployeeHistory::employee_id.is_in(employees)
+                & EmployeeHistory::created_at.ge(since),
+        )
+        .get()
+        .await?;
+
+    let gone = |word: &Option<String>| {
+        word.as_deref()
+            .and_then(|word| serde_json::from_value::<EmployeeStatus>(word.into()).ok())
+            .is_some_and(EmployeeStatus::has_left)
+    };
+    Ok(written
+        .into_iter()
+        .filter_map(|entry| {
+            let leaving = leavings.get(&entry.employee_id)?;
+            if leaving.applied_at.is_some_and(|applied| entry.created_at < applied) {
+                return None;
+            }
+            let changes = entry.changes.map(|sealed| sealed.into_inner().changes)?;
+
+            changes
+                .iter()
+                .any(|change| change.field == "status" && gone(&change.before) && !gone(&change.after))
+                .then_some(leaving.id)
+        })
+        .collect())
 }

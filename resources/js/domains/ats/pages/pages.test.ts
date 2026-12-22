@@ -90,6 +90,8 @@ const none: Allowed = {
     headcount: false,
     decide: null,
     pipeline: false,
+    post: false,
+    end_remaining: false,
 };
 
 const list = {
@@ -136,7 +138,36 @@ describe('the list of requisitions', () => {
 });
 
 describe('one requisition', () => {
-    const props = { tenant: 't', departments: [], today: '2026-12-14' };
+    const props = { tenant: 't', departments: [], today: '2026-12-14', posts: [], remaining: 0 };
+
+    it('keeps note of where it was published, for who recruits', async () => {
+        const posted = {
+            ...props,
+            requisition: requisition({ status: 'open' }),
+            can: { ...none, post: true, pipeline: true },
+            posts: [{ id: 4, channel: 'Bursa kerja', link: 'https://contoh.com/kasir', posted_on: '2026-12-14' }],
+        };
+        const page = await show(RequisitionPage, posted);
+
+        expect(page).toContain('Publikasi lowongan');
+        expect(page).toContain('https://contoh.com/kasir');
+        expect(page).toContain('Catat publikasi');
+        expect(page).not.toContain('Akhiri semuanya');
+        expect(await show(RequisitionPage, { ...posted, can: none })).not.toContain('Publikasi lowongan');
+    });
+
+    it('offers to end what still runs for a finished requisition', async () => {
+        const page = await show(RequisitionPage, {
+            ...props,
+            requisition: requisition({ status: 'closed' }),
+            can: { ...none, end_remaining: true },
+            remaining: 3,
+        });
+
+        expect(page).toContain('3 lamaran belum selesai');
+        expect(page).toContain('Akhiri semuanya');
+        expect(page).not.toContain('Tindakan');
+    });
 
     it('offers only what may be done now', async () => {
         const page = await show(RequisitionPage, {

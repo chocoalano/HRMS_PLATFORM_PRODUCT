@@ -66,22 +66,108 @@ pub fn document(paper: Paper, heading: &[String], body: &[String]) -> Vec<u8> {
         let mut text = format!("BT /F1 {SIZE} Tf {LEADING} TL {MARGIN} {} Td\n", height - MARGIN - SIZE).into_bytes();
         for line in heading.iter().chain(*lines) {
             text.push(b'(');
-            for character in line.chars() {
-                let byte = latin(character);
-                if matches!(byte, b'(' | b')' | b'\\') {
-                    text.push(b'\\');
-                }
-                text.push(byte);
-            }
+            escape(line, &mut text);
             text.extend_from_slice(b") Tj T*\n");
         }
         text.extend_from_slice(b"ET");
-        let mut stream = format!("<< /Length {} >>\nstream\n", text.len()).into_bytes();
-        stream.extend_from_slice(&text);
-        stream.extend_from_slice(b"\nendstream");
-        objects.push(stream);
+        objects.push(stream(&text));
     }
 
+    assemble(&objects)
+}
+
+/// One line of a framed sheet, in the middle of the page.
+pub struct Centred {
+    pub text: String,
+    pub size: f32,
+    pub bold: bool,
+    /// The room left above it, in points.
+    pub space: f32,
+}
+
+/// One page with a double frame and every line in the middle of it: what a certificate needs. A
+/// line wider than the frame goes on to the next.
+pub fn framed(paper: Paper, lines: &[Centred]) -> Vec<u8> {
+    const OUTER: f32 = 24.0;
+    const INNER: f32 = 32.0;
+    let (width, height) = paper.size();
+    let room = width - 4.0 * INNER;
+    let laid: Vec<(&Centred, String, f32)> = lines
+        .iter()
+        .flat_map(|line| {
+            let most = (room / (line.size * 0.6)) as usize;
+            wrap(&line.text, most)
+                .into_iter()
+                .enumerate()
+                .map(move |(part, text)| (line, text, if part == 0 { line.space } else { 0.0 }))
+        })
+        .collect();
+    let tall: f32 = laid.iter().map(|(line, _, space)| line.size * 1.3 + space).sum();
+
+    let mut content = format!(
+        "2 w {OUTER} {OUTER} {} {} re S 0.5 w {INNER} {INNER} {} {} re S\n",
+        width - 2.0 * OUTER,
+        height - 2.0 * OUTER,
+        width - 2.0 * INNER,
+        height - 2.0 * INNER
+    )
+    .into_bytes();
+    // From the top of the block, which stands in the middle of the page.
+    let mut baseline = f32::midpoint(height, tall);
+    for (line, text, space) in laid {
+        baseline -= line.size * 1.3 + space;
+        let wide = text.chars().count() as f32 * line.size * 0.6;
+        let font = if line.bold { "F2" } else { "F1" };
+        content.extend_from_slice(
+            format!(
+                "BT /{font} {} Tf {:.1} {:.1} Td (",
+                line.size,
+                (width - wide) / 2.0,
+                baseline
+            )
+            .as_bytes(),
+        );
+        escape(&text, &mut content);
+        content.extend_from_slice(b") Tj ET\n");
+    }
+
+    let objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [5 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier-Bold /Encoding /WinAnsiEncoding >>".to_vec(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] \
+             /Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents 6 0 R >>"
+        )
+        .into_bytes(),
+        stream(&content),
+    ];
+
+    assemble(&objects)
+}
+
+/// The text of a string object, as the standard fonts read it.
+fn escape(line: &str, into: &mut Vec<u8>) {
+    for character in line.chars() {
+        let byte = latin(character);
+        if matches!(byte, b'(' | b')' | b'\\') {
+            into.push(b'\\');
+        }
+        into.push(byte);
+    }
+}
+
+fn stream(content: &[u8]) -> Vec<u8> {
+    let mut stream = format!("<< /Length {} >>\nstream\n", content.len()).into_bytes();
+    stream.extend_from_slice(content);
+    stream.extend_from_slice(b"\nendstream");
+
+    stream
+}
+
+/// The objects as a file, numbered from 1 in the order given, with the table of where each is.
+fn assemble(objects: &[Vec<u8>]) -> Vec<u8> {
     let mut bytes = b"%PDF-1.4\n".to_vec();
     let mut offsets = Vec::with_capacity(objects.len());
     for (index, object) in objects.iter().enumerate() {

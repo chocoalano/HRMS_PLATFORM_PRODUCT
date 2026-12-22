@@ -2,9 +2,15 @@
 
 use laravel::time::Timestamp;
 
+use super::secret_ref::SecretRef;
+use super::subscription::{NewSubscription, Signing, Subscription};
 use super::{
     Delivery, DeliveryStatus, Endpoint, Outgoing, ReaderProvider, ReaderSettings, ReaderTarget, SandboxReading, Target,
 };
+use super::{InboxEvent, NewInbox};
+use super::reconciliation::{NewRun, Run};
+use super::webhook_delivery::Held;
+use super::{NewWebhook, Tried, WebhookDelivery};
 use crate::shared::tenancy::TenantScope;
 
 pub trait EndpointRepository: Send + Sync {
@@ -43,6 +49,13 @@ pub trait DeliveryRepository: Send + Sync {
 
     fn by_key(&self, scope: TenantScope, key: &str) -> impl Future<Output = laravel::Result<Option<Delivery>>> + Send;
 
+    /// The deliveries one correlation id caused, the oldest first.
+    fn by_correlation(
+        &self,
+        scope: TenantScope,
+        correlation_id: &str,
+    ) -> impl Future<Output = laravel::Result<Vec<Delivery>>> + Send;
+
     /// The newest first.
     fn recent(&self, scope: TenantScope, limit: u64) -> impl Future<Output = laravel::Result<Vec<Delivery>>> + Send;
 
@@ -72,7 +85,8 @@ pub trait DeliveryRepository: Send + Sync {
         status: i32,
     ) -> impl Future<Output = laravel::Result<()>> + Send;
 
-    /// Leaves the delivery waiting for another try at `at`.
+    /// Leaves the delivery waiting for another try at `at`. `false`, and nothing written, when it was
+    /// called off meanwhile.
     fn retry_at(
         &self,
         scope: TenantScope,
@@ -80,9 +94,10 @@ pub trait DeliveryRepository: Send + Sync {
         at: Timestamp,
         status: Option<i32>,
         error: &str,
-    ) -> impl Future<Output = laravel::Result<()>> + Send;
+    ) -> impl Future<Output = laravel::Result<bool>> + Send;
 
-    /// Puts the delivery in the failed queue.
+    /// Puts the delivery in the failed queue. `false`, and nothing written, when it was
+    /// called off meanwhile.
     fn give_up(
         &self,
         scope: TenantScope,
@@ -90,7 +105,7 @@ pub trait DeliveryRepository: Send + Sync {
         now: Timestamp,
         status: Option<i32>,
         error: &str,
-    ) -> impl Future<Output = laravel::Result<()>> + Send;
+    ) -> impl Future<Output = laravel::Result<bool>> + Send;
 
     /// Makes a failed delivery due now with its tries counted anew. `false` when it was not failed.
     fn requeue(
@@ -134,4 +149,220 @@ pub trait ReaderRepository: Send + Sync {
     fn target(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<Option<ReaderTarget>>> + Send;
 
     fn save(&self, scope: TenantScope, save: &ReaderSave) -> impl Future<Output = laravel::Result<()>> + Send;
+}
+
+pub trait SubscriptionRepository: Send + Sync {
+    /// The oldest first.
+    fn list(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<Vec<Subscription>>> + Send;
+
+    /// Those switched on, the oldest first.
+    fn active(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<Vec<Subscription>>> + Send;
+
+    fn find(&self, scope: TenantScope, id: u64) -> impl Future<Output = laravel::Result<Option<Subscription>>> + Send;
+
+    fn count(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<u64>> + Send;
+
+    /// Makes it switched on, to receive what happens from now. Its id.
+    fn add(&self, scope: TenantScope, new: &NewSubscription) -> impl Future<Output = laravel::Result<u64>> + Send;
+
+    fn change(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        name: &str,
+        url: &str,
+        patterns: &[String],
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// Switching on moves what it receives to what happens from now.
+    fn switch(&self, scope: TenantScope, id: u64, active: bool) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    fn signing(&self, scope: TenantScope, id: u64) -> impl Future<Output = laravel::Result<Option<Signing>>> + Send;
+
+    /// Puts the new reference in place of the current one, which is kept as the previous.
+    fn rotate(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        secret: &SecretRef,
+        at: Timestamp,
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// A delivery taken starts the count of failures over; a failed try adds one.
+    fn tried(&self, scope: TenantScope, id: u64, accepted: bool) -> impl Future<Output = laravel::Result<()>> + Send;
+}
+
+pub trait WebhookRepository: Send + Sync {
+    /// Makes a delivery that is due now. One subscription has one delivery of an event: `false` when
+    /// it is there already.
+    fn add(&self, scope: TenantScope, new: &NewWebhook) -> impl Future<Output = laravel::Result<bool>> + Send;
+
+    fn find(
+        &self,
+        scope: TenantScope,
+        id: u64,
+    ) -> impl Future<Output = laravel::Result<Option<WebhookDelivery>>> + Send;
+
+    /// A subscription's deliveries, the newest first.
+    fn of_subscription(
+        &self,
+        scope: TenantScope,
+        subscription_id: u64,
+        limit: u64,
+    ) -> impl Future<Output = laravel::Result<Vec<WebhookDelivery>>> + Send;
+
+    /// What waits and is due for one subscription, the oldest first.
+    fn due(
+        &self,
+        scope: TenantScope,
+        subscription_id: u64,
+        now: Timestamp,
+        limit: u64,
+    ) -> impl Future<Output = laravel::Result<Vec<u64>>> + Send;
+
+    /// Takes the next try for whoever asks first: counts it and holds the delivery until `until`.
+    fn claim(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        now: Timestamp,
+        until: Timestamp,
+    ) -> impl Future<Output = laravel::Result<Option<WebhookDelivery>>> + Send;
+
+    fn accepted(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        now: Timestamp,
+        tried: &Tried,
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    fn retry_at(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        at: Timestamp,
+        tried: &Tried,
+        error: &str,
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    fn give_up(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        now: Timestamp,
+        tried: &Tried,
+        error: &str,
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// Makes a failed delivery due now with its tries counted anew. `false` when it was not failed.
+    fn requeue(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        now: Timestamp,
+    ) -> impl Future<Output = laravel::Result<bool>> + Send;
+
+    /// What the subscription holds of these events, whatever became of it.
+    fn held(
+        &self,
+        scope: TenantScope,
+        subscription_id: u64,
+        event_ids: &[String],
+    ) -> impl Future<Output = laravel::Result<Vec<Held>>> + Send;
+
+    /// Makes a delivery that was taken or failed due now with its tries counted anew. `false` when it
+    /// was in any other state.
+    fn redeliver(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        now: Timestamp,
+    ) -> impl Future<Output = laravel::Result<bool>> + Send;
+}
+
+pub trait ReconciliationRepository: Send + Sync {
+    /// Writes down a run. Its id.
+    fn add(&self, scope: TenantScope, new: &NewRun) -> impl Future<Output = laravel::Result<u64>> + Send;
+
+    fn find(&self, scope: TenantScope, id: u64) -> impl Future<Output = laravel::Result<Option<Run>>> + Send;
+
+    /// The newest first.
+    fn recent(&self, scope: TenantScope, limit: u64) -> impl Future<Output = laravel::Result<Vec<Run>>> + Send;
+
+    /// Takes the one sending again that a run allows, for whoever asks first. `false` when it was
+    /// taken already.
+    fn begin_redelivery(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        by_sub: &str,
+        now: Timestamp,
+    ) -> impl Future<Output = laravel::Result<bool>> + Send;
+
+    fn finish_redelivery(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        redelivered: u32,
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
+}
+
+pub trait InboxRepository: Send + Sync {
+    /// Stores an event that is due now. `None` when the consumer has this event id already.
+    fn add(
+        &self,
+        scope: TenantScope,
+        new: &NewInbox,
+        now: Timestamp,
+    ) -> impl Future<Output = laravel::Result<Option<u64>>> + Send;
+
+    fn find(&self, scope: TenantScope, id: u64) -> impl Future<Output = laravel::Result<Option<InboxEvent>>> + Send;
+
+    /// What is waiting and due, the oldest first.
+    fn due(
+        &self,
+        scope: TenantScope,
+        now: Timestamp,
+        limit: u64,
+    ) -> impl Future<Output = laravel::Result<Vec<u64>>> + Send;
+
+    /// Takes the next try for whoever asks first: counts it and holds the event until `until`.
+    /// `None` when it is not waiting and due, or somebody else took it.
+    fn claim(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        now: Timestamp,
+        until: Timestamp,
+    ) -> impl Future<Output = laravel::Result<Option<InboxEvent>>> + Send;
+
+    /// The three ways a try ends. Each is written only while the event is still held by the try
+    /// numbered `attempts`, and says whether it was.
+    fn processed(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        attempts: u32,
+        result: &str,
+        now: Timestamp,
+    ) -> impl Future<Output = laravel::Result<bool>> + Send;
+
+    fn retry_at(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        attempts: u32,
+        at: Timestamp,
+        error: &str,
+    ) -> impl Future<Output = laravel::Result<bool>> + Send;
+
+    fn dead(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        attempts: u32,
+        now: Timestamp,
+        error: &str,
+    ) -> impl Future<Output = laravel::Result<bool>> + Send;
 }

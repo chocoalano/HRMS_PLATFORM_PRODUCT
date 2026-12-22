@@ -140,7 +140,7 @@ async fn employee(number: &str, name: &str, status: EmployeeStatus) -> Employee 
 
 /// Days from today.
 fn in_days(days: i64) -> Date {
-    let today: Date = laravel::now().date();
+    let today: Date = crate::shared::tenancy::today();
 
     today.checked_add(days.days()).unwrap()
 }
@@ -642,4 +642,76 @@ async fn a_request_decided_or_no_longer_collectable_is_not_brought_up(app: Appli
     app.command("employees:chase").await.assert_successful();
 
     assert!(told_to("sub-dewi").await.is_empty());
+}
+
+#[laravel::test(app = create)]
+async fn the_grant_of_a_report_export_is_none_of_the_identity_files_business(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let hr = Hr::with(&app, &platform, &HR).await;
+    let sari = approver(&app, &platform, &HR).await;
+    let dewi = employee("E-001", "Sari Dewi", EmployeeStatus::Active).await;
+    app.put(format!("/employees/{}/identity", dewi.id))
+        .with_cookies_from(&hr.cookies)
+        .form([
+            ("tenant", tenant_id("maju-jaya")),
+            ("nik", "3174012345678901"),
+            ("reason", "Melengkapi data"),
+        ])
+        .await
+        .assert_redirect();
+    // A grant for the file of a report, as the analytics domain writes one: waiting, and one approved.
+    let tenant = local_tenant().await;
+    let (waiting, approved) = common::in_tenant("maju-jaya", async || {
+        let waiting = create!(ExportRequest {
+            tenant_id: tenant.id,
+            requested_by_sub: "sub-budi",
+            purpose: "Rapat",
+            format: "csv",
+            decision: crate::domains::employees::Decision::Pending,
+            kind: "report",
+        })
+        .await
+        .unwrap();
+        let approved = create!(ExportRequest {
+            tenant_id: tenant.id,
+            requested_by_sub: "sub-budi",
+            purpose: "Rapat",
+            format: "csv",
+            decision: crate::domains::employees::Decision::Approved,
+            decided_by_sub: Some("sub-sari".to_owned()),
+            expires_at: Some(laravel::now().timestamp() + laravel::time::ToSpan::hours(24)),
+            kind: "report",
+        })
+        .await
+        .unwrap();
+
+        (waiting.id, approved.id)
+    })
+    .await;
+
+    // It is not asked after, not listed, not decided, and no file of identity numbers comes of it.
+    sari.decide(&app, waiting, "1").await.assert_not_found();
+    hr.file(&app, approved).await.assert_not_found();
+    app.command("employees:chase").await.assert_successful();
+    assert!(told_to("sub-sari").await.is_empty());
+    let listed = common::in_tenant("maju-jaya", async || {
+        crate::domains::employees::export_identities::listed(&crate::domains::employees::ports(), &tenant)
+            .await
+            .unwrap()
+    })
+    .await;
+    assert!(listed.is_empty());
+    assert!(exports().await.is_empty());
+    let rows = requests().await;
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row.decision == crate::domains::employees::Decision::Pending)
+            .count(),
+        1
+    );
+    assert!(
+        rows.iter()
+            .all(|row| row.decided_by_sub.as_deref() != Some("sub-sari") || row.id == approved)
+    );
 }

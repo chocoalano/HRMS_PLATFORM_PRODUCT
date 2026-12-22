@@ -4,7 +4,7 @@
 use laravel::time::ToSpan;
 use laravel::time::civil::{Date, date};
 
-use super::{PayrollRefusal, Salary};
+use super::{Cutoff, PayrollRefusal, Salary, previous_period};
 use crate::domains::attendance::DayKind;
 use crate::domains::leave::Days;
 
@@ -64,6 +64,32 @@ pub fn period(month: &str, cutoff: Option<u8>) -> Option<(Date, Date)> {
             ))
         }
     }
+}
+
+/// The days of the period named `month` among those the tenant has: what the setting draws, held
+/// to the periods already locked, so that a change of the cut-off day neither counts a day twice
+/// nor leaves one out. A period that was locked once keeps its days, also when opened again.
+pub fn window(month: &str, cutoff: Option<u8>, kept: &[Cutoff]) -> Option<(Date, Date)> {
+    let settled = |one: &&Cutoff| one.state.is_fixed() || one.version > 1;
+    if let Some(own) = kept.iter().filter(settled).find(|one| one.period == month) {
+        return Some((own.from, own.to));
+    }
+    let (mut from, mut to) = period(month, cutoff)?;
+    let before = previous_period(month)?;
+    let earlier = || kept.iter().filter(settled).filter(|one| one.period.as_str() < month);
+    if let Some(end) = earlier().map(|one| one.to).max()
+        && (end >= from || earlier().any(|one| one.period == before))
+    {
+        from = end.tomorrow().ok()?;
+    }
+    let later = || kept.iter().filter(settled).filter(|one| one.period.as_str() > month);
+    if let Some(start) = later().map(|one| one.from).min()
+        && (start <= to || later().any(|one| previous_period(&one.period).as_deref() == Some(month)))
+    {
+        to = start.yesterday().ok()?;
+    }
+
+    Some((from, to))
 }
 
 /// The salary in force on a day; of two from the same day, the one recorded later.

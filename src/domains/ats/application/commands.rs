@@ -2,7 +2,10 @@
 
 use laravel::time::civil::Date;
 
-use crate::domains::ats::domain::{CandidateDetails, ConsentMethod, Details, OfferTerms};
+use crate::domains::ats::domain::{
+    CandidateDetails, CandidateSource, ConsentMethod, DataRequestKind, Details, OfferTerms, TemplateItem,
+};
+use crate::domains::employees::{EmployeeDetails, EmploymentType};
 
 /// A new request. `client_key` is what the form was opened with.
 #[derive(Clone, Debug)]
@@ -74,4 +77,76 @@ pub enum Outcome {
     Accepted,
     Declined,
     NoResponse,
+}
+
+/// How a hired candidate is to become an employee.
+pub enum Becoming {
+    /// A new record, with these details; its status follows from the first day.
+    Created {
+        details: Box<EmployeeDetails>,
+        employment_type: EmploymentType,
+        contract_end: Option<Date>,
+        nik: Option<String>,
+        /// HR says to make a new record though someone who left has these details.
+        confirm_former: bool,
+    },
+    /// They are on record already, and that record is left as it is.
+    Linked { employee_id: u64 },
+}
+
+/// What HR sends to convert an application.
+pub struct Converting {
+    pub becoming: Becoming,
+    pub start_date: Date,
+    /// The basic pay from the first day, when one is to be kept.
+    pub salary: Option<i64>,
+    /// HR says the pay goes to payroll now; otherwise it becomes a task.
+    pub record_salary: bool,
+    /// Keeps the CV among the employee's papers. Otherwise it stays with the candidate until the time
+    /// their record is kept is over.
+    pub keep_cv: bool,
+    /// HR says to go on though no offer was accepted.
+    pub confirm_no_offer: bool,
+}
+
+/// What, of another domain's, whoever converts may do.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Rights {
+    /// May set pay.
+    pub payroll: bool,
+    /// May see and write identity numbers and papers.
+    pub sensitive: bool,
+}
+
+/// A template as HR saves it.
+pub struct Templating {
+    pub id: Option<u64>,
+    pub department_id: Option<u64>,
+    pub name: String,
+    pub items: Vec<TemplateItem>,
+}
+
+/// What a candidate asked to have removed, as staff write it down.
+pub struct Requesting {
+    pub kind: DataRequestKind,
+    /// How they said it.
+    pub method: ConsentMethod,
+    pub received_on: Date,
+}
+
+/// Where a requisition was published.
+pub struct Posting {
+    pub channel: String,
+    pub link: Option<String>,
+    pub posted_on: Date,
+    pub client_key: Option<String>,
+}
+
+/// What a source cost.
+pub struct Spending {
+    pub source: CandidateSource,
+    pub amount: i64,
+    pub spent_on: Date,
+    pub note: String,
+    pub client_key: Option<String>,
 }

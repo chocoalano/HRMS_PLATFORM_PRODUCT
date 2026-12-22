@@ -24,7 +24,7 @@ pub struct Delivery {
     pub tenant_id: u64,
     pub notification_id: u64,
     pub channel: String,
-    /// `queued`, `sent`, `failed` or `suppressed`.
+    /// `queued`, `sent`, `failed`, `suppressed`, or `discarded` by a person.
     pub status: String,
     pub attempts: i32,
     pub next_attempt_at: Option<Timestamp>,

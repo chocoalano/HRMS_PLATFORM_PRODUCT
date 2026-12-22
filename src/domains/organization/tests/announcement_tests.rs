@@ -9,6 +9,8 @@ use sso_sas::testing::FakePlatform;
 
 use crate::domains::employees::records::Employee;
 use crate::domains::organization::records::Department;
+use crate::domains::organization::{DepartmentDetails, manage_structure, ports};
+use crate::shared::auth::User;
 use crate::shared::auth::access::permission;
 use crate::testing::fixtures::api::{body, get, put};
 use crate::testing::fixtures::workforce::{Person, SELF, employee, joins, tenant};
@@ -480,4 +482,61 @@ async fn a_scheduled_announcement_that_was_withdrawn_stays_in(app: Application) 
 
     assert!(office.budi.list(&app, "/announcements", "mine").await.is_empty());
     assert_eq!(newest(&app, &office.sari).await["status"], "withdrawn");
+}
+
+/// An announcement is for a department, not for the word it was called when written.
+#[laravel::test(app = create)]
+async fn an_announcement_still_reaches_its_department_after_a_rename(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let office = office(&app, &platform).await;
+    office
+        .sari
+        .post(&app, "/announcements", draft("Libur bersama"))
+        .await
+        .assert_redirect();
+    let published = managed(&app, &office.sari).await[0]["id"].as_u64().unwrap();
+    office
+        .sari
+        .post(&app, &format!("/announcements/{published}/publish"), json!({}))
+        .await
+        .assert_redirect();
+    office
+        .sari
+        .post(&app, "/announcements", draft("Jadwal piket"))
+        .await
+        .assert_redirect();
+    let drafted = managed(&app, &office.sari).await[0]["id"].as_u64().unwrap();
+
+    common::in_tenant("maju-jaya", async || {
+        let tenant = tenant().await;
+        let actor = User::first_where(User::sub.eq("sub-sari")).await.unwrap().unwrap();
+        let it = Department::first_where(Department::code.eq("IT"))
+            .await
+            .unwrap()
+            .unwrap();
+        let details = DepartmentDetails {
+            code: "IT".to_owned(),
+            name: "Teknologi Informasi".to_owned(),
+            parent_id: None,
+            head_employee_id: None,
+        };
+        manage_structure::save_department(&ports(), &tenant, &actor, Some(it.id), details)
+            .await
+            .unwrap()
+            .unwrap();
+    })
+    .await;
+
+    assert_eq!(office.budi.list(&app, "/announcements", "mine").await.len(), 1);
+    office
+        .sari
+        .post(&app, &format!("/announcements/{drafted}/publish"), json!({}))
+        .await
+        .assert_redirect();
+    assert_eq!(office.budi.list(&app, "/announcements", "mine").await.len(), 2);
+    assert!(office.citra.list(&app, "/announcements", "mine").await.is_empty());
+    for kept in managed(&app, &office.sari).await {
+        assert_eq!(kept["department"], "Teknologi Informasi", "{kept}");
+    }
 }

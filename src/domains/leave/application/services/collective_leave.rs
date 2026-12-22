@@ -8,8 +8,8 @@ use crate::domains::leave::application::commands::Declaring;
 use crate::domains::leave::application::ports::{Calendar, Journal, Ports};
 use crate::domains::leave::domain::repositories::LeaveRepository;
 use crate::domains::leave::domain::{
-    AuditAction, AuditEntry, BACKDATE_DAYS, CollectiveDay, Days, EntryKind, LeaveRefusal, LeaveStatus, LeaveType,
-    LedgerEntry, ineligibility,
+    AuditAction, AuditEntry, BACKDATE_DAYS, CollectiveDay, Days, EntryKind, LeaveRefusal, LeaveRequest, LeaveStatus,
+    LeaveType, LedgerEntry, ineligibility,
 };
 use crate::domains::organization::{People as _, Person, Ports as _};
 use crate::shared::auth::User;
@@ -80,7 +80,7 @@ pub async fn declare(ports: &impl Ports, tenant: &Tenant, actor: &User, asked: D
         let mut deducted = 0;
         if let Some(kind) = &kind {
             for person in people.iter().filter(|person| made.takes(person.id)) {
-                deducted += u32::from(deduct(ports, scope, actor, kind, person, &made).await?);
+                deducted += u32::from(deduct(ports, scope, &actor.sub, kind, person, &made, None).await?);
             }
         }
         let entry = AuditEntry {
@@ -101,18 +101,59 @@ pub async fn declare(ports: &impl Ports, tenant: &Tenant, actor: &User, asked: D
     .await
 }
 
-/// Whether a day of leave was taken from this person for it.
+/// Takes what collective days are still owed once a request that covered them no longer does. Call
+/// it after the request is closed, holding the declarations' lock and then the person's.
+pub(super) async fn take_uncovered(
+    ports: &impl Ports,
+    scope: TenantScope,
+    closed: &LeaveRequest,
+    by_sub: &str,
+) -> laravel::Result<()> {
+    let made = ports
+        .leave()
+        .collective_days(scope, closed.starts_on, closed.ends_on)
+        .await?;
+    if made.is_empty() {
+        return Ok(());
+    }
+    let types = ports.leave().types(scope).await?;
+    let people = ports.organization().people().all(scope).await?;
+    let Some(person) = people.iter().find(|one| one.id == closed.employee_id) else {
+        return Ok(());
+    };
+    for made in made.iter().filter(|made| made.takes(person.id)) {
+        let Some(kind) = types.iter().find(|one| Some(one.id) == made.leave_type_id) else {
+            continue;
+        };
+        deduct(ports, scope, by_sub, kind, person, made, Some(closed.id)).await?;
+    }
+
+    Ok(())
+}
+
+/// Whether a movement's period is `tag`, or a later one of the same collective day.
+fn under(period: Option<&str>, tag: &str) -> bool {
+    period
+        .and_then(|period| period.strip_prefix(tag))
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with(':'))
+}
+
+/// Whether a day of leave was taken from this person for it. `after` is the closed request this is
+/// run again for, since one person has one movement for each period.
 async fn deduct(
     ports: &impl Ports,
     scope: TenantScope,
-    actor: &User,
+    by_sub: &str,
     kind: &LeaveType,
     person: &Person,
     made: &CollectiveDay,
+    after: Option<u64>,
 ) -> laravel::Result<bool> {
     let gone = person.has_left && person.left_on.is_none_or(|left| made.day >= left);
+    // Nothing is taken for a day before their first.
+    let not_yet = person.incoming && person.joined_on.is_none_or(|joined| made.day < joined);
     let eligible = ineligibility(kind, person.joined_on, person.employment_type.as_deref(), made.day).is_none();
-    if gone || !eligible {
+    if gone || not_yet || !eligible {
         return Ok(false);
     }
     let due = ports
@@ -141,7 +182,16 @@ async fn deduct(
             }
         })
         .sum();
-    let days = Days::whole(1) - covered;
+    let tag = format!("collective:{}", made.id);
+    let already: Days = ports
+        .leave()
+        .ledger(scope, Some(person.id))
+        .await?
+        .iter()
+        .filter(|entry| entry.leave_type_id == kind.id && under(entry.period.as_deref(), &tag))
+        .map(|entry| -entry.days)
+        .sum();
+    let days = Days::whole(1) - covered - already;
     if days <= Days::default() {
         return Ok(false);
     }
@@ -150,11 +200,11 @@ async fn deduct(
         leave_type_id: kind.id,
         kind: EntryKind::Used,
         days: -days,
-        effective_on: tenancy::today(),
-        period: Some(format!("collective:{}", made.id)),
+        effective_on: made.day,
+        period: Some(after.map_or_else(|| tag.clone(), |request| format!("{tag}:{request}"))),
         request_id: None,
         note: Some(made.name.clone()),
-        recorded_by_sub: actor.sub.clone(),
+        recorded_by_sub: by_sub.to_owned(),
     };
     ports.leave().record(scope, &entry).await?;
 
@@ -176,15 +226,17 @@ pub async fn withdraw(ports: &impl Ports, tenant: &Tenant, actor: &User, id: u64
             .ledger(scope, None)
             .await?
             .into_iter()
-            .filter(|entry| entry.period.as_deref() == Some(&period))
+            .filter(|entry| under(entry.period.as_deref(), &period))
             .collect();
         for entry in taken {
             ports.leave().lock(scope, entry.employee_id).await?;
             let back = LedgerEntry {
                 kind: EntryKind::Reversal,
                 days: -entry.days,
-                effective_on: tenancy::today(),
-                period: Some(format!("collective-void:{id}")),
+                period: entry
+                    .period
+                    .as_deref()
+                    .map(|taken| taken.replacen("collective:", "collective-void:", 1)),
                 recorded_by_sub: actor.sub.clone(),
                 ..entry
             };

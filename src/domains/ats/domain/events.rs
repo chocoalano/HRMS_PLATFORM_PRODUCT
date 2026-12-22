@@ -37,6 +37,12 @@ pub const OFFER_DECLINED: &str = "hrms.ats.offer_declined.v1";
 pub const OFFER_NO_RESPONSE: &str = "hrms.ats.offer_no_response.v1";
 pub const OFFER_EXPIRED: &str = "hrms.ats.offer_expired.v1";
 pub const OFFER_WITHDRAWN: &str = "hrms.ats.offer_withdrawn.v1";
+pub const CANDIDATE_CONVERTED: &str = "hrms.ats.candidate_converted.v1";
+pub const ONBOARDING_TASK_DONE: &str = "hrms.ats.onboarding_task_completed.v1";
+pub const INTERVIEW_RESCHEDULED: &str = "hrms.ats.interview_rescheduled.v1";
+pub const DATA_REQUESTED: &str = "hrms.ats.candidate_data_request_recorded.v1";
+pub const DATA_REQUEST_CANCELLED: &str = "hrms.ats.candidate_data_request_cancelled.v1";
+pub const CANDIDATE_REMOVED: &str = "hrms.ats.candidate_data_removed.v1";
 
 #[derive(Clone, Copy, Debug)]
 pub enum AuditAction {
@@ -85,6 +91,28 @@ pub enum AuditAction {
     OfferExpired,
     OfferWithdrawn,
     OfferDownloaded,
+    CandidateConverted,
+    SeatReturned,
+    OnboardingTemplateSaved,
+    OnboardingTemplateRemoved,
+    OnboardingTaskAssigned,
+    OnboardingTaskCompleted,
+    OnboardingEvidenceViewed,
+    OnboardingTaskEscalated,
+    InterviewRescheduled,
+    SharedCvUploaded,
+    SharedCvRemoved,
+    DataRequestRecorded,
+    DataRequestCancelled,
+    CandidatePurged,
+    CandidateAnonymized,
+    CandidateDeleted,
+    RetentionSettingsSaved,
+    ChannelPosted,
+    ChannelPostRemoved,
+    SourceCostRecorded,
+    SourceCostRemoved,
+    ReportExported,
 }
 
 impl AuditAction {
@@ -135,6 +163,28 @@ impl AuditAction {
             Self::OfferExpired => "ats.offer_expired",
             Self::OfferWithdrawn => "ats.offer_withdrawn",
             Self::OfferDownloaded => "ats.offer_downloaded",
+            Self::CandidateConverted => "ats.candidate_converted",
+            Self::SeatReturned => "ats.requisition_seat_returned",
+            Self::OnboardingTemplateSaved => "ats.onboarding_template_saved",
+            Self::OnboardingTemplateRemoved => "ats.onboarding_template_removed",
+            Self::OnboardingTaskAssigned => "ats.onboarding_task_assigned",
+            Self::OnboardingTaskCompleted => "ats.onboarding_task_completed",
+            Self::OnboardingEvidenceViewed => "ats.onboarding_evidence_viewed",
+            Self::OnboardingTaskEscalated => "ats.onboarding_task_escalated",
+            Self::InterviewRescheduled => "ats.interview_rescheduled",
+            Self::SharedCvUploaded => "ats.candidate_shared_cv_uploaded",
+            Self::SharedCvRemoved => "ats.candidate_shared_cv_removed",
+            Self::DataRequestRecorded => "ats.candidate_data_request_recorded",
+            Self::DataRequestCancelled => "ats.candidate_data_request_cancelled",
+            Self::CandidatePurged => "ats.candidate_files_purged",
+            Self::CandidateAnonymized => "ats.candidate_anonymized",
+            Self::CandidateDeleted => "ats.candidate_deleted",
+            Self::RetentionSettingsSaved => "ats.retention_settings_saved",
+            Self::ChannelPosted => "ats.channel_post_recorded",
+            Self::ChannelPostRemoved => "ats.channel_post_removed",
+            Self::SourceCostRecorded => "ats.source_cost_recorded",
+            Self::SourceCostRemoved => "ats.source_cost_removed",
+            Self::ReportExported => "ats.report_exported",
         }
     }
 }

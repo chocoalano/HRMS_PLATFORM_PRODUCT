@@ -15,6 +15,7 @@ pub mod delivery {
 
 mod application {
     pub mod commands;
+    pub mod jobs;
     pub mod ports;
 
     pub mod services {
@@ -34,7 +35,8 @@ mod domain {
     pub use errors::CashAdvanceRefusal;
     pub use events::{AuditAction, AuditEntry};
     pub use policies::{
-        MAX_PRINCIPAL, ceiling, deduction_cap, following, interest_total, payoff, period_after, schedule,
+        MAX_PRINCIPAL, ceiling, deduction_cap, following, interest_total, owed_principal, payoff, period_after,
+        schedule,
     };
     pub use policy::{INTEREST_BPS_CEILING, Policy};
 }

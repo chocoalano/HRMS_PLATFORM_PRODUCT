@@ -14,6 +14,9 @@ use crate::shared::auth::User;
 use crate::shared::events::{causation_id, correlation_id, hmac_hex};
 use crate::shared::tenancy::Tenant;
 
+/// The most a purpose says; what is longer is cut at that, so that a long one cannot stop the entry.
+pub const PURPOSE_LENGTH: usize = 200;
+
 /// Appends one event to a tenant's audit trail. `actor` is `None` for what the system does on its
 /// own. `subject` names what the event is about, such as `user:7` or `import:3`.
 pub async fn record(
@@ -37,6 +40,40 @@ pub async fn record_change(
     before: Option<&Value>,
     after: Option<&Value>,
 ) -> laravel::Result<()> {
+    append(tenant, actor, action, subject, None, meta, before, after).await
+}
+
+/// `record` for looking at, or taking, what is confidential: what it was for goes in a column of its
+/// own, so that the reader of the trail can ask for it. A blank purpose is none. The trail reads such
+/// an entry as an access or an export by its action (see `analytics::domain::taxonomy`); nothing here
+/// decides that.
+pub async fn record_access(
+    tenant: &Tenant,
+    actor: Option<&User>,
+    action: &str,
+    subject: &str,
+    purpose: Option<&str>,
+    meta: Value,
+) -> laravel::Result<()> {
+    let purpose = purpose
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(|text| text.chars().take(PURPOSE_LENGTH).collect::<String>());
+
+    append(tenant, actor, action, subject, purpose, meta, None, None).await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn append(
+    tenant: &Tenant,
+    actor: Option<&User>,
+    action: &str,
+    subject: &str,
+    purpose: Option<String>,
+    meta: Value,
+    before: Option<&Value>,
+    after: Option<&Value>,
+) -> laravel::Result<()> {
     create!(AuditEvent {
         tenant_id: tenant.id,
         actor_user_id: actor.map(|user| user.id),
@@ -48,6 +85,7 @@ pub async fn record_change(
         causation_id: causation_id(),
         before_hash: before.map(|value| fingerprint(tenant, value)),
         after_hash: after.map(|value| fingerprint(tenant, value)),
+        purpose: purpose,
     })
     .await?;
 

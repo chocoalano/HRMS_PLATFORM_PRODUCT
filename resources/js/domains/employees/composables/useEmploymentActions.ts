@@ -15,6 +15,7 @@ const blank = {
     department: '',
     reason: '',
     affects_salary: false,
+    never_started: false,
     document_id: '',
 };
 

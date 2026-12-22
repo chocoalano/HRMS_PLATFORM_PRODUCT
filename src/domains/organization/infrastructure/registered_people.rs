@@ -1,6 +1,6 @@
 //! The people as whoever the application registered serves them.
 
-use crate::domains::organization::application::ports::{Answering, People};
+use crate::domains::organization::application::ports::{Answering, NameKeepers, People};
 use crate::domains::organization::domain::{Field, Person};
 use crate::shared::tenancy::TenantScope;
 
@@ -13,10 +13,15 @@ impl People for RegisteredPeople {
 
     fn rename<'a>(&'a self, scope: TenantScope, field: Field, from: &'a str, to: &'a str) -> Answering<'a, u64> {
         Box::pin(async move {
-            laravel::resolve::<dyn People>()
+            let renamed = laravel::resolve::<dyn People>()
                 .await?
                 .rename(scope, field, from, to)
-                .await
+                .await?;
+            for keeper in &laravel::resolve::<NameKeepers>().await?.0 {
+                keeper.rename(scope, field, from, to).await?;
+            }
+
+            Ok(renamed)
         })
     }
 }

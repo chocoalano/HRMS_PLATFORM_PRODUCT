@@ -110,3 +110,38 @@ async fn a_tenants_endpoint_is_its_own(app: Application) {
     })
     .await;
 }
+
+/// Reopening a period calls a delivery off while its try is still out. How that try ends must not
+/// bring the superseded payload back where a person can send it again.
+#[laravel::test(app = create)]
+async fn a_delivery_called_off_during_its_try_stays_called_off(app: Application) {
+    office(&app, true).await;
+    let now = laravel::now().timestamp();
+
+    in_tenant("maju-jaya", async || {
+        let scope = TenantScope::of(&tenant().await);
+        let ports = ports();
+        let deliveries = ports.deliveries();
+        for key in ["k-1", "k-2"] {
+            deliver_events::enqueue(&ports, &tenant().await, &draft(key))
+                .await
+                .unwrap();
+        }
+        for (key, id) in ["k-1", "k-2"]
+            .into_iter()
+            .zip(deliveries.due(scope, now, 10).await.unwrap())
+        {
+            deliveries.claim(scope, id, now, now + 5.minutes()).await.unwrap();
+            assert!(deliveries.cancel(scope, key).await.unwrap());
+            if key == "k-1" {
+                deliveries.give_up(scope, id, now, Some(500), "gagal").await.unwrap();
+            } else {
+                deliveries.retry_at(scope, id, now, Some(500), "gagal").await.unwrap();
+            }
+            let kept = deliver_events::delivery_of(&ports, scope, key).await.unwrap().unwrap();
+            assert_eq!(kept.status, DeliveryStatus::Cancelled, "{key}");
+            assert_eq!(kept.next_attempt_at, None, "{key}");
+        }
+    })
+    .await;
+}

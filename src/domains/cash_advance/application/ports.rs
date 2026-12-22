@@ -36,6 +36,10 @@ pub trait Wages: Send + Sync {
     /// The basic wage and fixed allowances of a month, in force today. `None` when no salary is
     /// recorded.
     fn monthly(&self, scope: TenantScope, employee_id: u64) -> Answering<'_, Option<i64>>;
+
+    /// Installments were paid off outside the payroll: nothing is left to decide about a deduction
+    /// of theirs that the pay could not carry.
+    fn paid_off(&self, scope: TenantScope, installment_ids: Vec<u64>, by_sub: String) -> Answering<'_, ()>;
 }
 
 /// Everything the use cases work through. The domain's root wires the real ones.

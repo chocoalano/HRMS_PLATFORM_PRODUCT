@@ -9,6 +9,9 @@ pub trait ReimbursementRepository: Send + Sync {
     /// Makes one person's claims take turns until the transaction ends.
     fn lock(&self, scope: TenantScope, employee_id: u64) -> impl Future<Output = laravel::Result<()>> + Send;
 
+    /// Makes whoever sends this same file take turns until the transaction ends.
+    fn lock_receipt(&self, scope: TenantScope, hash: &str) -> impl Future<Output = laravel::Result<()>> + Send;
+
     fn categories(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<Vec<Category>>> + Send;
 
     /// Adds the category, or changes the one with this id.

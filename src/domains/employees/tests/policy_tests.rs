@@ -1,8 +1,8 @@
 //! The domain's rules on their own: no application, no database.
 
 use crate::domains::employees::{
-    AccessStatus, AuditAction, Employee, EmployeeDetails, EmployeeStatus, EventName, LoginAccess, access_state,
-    email_problem,
+    AccessStatus, AuditAction, Conflict, Employee, EmployeeDetails, EmployeeStatus, EventName, LoginAccess,
+    access_state, email_problem, incoming_problem, may_invite,
 };
 use laravel::time::Timestamp;
 
@@ -141,4 +141,69 @@ fn the_names_kept_and_published_stay_as_they_are() {
             "employee.account_unlinked",
         ]
     );
+}
+
+fn starting(hire_date: Option<&str>) -> Employee {
+    let mut incoming = employee(Some("andi@example.test"));
+    incoming.status = EmployeeStatus::Incoming;
+    incoming.hire_date = hire_date.map(|day| day.parse().unwrap());
+
+    incoming
+}
+
+#[test]
+fn a_new_record_waits_to_start_only_from_today_on() {
+    let today = "2026-12-17".parse().unwrap();
+
+    for hired in ["2026-12-17", "2027-01-04"] {
+        assert_eq!(incoming_problem(None, &details(&starting(Some(hired))), today), None);
+    }
+    for hired in [Some("2026-12-16"), None] {
+        assert_eq!(
+            incoming_problem(None, &details(&starting(hired)), today),
+            Some(Conflict::StartDate)
+        );
+    }
+}
+
+#[test]
+fn someone_already_working_is_never_set_back_to_waiting() {
+    let today = "2026-12-17".parse().unwrap();
+    let working = employee(Some("andi@example.test"));
+
+    assert_eq!(
+        incoming_problem(Some(&working), &details(&starting(Some("2027-01-04"))), today),
+        Some(Conflict::AlreadyWorking)
+    );
+}
+
+#[test]
+fn a_waiting_record_may_be_edited_but_its_new_start_is_not_in_the_past() {
+    let today = "2026-12-17".parse().unwrap();
+    // The day has come and the hourly command has not run yet.
+    let before = starting(Some("2026-12-16"));
+
+    assert_eq!(incoming_problem(Some(&before), &details(&before), today), None);
+    assert_eq!(
+        incoming_problem(Some(&before), &details(&starting(Some("2026-12-10"))), today),
+        Some(Conflict::StartDate)
+    );
+    assert_eq!(
+        incoming_problem(Some(&before), &details(&starting(Some("2026-12-18"))), today),
+        None
+    );
+}
+
+#[test]
+fn an_invitation_waits_until_a_week_before_the_first_day() {
+    let today = "2026-12-17".parse().unwrap();
+    let at = |day: &str| Some(day.parse().unwrap());
+
+    assert!(may_invite(EmployeeStatus::Active, None, today));
+    assert!(may_invite(EmployeeStatus::Inactive, at("2027-05-01"), today));
+    assert!(may_invite(EmployeeStatus::Incoming, at("2026-12-24"), today));
+    assert!(!may_invite(EmployeeStatus::Incoming, at("2026-12-25"), today));
+    assert!(!may_invite(EmployeeStatus::Incoming, None, today));
+    assert!(!may_invite(EmployeeStatus::Resigned, None, today));
+    assert!(!may_invite(EmployeeStatus::Terminated, None, today));
 }

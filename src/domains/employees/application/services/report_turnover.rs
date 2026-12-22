@@ -29,7 +29,7 @@ pub async fn run(
     today: Date,
 ) -> laravel::Result<Vec<Month>> {
     let mut people = organization.people().all(scope).await?;
-    people.retain(|person| branch_access::sees(person.id));
+    people.retain(|person| !person.incoming && branch_access::sees(person.id));
     let count = |wanted: &dyn Fn(&Person) -> bool| {
         u32::try_from(people.iter().filter(|person| wanted(person)).count()).unwrap_or(u32::MAX)
     };

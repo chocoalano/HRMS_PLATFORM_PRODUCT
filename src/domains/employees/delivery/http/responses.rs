@@ -221,6 +221,7 @@ pub struct EmploymentView {
     cancel_reason: Option<String>,
     affects_salary: bool,
     document_id: Option<u64>,
+    never_started: bool,
 }
 
 impl EmploymentView {
@@ -250,6 +251,7 @@ impl EmploymentView {
             cancel_reason: change.cancel_reason,
             affects_salary: change.terms.affects_salary,
             document_id: change.terms.document_id,
+            never_started: change.terms.never_started,
         }
     }
 }
@@ -291,6 +293,7 @@ pub struct ApiEmploymentChangeView {
     reason: String,
     affects_salary: bool,
     document_id: Option<u64>,
+    never_started: bool,
     status: Approval,
 }
 
@@ -310,6 +313,7 @@ impl From<EmploymentChange> for ApiEmploymentChangeView {
             reason: change.terms.reason,
             affects_salary: change.terms.affects_salary,
             document_id: change.terms.document_id,
+            never_started: change.terms.never_started,
             status: change.approval,
         }
     }
@@ -747,6 +751,7 @@ impl ApiEmployeeView {
                 EmployeeStatus::Inactive => "INACTIVE",
                 EmployeeStatus::Resigned => "RESIGNED",
                 EmployeeStatus::Terminated => "TERMINATED",
+                EmployeeStatus::Incoming => "INCOMING",
             },
             employment_status: employed.map(|(kind, _)| match kind {
                 EmploymentType::Permanent => "PKWTT",

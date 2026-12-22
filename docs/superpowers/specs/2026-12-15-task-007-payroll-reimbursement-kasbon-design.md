@@ -34,7 +34,7 @@ Arah dependensi: `payroll` memakai `reimbursement` dan `cash_advance` lewat akar
 
 | # | Keputusan | Alasan |
 |---|---|---|
-| K1 | Kebijakan per tenant: batas jumlah sebagai kelipatan gaji (pokok + tunjangan tetap) bulan ini, bawaan 3; tenor paling lama dalam bulan, bawaan 12; kasbon terbuka paling banyak per karyawan, bawaan 1; masa kerja minimal, bawaan 3 bulan; potongan paling banyak persen dari upah periode, bawaan 50 (PP 36/2021 pasal 65) | Batas ada di data, bukan di kode |
+| K1 | Kebijakan per tenant: batas jumlah sebagai kelipatan gaji (pokok + tunjangan tetap) bulan ini, bawaan 3; tenor paling lama dalam bulan, bawaan 12; kasbon terbuka paling banyak per karyawan, bawaan 1; sejak 2026-12-18 batas jumlah bersifat akumulasi ([keputusan](2026-12-18-keputusan-perburuan-bug.md) no. 1); masa kerja minimal, bawaan 3 bulan; potongan paling banyak persen dari upah periode, bawaan 50 (PP 36/2021 pasal 65) | Batas ada di data, bukan di kode |
 | K2 | Tanpa bunga. Cicilan sama rata, sisa pembulatan di cicilan terakhir | Sederhana dan jelas bagi karyawan |
 | K3 | Alur: ajukan, disetujui lewat mesin persetujuan (`Subject::CashAdvance`, izin `cash_advance.manage`), dicairkan oleh Finance (tanggal dan referensi), lalu jadwal dibuat mulai periode bulan berikutnya | Jadwal baru pasti setelah uang keluar |
 | K4 | Cicilan: terjadwal, dipotong (saat periode diakui), gagal, dibebaskan, dilunasi. Tidak cukup upah (di atas batas persen K1) membuat cicilan itu gagal utuh dan membuka pengecualian rekonsiliasi; Finance memutuskan: geser ke akhir jadwal, atau bebaskan dengan alasan | Mengikuti README: potongan gagal jadi pengecualian |

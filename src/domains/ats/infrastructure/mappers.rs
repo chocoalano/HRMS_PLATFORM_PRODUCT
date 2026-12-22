@@ -2,8 +2,9 @@
 
 use super::records;
 use crate::domains::ats::domain::{
-    Application, Candidate, CandidateDetails, Consent, ConsentTerm, Cv, Details, Evidence, Interview, Offer,
-    OfferTerms, Requisition, Scorecard, Stage, StageChange,
+    Application, Candidate, CandidateDetails, ChannelPost, Consent, ConsentTerm, Conversion, Cv, DataRequest, Details,
+    Evidence, Interview, Offer, OfferTerms, Requisition, Scorecard, SourceCost, Stage, StageChange, Task, TaskEvidence,
+    TemplateItem,
 };
 
 fn count(number: i32) -> u32 {
@@ -37,6 +38,7 @@ impl From<records::AtsRequisition> for Requisition {
             opened_at: row.opened_at,
             closed_at: row.closed_at,
             close_reason: row.close_reason,
+            filled_while_held: row.filled_while_held,
             created_at: row.created_at,
         }
     }
@@ -45,6 +47,21 @@ impl From<records::AtsRequisition> for Requisition {
 impl From<records::AtsCandidate> for Candidate {
     fn from(row: records::AtsCandidate) -> Self {
         let cv = match (row.cv_path, row.cv_name, row.cv_mime, row.cv_sha256) {
+            (Some(path), Some(name), Some(mime), Some(sha256)) => Some(Cv {
+                path,
+                name,
+                mime,
+                sha256,
+            }),
+            _ => None,
+        };
+
+        let shared_cv = match (
+            row.shared_cv_path,
+            row.shared_cv_name,
+            row.shared_cv_mime,
+            row.shared_cv_sha256,
+        ) {
             (Some(path), Some(name), Some(mime), Some(sha256)) => Some(Cv {
                 path,
                 name,
@@ -65,6 +82,8 @@ impl From<records::AtsCandidate> for Candidate {
                 source_note: row.source_note,
             },
             cv,
+            shared_cv,
+            purged_on: row.purged_on,
             status: row.status,
             talent_pool: row.talent_pool,
             closed_on: row.closed_on,
@@ -91,6 +110,7 @@ impl From<records::AtsConsent> for Consent {
                 expires_on: row.expires_on,
             },
             evidence,
+            withdrawn: row.withdrawn_by_request_id.is_some(),
             recorded_by_sub: row.recorded_by_sub,
             created_at: row.created_at,
         }
@@ -152,6 +172,7 @@ pub fn interview(row: records::AtsInterview, interviewers: Vec<u64>) -> Intervie
         criteria: row.criteria.0,
         interviewers,
         cancelled_at: row.cancelled_at,
+        revision: count(row.revision),
     }
 }
 
@@ -195,6 +216,118 @@ impl From<records::AtsOffer> for Offer {
             responded_at: row.responded_at,
             reminded_on: row.reminded_on,
             created_at: row.created_at,
+        }
+    }
+}
+
+impl From<records::AtsConversion> for Conversion {
+    fn from(row: records::AtsConversion) -> Self {
+        Self {
+            id: row.id,
+            application_id: row.application_id,
+            candidate_id: row.candidate_id,
+            requisition_id: row.requisition_id,
+            employee_id: row.employee_id,
+            mode: row.mode,
+            start_date: row.start_date,
+            converted_by_sub: row.converted_by_sub,
+            created_at: row.created_at,
+        }
+    }
+}
+
+impl From<records::AtsOnboardingTemplateItem> for TemplateItem {
+    fn from(row: records::AtsOnboardingTemplateItem) -> Self {
+        Self {
+            title: row.title,
+            group: row.task_group,
+            kind: row.kind,
+            due_days: row.due_days,
+            owner_employee_id: row.owner_employee_id,
+            requires_evidence: row.requires_evidence,
+            depends_on: row.depends_on.0,
+        }
+    }
+}
+
+impl From<records::AtsOnboardingTask> for Task {
+    fn from(row: records::AtsOnboardingTask) -> Self {
+        let evidence = match (
+            row.evidence_path,
+            row.evidence_name,
+            row.evidence_mime,
+            row.evidence_sha256,
+        ) {
+            (Some(path), Some(name), Some(mime), Some(sha256)) => Some(TaskEvidence {
+                path,
+                name,
+                mime,
+                sha256,
+            }),
+            _ => None,
+        };
+
+        Self {
+            id: row.id,
+            conversion_id: row.conversion_id,
+            employee_id: row.employee_id,
+            position: count(row.position),
+            title: row.title,
+            group: row.task_group,
+            kind: row.kind,
+            due_on: row.due_on,
+            owner_employee_id: row.owner_employee_id,
+            requires_evidence: row.requires_evidence,
+            depends_on: row.depends_on.0,
+            status: row.status,
+            note: row.note.map(|sealed| sealed.into_inner()),
+            amount: row.amount,
+            evidence,
+            done_by_sub: row.done_by_sub,
+            done_at: row.done_at,
+            reminded_on: row.reminded_on,
+            escalated_on: row.escalated_on,
+        }
+    }
+}
+
+impl From<records::AtsDataRequest> for DataRequest {
+    fn from(row: records::AtsDataRequest) -> Self {
+        Self {
+            id: row.id,
+            candidate_id: row.candidate_id,
+            kind: row.kind,
+            method: row.method,
+            received_on: row.received_on,
+            recorded_by_sub: row.recorded_by_sub,
+            cancelled_at: row.cancelled_at,
+            fulfilled_at: row.fulfilled_at,
+        }
+    }
+}
+
+impl From<records::AtsChannelPost> for ChannelPost {
+    fn from(row: records::AtsChannelPost) -> Self {
+        Self {
+            id: row.id,
+            requisition_id: row.requisition_id,
+            channel: row.channel,
+            link: row.link,
+            posted_on: row.posted_on,
+            created_by_sub: row.created_by_sub,
+        }
+    }
+}
+
+impl From<records::AtsSourceCost> for SourceCost {
+    fn from(row: records::AtsSourceCost) -> Self {
+        Self {
+            id: row.id,
+            source: row.source,
+            amount: row.amount,
+            spent_on: row.spent_on,
+            note: row.note,
+            recorded_by_sub: row.recorded_by_sub,
         }
     }
 }

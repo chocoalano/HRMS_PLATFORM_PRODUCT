@@ -16,10 +16,11 @@ use crate::domains::payroll::domain::repositories::{CutoffRepository, PayrollRep
 use crate::domains::payroll::domain::{
     AuditAction, AuditEntry, Component, Cutoff, CutoffState, Exception, ExceptionKind, ExceptionStatus, Export, Line,
     PayrollRefusal, RULE_VERSION, RULE_VERSION_EWA, RULE_VERSION_STATUTORY, RULE_VERSION_TAX, Salary, Snapshot,
-    SnapshotState, may_lock, period, previous_period, salary_on, spoken_date, spoken_period,
+    SnapshotState, may_lock, previous_period, salary_on, spoken_date, spoken_period,
 };
 use crate::domains::reimbursement::request_reimbursement::rupiah;
 use crate::shared::auth::User;
+use crate::shared::tenancy;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
 pub const LOCKED: &str = "hrms.payroll.cutoff_locked.v1";
@@ -56,9 +57,9 @@ pub async fn export_of(ports: &impl Ports, scope: TenantScope, cutoff: &Cutoff) 
     ports.cutoffs().export(scope, cutoff.id, cutoff.version).await
 }
 
-/// The days of a period, as the tenant's cut-off draws them.
+/// The days of a period: those it was locked with, or those the tenant's cut-off draws.
 pub async fn window(ports: &impl Ports, scope: TenantScope, month: &str) -> laravel::Result<Option<(Date, Date)>> {
-    Ok(period(month, run_payroll::cutoff(ports, scope).await?))
+    run_payroll::days_of(ports, scope, month).await
 }
 
 pub async fn overview(ports: &impl Ports, scope: TenantScope, month: &str) -> Done<Overview> {
@@ -140,18 +141,31 @@ pub async fn readiness(ports: &impl Ports, scope: TenantScope, month: &str) -> D
             unsettled.left_without_date.join(", ")
         ));
     }
-    if let Some(before) = previous_period(month)
-        && ports
-            .cutoffs()
-            .cutoff(scope, &before)
-            .await?
-            .is_some_and(|prior| prior.state == CutoffState::Preview)
-    {
+    // The month before, and any earlier one opened again: what such a period carried is free until
+    // it is locked once more, and a later lock would take it a second time.
+    let before = previous_period(month);
+    let mut drafts: Vec<String> = ports
+        .cutoffs()
+        .cutoffs(scope)
+        .await?
+        .into_iter()
+        .filter(|one| one.state == CutoffState::Preview && one.period.as_str() < month)
+        .filter(|one| one.version > 1 || Some(&one.period) == before.as_ref())
+        .map(|one| one.period)
+        .collect();
+    drafts.sort();
+    for draft in drafts {
         readiness.blockers.push(format!(
-            "Periode {before} masih berupa draf. Kunci atau selesaikan dulu."
+            "Periode {draft} masih berupa draf. Kunci atau selesaikan dulu."
         ));
     }
 
+    if simulation.to >= tenancy::today() {
+        readiness.warnings.push(format!(
+            "Periode ini baru berakhir pada {}. Setelah dikunci, lembur dan cuti tanpa upah untuk hari di periode ini tidak bisa diajukan atau disetujui lagi.",
+            spoken_date(simulation.to)
+        ));
+    }
     if !unsettled.partly_without_salary.is_empty() {
         readiness.warnings.push(format!(
             "Sebagian hari tanpa gaji: {}.",
@@ -507,6 +521,24 @@ pub async fn prepare(ports: &impl Ports, tenant: &Tenant, actor: &User, month: &
     .await
 }
 
+/// Two compositions of a period are the same when their lines are, whatever their ids and order.
+fn comparable(lines: &[Line]) -> Vec<Line> {
+    let mut lines: Vec<Line> = lines.iter().map(|line| Line { id: 0, ..line.clone() }).collect();
+    lines.sort_by_cached_key(|line| {
+        (
+            line.employee_id,
+            line.component.as_str(),
+            line.source_type.clone(),
+            line.source_id,
+            line.amount,
+            line.memo,
+            line.detail.clone(),
+        )
+    });
+
+    lines
+}
+
 /// Fixes the preview: the period carries what the draft says, and nothing else moves it. It takes
 /// someone other than whoever composed the preview, and nothing unsettled in the period.
 pub async fn lock(ports: &impl Ports, tenant: &Tenant, actor: &User, month: &str) -> Done<Cutoff> {
@@ -528,6 +560,7 @@ pub async fn lock(ports: &impl Ports, tenant: &Tenant, actor: &User, month: &str
         else {
             return Ok(Err(PayrollRefusal::NotPrepared));
         };
+        ports.cutoffs().hold_inputs(scope).await?;
         let blockers = match readiness(ports, scope, month).await? {
             Ok(readiness) => readiness.blockers.len(),
             Err(refusal) => return Ok(Err(refusal)),
@@ -558,31 +591,32 @@ pub async fn lock(ports: &impl Ports, tenant: &Tenant, actor: &User, month: &str
         let failed = failed_of(ExceptionKind::DeductionFailed);
         let failed_ewa = failed_of(ExceptionKind::EwaDeductionFailed);
 
-        // Whatever moved since the preview was composed stops the lock, before anything is tied.
-        let payable: HashSet<u64> = ports
-            .claims()
-            .payable(scope, cutoff.to)
-            .await?
-            .into_iter()
-            .map(|claim| claim.id)
-            .collect();
-        let due: HashSet<u64> = ports
-            .advances()
-            .due(scope, month)
-            .await?
-            .into_iter()
-            .map(|(_, installment)| installment.id)
-            .collect();
-        let repayable: HashSet<u64> = ports
-            .early_wages()
-            .due(scope, month)
-            .await?
-            .into_iter()
-            .map(|withdrawal| withdrawal.id)
-            .collect();
-        if !claims.iter().all(|id| payable.contains(id))
-            || !installments.iter().chain(&failed).all(|id| due.contains(id))
-            || !withdrawals.iter().chain(&failed_ewa).all(|id| repayable.contains(id))
+        // Composed again from what holds now: anything agreed to, taken back or recorded since the
+        // preview stops the lock, before anything is tied.
+        let simulation = match run_payroll::simulate(ports, scope, month).await? {
+            Ok(simulation) => simulation,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let now = compose(ports, scope, month, &simulation).await?;
+        let shown = |kind: ExceptionKind| {
+            let mut shown: Vec<(u64, u64, i64)> = open
+                .iter()
+                .filter(|one| one.kind == kind && one.status == ExceptionStatus::Open)
+                .filter_map(|one| Some((one.employee_id?, one.subject_id?, one.amount)))
+                .collect();
+            shown.sort_unstable();
+
+            shown
+        };
+        let sorted = |mut failures: Vec<(u64, u64, i64)>| {
+            failures.sort_unstable();
+
+            failures
+        };
+        if (simulation.from, simulation.to) != (cutoff.from, cutoff.to)
+            || comparable(&lines) != comparable(&now.lines)
+            || shown(ExceptionKind::DeductionFailed) != sorted(now.failed)
+            || shown(ExceptionKind::EwaDeductionFailed) != sorted(now.failed_ewa)
         {
             return Ok(Err(PayrollRefusal::Stale));
         }

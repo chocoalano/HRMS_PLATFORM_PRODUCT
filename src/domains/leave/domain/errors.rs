@@ -37,6 +37,11 @@ pub enum LeaveRefusal {
     TooOld,
     /// Whoever it is about no longer works here on those days.
     Departed,
+    /// Leave without pay on days of a locked payroll period: asking, agreeing to it and voiding it
+    /// would each change pay that is already fixed.
+    PeriodClosed,
+    ClosedDecision,
+    ClosedVoid,
     /// The balance no longer covers what waits to be approved.
     Short(Days),
 }

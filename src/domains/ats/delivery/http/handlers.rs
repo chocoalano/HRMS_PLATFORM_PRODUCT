@@ -4,16 +4,20 @@ use std::collections::HashMap;
 
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::Redirect;
+use laravel::time::ToSpan;
+use laravel::time::civil::Date;
 use laravel::validation::invalid;
 
 use crate::domains::approvals::{Actor, ApprovalRefusal, Subject, run_approvals};
+use crate::domains::ats::delivery::http::requests::PeriodQuery;
 use crate::domains::ats::delivery::http::responses::{
-    CandidateRow, ConsentText, DepartmentOption, RequisitionView, offer_refusal,
+    CandidateRow, ConsentText, DepartmentOption, RequisitionView, conversion_refusal, offer_refusal,
 };
 use crate::domains::ats::manage_requisitions;
 use crate::domains::ats::{
-    CandidateFilter, CandidateRefusal, Download, Looker, Match, OfferRefusal, PipelineRefusal, Ports, Reach,
-    Requisition, RequisitionRefusal, manage_candidates, ports,
+    CandidateFilter, CandidateRefusal, ConversionRefusal, Download, Looker, Match, OfferRefusal, OnboardingRefusal,
+    Period, PipelineRefusal, Ports, Reach, Requisition, RequisitionRefusal, SourcingRefusal, Staff as _, Worker,
+    manage_candidates, ports,
 };
 use crate::domains::organization::{People as _, Ports as _, manage_delegations};
 use crate::shared::auth::access::permission;
@@ -200,6 +204,16 @@ fn refuse_candidate(refusal: CandidateRefusal) -> laravel::Result<()> {
         Refusal::CannotMerge => {
             invalid!(duplicate_id => "Catatan yang sudah diterima tidak bisa dilebur. Gabungkan dari halaman catatan itu.")
         }
+        Refusal::MergeWaiting => {
+            invalid!(duplicate_id => "Salah satu catatan masih punya permintaan pencabutan atau penghapusan yang menunggu. Jalankan atau batalkan dulu permintaan itu, lalu gabungkan.")
+        }
+        Refusal::ConsentBeforeRequest => {
+            invalid!(obtained_on => "Kandidat meminta datanya dihapus setelah tanggal itu. Minta persetujuan baru.")
+        }
+        Refusal::RequestFuture => invalid!(received_on => "Tanggal diterima tidak boleh di masa depan."),
+        Refusal::RequestPending => {
+            invalid!(kind => "Masih ada permintaan lain yang menunggu dijalankan. Batalkan dulu permintaan itu.")
+        }
     }
 }
 
@@ -222,8 +236,10 @@ pub mod candidates {
     use laravel::prelude::*;
 
     use crate::domains::ats::delivery::http::requests::{CandidateForm, CandidateListQuery, RegistrationForm};
-    use crate::domains::ats::delivery::http::responses::{AppliedView, CandidateView, ConsentText, Opening};
-    use crate::domains::ats::{manage_candidates, manage_pipeline, ports};
+    use crate::domains::ats::delivery::http::responses::{
+        AppliedView, CandidateView, ConsentText, KeepingView, Opening,
+    };
+    use crate::domains::ats::{manage_candidates, manage_pipeline, manage_retention, ports};
     use crate::shared::auth::access::permission;
     use crate::shared::tenancy;
     use crate::shared::tenancy::workspace::Workspace;
@@ -247,6 +263,7 @@ pub mod candidates {
             return Ok(Redirect::to(format!("/ats/candidates/{into}")).into_response());
         };
         let today = tenancy::today();
+        let keeping = manage_retention::of_candidate(&ports, workspace.scope(), &found.candidate).await?;
         let applications: Vec<AppliedView> = manage_pipeline::applied(&ports, workspace.scope(), &[id])
             .await?
             .remove(&id)
@@ -267,6 +284,7 @@ pub mod candidates {
                 applications => applications,
                 openings => openings,
                 candidate => CandidateView::of(found, today),
+                retention => KeepingView::of(keeping),
                 today => today.to_string(),
                 consent => ConsentText::current(),
             },
@@ -584,8 +602,8 @@ pub mod requisitions {
 
     use crate::domains::approvals::{Subject, ports as approval_ports, run_approvals};
     use crate::domains::ats::delivery::http::requests::RequisitionForm;
-    use crate::domains::ats::delivery::http::responses::Allowed;
-    use crate::domains::ats::{Ports, RequisitionStatus, manage_requisitions, ports};
+    use crate::domains::ats::delivery::http::responses::{Allowed, ChannelPostView};
+    use crate::domains::ats::{Ports, RequisitionStatus, manage_pipeline, manage_requisitions, manage_sourcing, ports};
     use crate::domains::organization::manage_delegations;
     use crate::shared::auth::access::permission;
     use crate::shared::tenancy;
@@ -636,6 +654,21 @@ pub mod requisitions {
         let manages = workspace.can(permission::ATS_MANAGE).await?;
         use RequisitionStatus as Status;
         let status = found.status;
+        let finished = matches!(status, Status::Closed | Status::Filled | Status::Cancelled);
+        let remaining = if recruits && finished {
+            manage_pipeline::remaining(&ports, scope, id).await?
+        } else {
+            0
+        };
+        let posts: Vec<ChannelPostView> = if recruits {
+            manage_sourcing::posts(&ports, scope, id)
+                .await?
+                .into_iter()
+                .map(ChannelPostView::from)
+                .collect()
+        } else {
+            Vec::new()
+        };
         let allowed = Allowed {
             edit: mine && requests && status == Status::Draft,
             submit: mine && requests && status == Status::Draft,
@@ -647,6 +680,9 @@ pub mod requisitions {
             headcount: manages && matches!(status, Status::Approved | Status::Open | Status::OnHold),
             decide: turn,
             pipeline: found.opened_at.is_some() && workspace.can(permission::ATS_RECRUIT).await?,
+            // Where it was published is written from the time it is approved.
+            post: recruits && !matches!(status, Status::Draft | Status::Pending),
+            end_remaining: remaining > 0,
         };
         let view = super::views(&ports, &workspace, vec![found]).await?.pop();
 
@@ -658,6 +694,8 @@ pub mod requisitions {
                 departments => super::departments(&ports, scope).await?,
                 today => tenancy::today().to_string(),
                 can => allowed,
+                posts => posts,
+                remaining => remaining,
             },
         ))
     }
@@ -885,10 +923,16 @@ fn refuse_pipeline(refusal: PipelineRefusal) -> laravel::Result<()> {
         }
         Refusal::BadInterviewers => invalid!(interviewers => "Pilih 1 sampai 10 pewawancara yang masih bekerja."),
         Refusal::Cancelled => invalid!(scores => "Wawancara ini sudah dibatalkan."),
-        Refusal::Scored => invalid!(action => "Wawancara yang sudah dinilai tidak bisa dibatalkan."),
+        Refusal::Cleared => {
+            invalid!(scores => "Data kandidat ini sudah dihapus sesuai masa simpan; penilaian tidak lagi diterima.")
+        }
+        Refusal::Scored => invalid!(action => "Wawancara yang sudah dinilai tidak bisa diubah atau dibatalkan."),
         Refusal::BadScore => invalid!(scores => "Nilai setiap kriteria dengan 1 sampai 5."),
         Refusal::AlreadyScored => {
             invalid!(scores => "Anda sudah mengirim penilaian untuk wawancara ini, dan tidak bisa diubah.")
+        }
+        Refusal::StillOpen => {
+            invalid!(action => "Lowongan ini masih berjalan. Tutup dulu sebelum mengakhiri lamarannya.")
         }
     }
 }
@@ -1035,7 +1079,11 @@ pub mod applications {
     use crate::domains::ats::delivery::http::responses::{
         ApplicationAllowed, ApplicationPage, PanelistView, PipelineRequisition, StageView, offer_page,
     };
-    use crate::domains::ats::{Change, manage_interviews, manage_offers, manage_pipeline, may_change, ports};
+    use crate::domains::ats::{
+        ApplicationStatus, Change, OnboardingRepository as _, Ports as _, manage_interviews, manage_offers,
+        manage_pipeline, may_change, ports,
+    };
+    use crate::shared::auth::access::permission;
     use crate::shared::tenancy;
     use crate::shared::tenancy::workspace::Workspace;
 
@@ -1083,6 +1131,14 @@ pub mod applications {
         } else {
             Vec::new()
         };
+        // Becoming an employee is recruitment's keeper's to do, from the hired stage.
+        let conversion = if application == ApplicationStatus::Hired && workspace.can(permission::ATS_MANAGE).await? {
+            let done = ports.onboarding().conversion_of(workspace.scope(), id).await?;
+
+            Some(serde_json::json!({ "id": done.map(|one| one.id) }))
+        } else {
+            None
+        };
         let page = ApplicationPage::of(file, looker, &people);
         // Pay is told to whoever may act on offers, never to an evaluator.
         let (offers, offering) = if super::keeps_offers(&workspace).await? {
@@ -1108,6 +1164,7 @@ pub mod applications {
                 hidden_scores => page.hidden_scores,
                 panel => panel,
                 can => allowed,
+                conversion => conversion,
                 offers => offers,
                 offering => offering,
             },
@@ -1166,7 +1223,7 @@ pub mod interviews {
     use laravel::inertia;
     use laravel::prelude::*;
 
-    use crate::domains::ats::delivery::http::requests::{InterviewForm, RecruiterAction};
+    use crate::domains::ats::delivery::http::requests::{InterviewForm, RecruiterAction, RescheduleForm};
     use crate::domains::ats::{manage_interviews, ports};
     use crate::shared::tenancy::workspace::Workspace;
 
@@ -1195,6 +1252,21 @@ pub mod interviews {
                 )
             },
         )?;
+
+        Ok(Redirect::back().status(303))
+    }
+
+    pub async fn update(
+        workspace: Workspace,
+        Params(id): Params<u64>,
+        Valid(form): Valid<RescheduleForm>,
+    ) -> laravel::Result<Redirect> {
+        let asked = form.rescheduling();
+        let done = manage_interviews::reschedule(&ports(), &workspace.tenant, &workspace.user, id, asked).await?;
+        if let Err(refusal) = done {
+            super::refuse_pipeline(refusal)?;
+        }
+        inertia::flash("toast", "Jadwal wawancara diubah.")?;
 
         Ok(Redirect::back().status(303))
     }
@@ -1513,8 +1585,15 @@ pub mod offer_responses {
         Valid(form): Valid<OfferResponseForm>,
     ) -> laravel::Result<Redirect> {
         let outcome = form.outcome()?;
-        let done =
-            manage_offers::respond(&ports(), &workspace.tenant, &workspace.user, id, outcome, form.reason).await?;
+        let done = manage_offers::respond(
+            &ports(),
+            &workspace.tenant,
+            Some(&workspace.user),
+            id,
+            outcome,
+            form.reason,
+        )
+        .await?;
 
         super::offer_done(done, "Jawaban kandidat dicatat.")
     }
@@ -1551,5 +1630,969 @@ pub mod offer_letters {
             .or_abort(404)?;
 
         Ok(super::file(found))
+    }
+}
+
+/// The refusal of a conversion as a message under the field that can put it right. What no field can
+/// put right is said under `action`.
+fn refuse_conversion(refusal: ConversionRefusal) -> laravel::Result<()> {
+    use ConversionRefusal as Refusal;
+
+    let message = conversion_refusal(refusal);
+    match refusal {
+        Refusal::Unknown => laravel::abort_unless(false, 404),
+        Refusal::NoOffer => invalid!(confirm_no_offer => message),
+        Refusal::NumberTaken => invalid!(employee_number => message),
+        Refusal::EmailTaken => invalid!(email => message),
+        Refusal::NikTaken => invalid!(nik => message),
+        Refusal::NoEmployee => invalid!(employee_id => message),
+        Refusal::BadSalary => invalid!(salary => message),
+        _ => invalid!(action => message),
+    }
+}
+
+fn refuse_onboarding(refusal: OnboardingRefusal) -> laravel::Result<()> {
+    use OnboardingRefusal as Refusal;
+
+    match refusal {
+        Refusal::Unknown => laravel::abort_unless(false, 404),
+        Refusal::BadName => invalid!(name => "Isi nama templatnya, paling banyak 120 karakter."),
+        Refusal::BadItems => invalid!(items => "Isi 1 sampai 50 tugas."),
+        Refusal::BadTitle => invalid!(items => "Setiap tugas perlu judul, paling banyak 150 karakter."),
+        Refusal::BadDue => {
+            invalid!(items => "Tenggat paling awal 90 hari sebelum dan paling lambat 365 hari sesudah mulai.")
+        }
+        Refusal::BadDependency => invalid!(items => "Prasyarat menunjuk tugas yang tidak ada."),
+        Refusal::Circular => invalid!(items => "Prasyarat tugas tidak boleh melingkar."),
+        Refusal::BadDepartment => {
+            invalid!(department_id => "Departemen itu tidak ada, atau sudah punya templat sendiri.")
+        }
+        Refusal::BadOwner => {
+            invalid!(owner_employee_id => "Pilih karyawan yang boleh mengerjakan tugas onboarding.")
+        }
+        Refusal::Waiting => invalid!(action => "Selesaikan dulu tugas prasyaratnya."),
+        Refusal::NeedsEvidence => invalid!(file => "Unggah berkas bukti tugas ini."),
+        Refusal::BadFile => invalid!(file => "Bukti harus PDF, PNG, atau JPG."),
+        Refusal::FileTooLarge => invalid!(file => "Ukuran berkas paling besar 5 MB."),
+        Refusal::LongNote => invalid!(note => "Catatan paling banyak 500 karakter."),
+    }
+}
+
+/// What the person is to onboarding tasks, or `403` when they have no part in them.
+async fn worker(ports: &impl Ports, workspace: &Workspace) -> laravel::Result<Worker> {
+    let manages = workspace.can(permission::ATS_MANAGE).await?;
+    let works = workspace.can(permission::ONBOARDING_WORK).await?;
+    if !manages && !works {
+        workspace.authorize(permission::SELF_VIEW).await?;
+    }
+    let own = ports.staff().of_account(workspace.scope(), workspace.user.id).await?;
+
+    Ok(Worker {
+        employee_id: own.filter(|own| !own.status.has_left()).map(|own| own.id),
+        holds_work: works || manages,
+        manages,
+    })
+}
+
+/// Whether the amounts of pay on tasks are for this person to read.
+async fn sees_pay(workspace: &Workspace) -> laravel::Result<bool> {
+    Ok(workspace.can(permission::ATS_MANAGE).await? || workspace.can(permission::PAYROLL_MANAGE).await?)
+}
+
+pub mod conversions {
+    use laravel::inertia::{self, Page, props};
+    use laravel::prelude::*;
+    use laravel::validation::{Validate as _, invalid};
+
+    use crate::domains::ats::delivery::http::requests::ConversionForm;
+    use crate::domains::ats::delivery::http::responses::{
+        ConversionSubject, ConversionSuggestion, MatchView, conversion_refusal,
+    };
+    use crate::domains::ats::{Becoming, Converting, Ports as _, Rights, convert_candidate, ports};
+    use crate::domains::employees::{ContractEndProblem, EmployeeForm, EmployeeStatus, EmploymentType};
+    use crate::domains::organization::manage_structure;
+    use crate::shared::auth::access::permission;
+    use crate::shared::tenancy;
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn create(workspace: Workspace, Params(id): Params<u64>) -> laravel::Result<Page> {
+        workspace.authorize(permission::ATS_MANAGE).await?;
+        let (ports, scope) = (ports(), workspace.scope());
+        let preview = convert_candidate::preview(&ports, scope, id).await?.or_abort(404)?;
+        let departments = manage_structure::departments(ports.organization(), scope).await?;
+        let positions = manage_structure::positions(ports.organization(), scope).await?;
+        let requisition = preview.requisition;
+        let candidate = preview.candidate;
+        let offer = preview.offer;
+        let subject = ConversionSubject {
+            application_id: preview.application.id,
+            candidate_name: candidate.details.full_name.clone(),
+            has_cv: candidate.cv.is_some(),
+            requisition_id: requisition.id,
+            requisition_number: requisition.number.clone(),
+            requisition_title: requisition.details.title.clone(),
+        };
+        let suggestion = ConversionSuggestion {
+            full_name: candidate.details.full_name,
+            email: candidate.details.email,
+            phone: candidate.details.phone,
+            birth_date: candidate.details.birth_date.map(|day| day.to_string()),
+            department: departments
+                .iter()
+                .find(|one| Some(one.id) == requisition.details.department_id)
+                .map(|one| one.name.clone()),
+            position: offer
+                .as_ref()
+                .map_or(requisition.details.position_title.clone(), |offer| {
+                    offer.terms.job_title.clone()
+                }),
+            hire_date: offer.as_ref().map(|offer| offer.terms.start_date.to_string()),
+            salary: offer.as_ref().map(|offer| offer.terms.salary),
+        };
+        let can = serde_json::json!({
+            "create": workspace.can(permission::EMPLOYEES_CREATE).await?,
+            "link": workspace.can(permission::EMPLOYEES_VIEW).await?,
+            "sensitive": workspace.can(permission::EMPLOYEES_SENSITIVE).await?,
+            "payroll": workspace.can(permission::PAYROLL_MANAGE).await?,
+        });
+        // Who is on record is for those who may see employee records; the others are told only
+        // whether that person still works here.
+        let may_view = workspace.can(permission::EMPLOYEES_VIEW).await?;
+        let on_record = (!may_view && !preview.matches.is_empty()).then(|| {
+            let working = preview.matches.iter().any(|one| !one.employee.status.has_left());
+            if working { "working" } else { "former" }
+        });
+        let matches: Vec<MatchView> = preview
+            .matches
+            .into_iter()
+            .filter(|_| may_view)
+            .map(MatchView::from)
+            .collect();
+
+        Ok(inertia::render(
+            "ats/Conversion",
+            props! {
+                tenant => workspace.tenant.sso_tenant_id.clone(),
+                subject => subject,
+                suggestion => suggestion,
+                matches => matches,
+                on_record => on_record,
+                blocked => preview.blocked.map(conversion_refusal),
+                offer_accepted => offer.is_some(),
+                conversion_id => preview.conversion.map(|conversion| conversion.id),
+                departments => departments.into_iter().map(|one| one.name).collect::<Vec<_>>(),
+                positions => positions.into_iter().map(|one| one.title).collect::<Vec<_>>(),
+                today => tenancy::today().to_string(),
+                can => can,
+            },
+        ))
+    }
+
+    pub async fn store(
+        workspace: Workspace,
+        Params(id): Params<u64>,
+        Valid(form): Valid<ConversionForm>,
+    ) -> laravel::Result<Redirect> {
+        let needed = if form.mode == "link" {
+            permission::EMPLOYEES_VIEW
+        } else {
+            permission::EMPLOYEES_CREATE
+        };
+        workspace.authorize(needed).await?;
+        let rights = Rights {
+            payroll: workspace.can(permission::PAYROLL_MANAGE).await?,
+            sensitive: workspace.can(permission::EMPLOYEES_SENSITIVE).await?,
+        };
+        let command = Converting {
+            start_date: form.hire_date,
+            salary: form.salary,
+            record_salary: form.record_salary.unwrap_or_default(),
+            keep_cv: form.keep_cv.unwrap_or_default(),
+            confirm_no_offer: form.confirm_no_offer.unwrap_or_default(),
+            becoming: becoming(form).await?,
+        };
+        let ports = ports();
+        // Boxed: creating a record under this many nested transactions is deep for one thread's stack.
+        let run = convert_candidate::run(&ports, &workspace.tenant, &workspace.user, id, &command, rights);
+        let done = Box::pin(run).await?;
+        match done {
+            Ok(conversion) => {
+                inertia::flash("toast", "Kandidat menjadi karyawan. Tugas onboarding dibuat.")?;
+
+                Ok(Redirect::to(format!("/ats/onboarding/{}", conversion.id)).status(303))
+            }
+            Err(refusal) => {
+                super::refuse_conversion(refusal)?;
+
+                Ok(Redirect::back().status(303))
+            }
+        }
+    }
+
+    /// The new record is held to the same rules as one typed on the employee form.
+    async fn becoming(form: ConversionForm) -> laravel::Result<Becoming> {
+        if form.mode == "link" {
+            let Some(employee_id) = form.employee_id else {
+                invalid!(employee_id => "Pilih karyawan yang cocok dari daftar.");
+            };
+
+            return Ok(Becoming::Linked { employee_id });
+        }
+        let start = form.hire_date;
+        let record = EmployeeForm {
+            employee_number: form.employee_number.unwrap_or_default().trim().to_owned(),
+            full_name: form.full_name.unwrap_or_default().trim().to_owned(),
+            email: form
+                .email
+                .map(|email| email.trim().to_lowercase())
+                .filter(|email| !email.is_empty()),
+            phone: form.phone,
+            birth_date: form.birth_date,
+            gender: form.gender,
+            department: form.department,
+            position: form.position,
+            hire_date: Some(start),
+            status: EmployeeStatus::Active,
+            address: form.address,
+            reason: None,
+            effective_date: None,
+            employment_type: form.employment_type.clone(),
+            contract_end: form.contract_end,
+        };
+        record.validate().await?;
+        let Some(employment_type) = form.employment_type.as_deref().and_then(EmploymentType::parse) else {
+            invalid!(employment_type => "Pilih jenis hubungan kerja.");
+        };
+        match employment_type.contract_end_problem(start, form.contract_end) {
+            None => {}
+            Some(ContractEndProblem::Missing) => invalid!(contract_end => "Isi akhir kontrak untuk jenis ini."),
+            Some(ContractEndProblem::NotAllowed) => {
+                invalid!(contract_end => "Karyawan tetap tidak punya akhir kontrak.")
+            }
+            Some(ContractEndProblem::BeforeItStarts) => {
+                invalid!(contract_end => "Akhir kontrak tidak boleh sebelum tanggal mulai.")
+            }
+        }
+
+        Ok(Becoming::Created {
+            details: Box::new(record.details()),
+            employment_type,
+            contract_end: form.contract_end,
+            nik: form.nik,
+            confirm_former: form.confirm_former.unwrap_or_default(),
+        })
+    }
+}
+
+pub mod onboardings {
+    use laravel::inertia::{self, Page, props};
+    use laravel::prelude::*;
+
+    use crate::domains::ats::delivery::http::responses::{Assignee, OnboardingEmployeeView, ReadyView, TaskView};
+    use crate::domains::ats::{Ports as _, manage_onboarding, ports};
+    use crate::domains::employees::may_invite;
+    use crate::domains::organization::{People as _, Ports as _};
+    use crate::shared::auth::access::permission;
+    use crate::shared::tenancy;
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn index(workspace: Workspace) -> laravel::Result<Page> {
+        workspace.authorize(permission::ATS_MANAGE).await?;
+        let rows: Vec<ReadyView> = manage_onboarding::board(&ports(), workspace.scope())
+            .await?
+            .into_iter()
+            .map(ReadyView::from)
+            .collect();
+
+        Ok(inertia::render(
+            "ats/Onboarding",
+            props! {
+                tenant => workspace.tenant.sso_tenant_id.clone(),
+                rows => rows,
+                today => tenancy::today().to_string(),
+            },
+        ))
+    }
+
+    pub async fn show(workspace: Workspace, Params(id): Params<u64>) -> laravel::Result<Page> {
+        workspace.authorize(permission::ATS_MANAGE).await?;
+        let (ports, scope) = (ports(), workspace.scope());
+        let found = manage_onboarding::of_conversion(&ports, scope, id)
+            .await?
+            .or_abort(404)?;
+        let names = super::people_names(&ports, &workspace).await?;
+        let employee = found.employee;
+        let invitable = workspace.can(permission::EMPLOYEES_INVITE).await?
+            && may_invite(employee.status, employee.hire_date, tenancy::today());
+        let can = serde_json::json!({
+            "activate": OnboardingEmployeeView::from(&employee).waiting,
+            "invite": invitable,
+            "view_employee": workspace.can(permission::EMPLOYEES_VIEW).await?,
+            "payroll": workspace.can(permission::PAYROLL_MANAGE).await?,
+        });
+        let assignees: Vec<Assignee> = manage_onboarding::assignable(&ports, &workspace.tenant)
+            .await?
+            .into_iter()
+            .map(Assignee::from)
+            .collect();
+        // A manager's task may go to anyone working here.
+        let everyone: Vec<Assignee> = ports
+            .organization()
+            .people()
+            .all(scope)
+            .await?
+            .into_iter()
+            .filter(|person| person.here())
+            .map(Assignee::from)
+            .collect();
+        let tasks: Vec<TaskView> = found
+            .tasks
+            .into_iter()
+            .map(|one| TaskView::of(one, &names, true))
+            .collect();
+        let view = OnboardingEmployeeView::from(&employee);
+
+        Ok(inertia::render(
+            "ats/OnboardingEmployee",
+            props! {
+                tenant => workspace.tenant.sso_tenant_id.clone(),
+                conversion_id => found.conversion.id,
+                mode => found.conversion.mode,
+                start_date => found.conversion.start_date.to_string(),
+                employee => view,
+                access_state => found.access_state,
+                tasks => tasks,
+                assignees => assignees,
+                managers => everyone,
+                can => can,
+            },
+        ))
+    }
+}
+
+pub mod onboarding_activations {
+    use laravel::inertia;
+    use laravel::prelude::*;
+    use laravel::validation::invalid;
+
+    use crate::domains::ats::delivery::http::requests::OnboardingAction;
+    use crate::domains::ats::{manage_onboarding, ports};
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn store(
+        workspace: Workspace,
+        Params(id): Params<u64>,
+        Valid(_): Valid<OnboardingAction>,
+    ) -> laravel::Result<Redirect> {
+        match manage_onboarding::activate(&ports(), &workspace.tenant, &workspace.user, id).await? {
+            Ok(true) => inertia::flash("toast", "Karyawan diaktifkan mulai hari ini.")?,
+            Ok(false) => invalid!(action => "Karyawan ini tidak sedang menunggu tanggal mulai."),
+            Err(refusal) => super::refuse_onboarding(refusal)?,
+        }
+
+        Ok(Redirect::back().status(303))
+    }
+}
+
+pub mod onboarding_invitations {
+    use laravel::inertia;
+    use laravel::prelude::*;
+    use laravel::session::Session;
+    use laravel::validation::invalid;
+
+    use crate::domains::ats::delivery::http::requests::OnboardingAction;
+    use crate::domains::ats::{InviteRefusal, manage_onboarding, ports};
+    use crate::shared::auth::access::permission;
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn store(
+        workspace: Workspace,
+        session: Session,
+        Params(id): Params<u64>,
+        Valid(_): Valid<OnboardingAction>,
+    ) -> laravel::Result<Redirect> {
+        workspace.authorize(permission::EMPLOYEES_INVITE).await?;
+        let token = sso_sas::access_token(&session).await?;
+        let asked = manage_onboarding::invite(&ports(), &workspace.tenant, &workspace.user, token, id).await?;
+        match asked {
+            Ok(invitation) => {
+                if let Some(problem) = invitation.problem {
+                    invalid!(action => problem);
+                }
+                if invitation.invited == 0 {
+                    invalid!(action => "Undangan tidak terkirim. Periksa email karyawan ini di halamannya.");
+                }
+                inertia::flash("toast", "Undangan dikirim.")?;
+            }
+            Err(InviteRefusal::Unknown) => laravel::abort_unless(false, 404)?,
+            Err(InviteRefusal::NotYet) => {
+                invalid!(action => "Undangan dapat dikirim paling cepat seminggu sebelum hari pertama.");
+            }
+        }
+
+        Ok(Redirect::back().status(303))
+    }
+}
+
+pub mod onboarding_tasks {
+    use laravel::inertia::{self, Page, props};
+
+    use crate::domains::ats::delivery::http::responses::TaskView;
+    use crate::domains::ats::{manage_onboarding, ports};
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn index(workspace: Workspace) -> laravel::Result<Page> {
+        let ports = ports();
+        let worker = super::worker(&ports, &workspace).await?;
+        let listed = manage_onboarding::mine(&ports, workspace.scope(), &worker).await?;
+        let names = super::people_names(&ports, &workspace).await?;
+        let pay = super::sees_pay(&workspace).await?;
+        let tasks: Vec<TaskView> = listed.into_iter().map(|one| TaskView::of(one, &names, pay)).collect();
+
+        Ok(inertia::render(
+            "ats/OnboardingTasks",
+            props! {
+                tenant => workspace.tenant.sso_tenant_id.clone(),
+                tasks => tasks,
+                linked => worker.employee_id.is_some(),
+            },
+        ))
+    }
+}
+
+pub mod onboarding_task_owners {
+    use laravel::inertia;
+    use laravel::prelude::*;
+
+    use crate::domains::ats::delivery::http::requests::TaskOwnerForm;
+    use crate::domains::ats::{manage_onboarding, ports};
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn update(
+        workspace: Workspace,
+        Params(id): Params<u64>,
+        Valid(form): Valid<TaskOwnerForm>,
+    ) -> laravel::Result<Redirect> {
+        let done =
+            manage_onboarding::assign(&ports(), &workspace.tenant, &workspace.user, id, form.owner_employee_id).await?;
+        match done {
+            Ok(()) => inertia::flash("toast", "Penanggung jawab disimpan.")?,
+            Err(refusal) => super::refuse_onboarding(refusal)?,
+        }
+
+        Ok(Redirect::back().status(303))
+    }
+}
+
+pub mod onboarding_task_completions {
+    use laravel::inertia;
+    use laravel::prelude::*;
+
+    use crate::domains::ats::delivery::http::requests::TaskCompletionForm;
+    use crate::domains::ats::{Finishing, Upload, manage_onboarding, ports};
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn store(
+        workspace: Workspace,
+        Params(id): Params<u64>,
+        Valid(form): Valid<TaskCompletionForm>,
+    ) -> laravel::Result<Redirect> {
+        let ports = ports();
+        let worker = super::worker(&ports, &workspace).await?;
+        let evidence = match form.file {
+            Some(file) => Some(Upload {
+                name: file.client_name().to_owned(),
+                contents: file.bytes().await?.to_vec(),
+            }),
+            None => None,
+        };
+        let finishing = Finishing {
+            note: form.note,
+            evidence,
+        };
+        let done =
+            manage_onboarding::complete(&ports, &workspace.tenant, &workspace.user, &worker, id, finishing).await?;
+        match done {
+            Ok(()) => inertia::flash("toast", "Tugas ditandai selesai.")?,
+            Err(refusal) => super::refuse_onboarding(refusal)?,
+        }
+
+        Ok(Redirect::back().status(303))
+    }
+}
+
+pub mod onboarding_task_evidence {
+    use laravel::prelude::*;
+
+    use crate::domains::ats::{Download, manage_onboarding, ports};
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn show(workspace: Workspace, Params(id): Params<u64>) -> laravel::Result<Response> {
+        let ports = ports();
+        let worker = super::worker(&ports, &workspace).await?;
+        let found = manage_onboarding::evidence(&ports, &workspace.tenant, &workspace.user, &worker, id).await?;
+        let (file, contents) = match found {
+            Ok(found) => found,
+            Err(refusal) => {
+                super::refuse_onboarding(refusal)?;
+                return Err(laravel::abort_with(404, "Berkas tidak ada."));
+            }
+        };
+
+        Ok(super::file(Download {
+            name: file.name,
+            mime: file.mime,
+            contents,
+        }))
+    }
+}
+
+pub mod onboarding_templates {
+    use laravel::inertia::{self, Page, props};
+    use laravel::prelude::*;
+
+    use crate::domains::ats::delivery::http::requests::{OnboardingAction, TemplateForm};
+    use crate::domains::ats::delivery::http::responses::{Assignee, DepartmentOption, TemplateView};
+    use crate::domains::ats::{Ports as _, manage_onboarding, ports};
+    use crate::domains::organization::manage_structure;
+    use crate::shared::auth::access::permission;
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn index(workspace: Workspace) -> laravel::Result<Page> {
+        workspace.authorize(permission::ATS_MANAGE).await?;
+        let (ports, scope) = (ports(), workspace.scope());
+        let templates: Vec<TemplateView> = manage_onboarding::templates(&ports, scope)
+            .await?
+            .into_iter()
+            .map(TemplateView::from)
+            .collect();
+        let departments: Vec<DepartmentOption> = manage_structure::departments(ports.organization(), scope)
+            .await?
+            .into_iter()
+            .map(|one| DepartmentOption {
+                id: one.id,
+                name: one.name,
+            })
+            .collect();
+        let assignees: Vec<Assignee> = manage_onboarding::assignable(&ports, &workspace.tenant)
+            .await?
+            .into_iter()
+            .map(Assignee::from)
+            .collect();
+
+        Ok(inertia::render(
+            "ats/OnboardingTemplates",
+            props! {
+                tenant => workspace.tenant.sso_tenant_id.clone(),
+                templates => templates,
+                departments => departments,
+                assignees => assignees,
+            },
+        ))
+    }
+
+    pub async fn store(workspace: Workspace, Valid(form): Valid<TemplateForm>) -> laravel::Result<Redirect> {
+        let asked = form.templating()?;
+        match manage_onboarding::save_template(&ports(), &workspace.tenant, &workspace.user, asked).await? {
+            Ok(()) => inertia::flash("toast", "Templat disimpan.")?,
+            Err(refusal) => super::refuse_onboarding(refusal)?,
+        }
+
+        Ok(Redirect::back().status(303))
+    }
+
+    pub async fn destroy(
+        workspace: Workspace,
+        Params(id): Params<u64>,
+        Valid(_): Valid<OnboardingAction>,
+    ) -> laravel::Result<Redirect> {
+        match manage_onboarding::remove_template(&ports(), &workspace.tenant, &workspace.user, id).await? {
+            Ok(()) => inertia::flash("toast", "Templat dihapus.")?,
+            Err(refusal) => super::refuse_onboarding(refusal)?,
+        }
+
+        Ok(Redirect::back().status(303))
+    }
+}
+
+fn refuse_sourcing(refusal: SourcingRefusal) -> laravel::Result<()> {
+    use SourcingRefusal as Refusal;
+
+    match refusal {
+        Refusal::Unknown => laravel::abort_unless(false, 404),
+        Refusal::BadChannel => invalid!(channel => "Isi nama kanal, paling banyak 80 karakter."),
+        Refusal::BadLink => invalid!(link => "Tautan harus diawali http:// atau https://, tanpa spasi."),
+        Refusal::BadDate => invalid!(posted_on => "Tanggalnya tidak boleh di masa depan."),
+        Refusal::BadAmount => invalid!(amount => "Biaya antara Rp1 dan Rp1.000.000.000.000."),
+        Refusal::BadNote => invalid!(note => "Catatan paling banyak 200 karakter."),
+    }
+}
+
+/// The days a report looks at: the last twelve months unless asked otherwise.
+fn period(asked: PeriodQuery) -> Period {
+    let to = asked.to.unwrap_or_else(tenancy::today);
+    let from = asked.from.unwrap_or_else(|| a_year_before(to));
+    if from > to {
+        Period { from: to, to: from }
+    } else {
+        Period { from, to }
+    }
+}
+
+fn a_year_before(day: Date) -> Date {
+    day.checked_sub(12.months())
+        .and_then(|earlier| earlier.tomorrow())
+        .unwrap_or(day)
+}
+
+pub mod recruitment_reports {
+    use laravel::inertia::{self, Page, props};
+    use laravel::prelude::*;
+
+    use crate::domains::ats::delivery::http::requests::PeriodQuery;
+    use crate::domains::ats::delivery::http::responses::{FunnelView, ReportView, SourceCostView};
+    use crate::domains::ats::{ports, report_recruitment};
+    use crate::shared::auth::access::permission;
+    use crate::shared::tenancy;
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn index(workspace: Workspace, Query(asked): Query<PeriodQuery>) -> laravel::Result<Page> {
+        let manages = workspace.can(permission::ATS_MANAGE).await?;
+        if !manages {
+            workspace.authorize(permission::ATS_RECRUIT).await?;
+        }
+        let ports = ports();
+        let scope = workspace.scope();
+        let period = super::period(asked);
+        let funnel = report_recruitment::funnel(&ports, scope, period).await?;
+        let report = if manages {
+            Some(ReportView::from(
+                Box::pin(report_recruitment::overview(&ports, scope, period)).await?,
+            ))
+        } else {
+            None
+        };
+        let costs: Vec<SourceCostView> = report_recruitment::costs(&ports, scope)
+            .await?
+            .into_iter()
+            .map(SourceCostView::from)
+            .collect();
+
+        Ok(inertia::render(
+            "ats/Reports",
+            props! {
+                tenant => workspace.tenant.sso_tenant_id.clone(),
+                from => period.from.to_string(),
+                to => period.to.to_string(),
+                today => tenancy::today().to_string(),
+                funnel => FunnelView::from(funnel),
+                report => report,
+                costs => costs,
+            },
+        ))
+    }
+}
+
+pub mod recruitment_report_files {
+    use laravel::http::{Download, IntoResponse, header};
+    use laravel::prelude::*;
+
+    use crate::domains::ats::delivery::http::requests::PeriodQuery;
+    use crate::domains::ats::delivery::http::responses::{funnel_rows, report_rows};
+    use crate::domains::ats::{ports, report_recruitment};
+    use crate::shared::auth::access::permission;
+    use crate::shared::files::spreadsheet::csv_bytes;
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn show(
+        workspace: Workspace,
+        Params(section): Params<String>,
+        Query(asked): Query<PeriodQuery>,
+    ) -> laravel::Result<Response> {
+        // Those who recruit read the funnel; the rest is for whoever keeps recruitment.
+        let manages = workspace.can(permission::ATS_MANAGE).await?;
+        if !manages {
+            workspace.authorize(permission::ATS_RECRUIT).await?;
+            laravel::abort_unless(section == "funnel", 403)?;
+        }
+        let ports = ports();
+        let scope = workspace.scope();
+        let period = super::period(asked);
+        let rows = if section == "funnel" {
+            funnel_rows(&report_recruitment::funnel(&ports, scope, period).await?)
+        } else {
+            let report = Box::pin(report_recruitment::overview(&ports, scope, period)).await?;
+            report_rows(&section, &report).or_abort(404)?
+        };
+        let contents = csv_bytes(&rows)?;
+        report_recruitment::exported(&ports, &workspace.tenant, &workspace.user, &section, period).await?;
+
+        let name = format!("rekrutmen-{section}-{}_{}.csv", period.from, period.to);
+        let mut response = Download::new(name, contents).into_response();
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, header::HeaderValue::from_static("no-store"));
+
+        Ok(response)
+    }
+}
+
+pub mod source_costs {
+    use laravel::inertia;
+    use laravel::prelude::*;
+
+    use crate::domains::ats::delivery::http::requests::{RecruitmentAction, SourceCostForm};
+    use crate::domains::ats::{manage_sourcing, ports};
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn store(workspace: Workspace, Valid(form): Valid<SourceCostForm>) -> laravel::Result<Redirect> {
+        let asked = form.spending()?;
+        let done = manage_sourcing::spend(&ports(), &workspace.tenant, &workspace.user, asked).await?;
+        if let Err(refusal) = done {
+            // A cost has one date, under its own name on the form.
+            if refusal == crate::domains::ats::SourcingRefusal::BadDate {
+                laravel::validation::invalid!(spent_on => "Tanggal biaya tidak boleh di masa depan.");
+            }
+            super::refuse_sourcing(refusal)?;
+        }
+        inertia::flash("toast", "Biaya dicatat.")?;
+
+        Ok(Redirect::back().status(303))
+    }
+
+    pub async fn destroy(
+        workspace: Workspace,
+        Params(id): Params<u64>,
+        Valid(_): Valid<RecruitmentAction>,
+    ) -> laravel::Result<Redirect> {
+        let done = manage_sourcing::remove_cost(&ports(), &workspace.tenant, &workspace.user, id).await?;
+        if let Err(refusal) = done {
+            super::refuse_sourcing(refusal)?;
+        }
+        inertia::flash("toast", "Catatan biaya dihapus.")?;
+
+        Ok(Redirect::back().status(303))
+    }
+}
+
+pub mod requisition_channel_posts {
+    use laravel::inertia;
+    use laravel::prelude::*;
+
+    use crate::domains::ats::delivery::http::requests::{ChannelPostForm, RecruitmentAction};
+    use crate::domains::ats::{manage_sourcing, ports};
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn store(
+        workspace: Workspace,
+        Params(id): Params<u64>,
+        Valid(form): Valid<ChannelPostForm>,
+    ) -> laravel::Result<Redirect> {
+        let done = manage_sourcing::post(&ports(), &workspace.tenant, &workspace.user, id, form.posting()).await?;
+        if let Err(refusal) = done {
+            super::refuse_sourcing(refusal)?;
+        }
+        inertia::flash("toast", "Publikasi dicatat.")?;
+
+        Ok(Redirect::back().status(303))
+    }
+
+    pub async fn destroy(
+        workspace: Workspace,
+        Params((id, post)): Params<(u64, u64)>,
+        Valid(_): Valid<RecruitmentAction>,
+    ) -> laravel::Result<Redirect> {
+        let done = manage_sourcing::remove_post(&ports(), &workspace.tenant, &workspace.user, id, post).await?;
+        if let Err(refusal) = done {
+            super::refuse_sourcing(refusal)?;
+        }
+        inertia::flash("toast", "Catatan publikasi dihapus.")?;
+
+        Ok(Redirect::back().status(303))
+    }
+}
+
+pub mod requisition_closures {
+    use laravel::inertia;
+    use laravel::prelude::*;
+
+    use crate::domains::ats::delivery::http::requests::RecruitmentAction;
+    use crate::domains::ats::{manage_pipeline, ports};
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn store(
+        workspace: Workspace,
+        Params(id): Params<u64>,
+        Valid(_): Valid<RecruitmentAction>,
+    ) -> laravel::Result<Redirect> {
+        let done = manage_pipeline::end_remaining(&ports(), &workspace.tenant, &workspace.user, id).await?;
+        let ended = match done {
+            Ok(ended) => ended,
+            Err(refusal) => {
+                super::refuse_pipeline(refusal)?;
+
+                return Ok(Redirect::back().status(303));
+            }
+        };
+        let mut said = format!("{} lamaran diakhiri.", ended.ended);
+        if ended.left > 0 {
+            said.push_str(&format!(
+                " {} dibiarkan karena sudah diterima atau ada di tahap Hired.",
+                ended.left
+            ));
+        }
+        inertia::flash("toast", said)?;
+
+        Ok(Redirect::back().status(303))
+    }
+}
+
+pub mod candidate_data_requests {
+    use laravel::inertia;
+    use laravel::prelude::*;
+
+    use crate::domains::ats::delivery::http::requests::{DataRequestForm, RecruiterAction};
+    use crate::domains::ats::{manage_retention, ports};
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn store(
+        workspace: Workspace,
+        Params(id): Params<u64>,
+        Valid(form): Valid<DataRequestForm>,
+    ) -> laravel::Result<Redirect> {
+        let asked = form.requesting()?;
+        let done = manage_retention::record_request(&ports(), &workspace.tenant, &workspace.user, id, asked).await?;
+        if let Err(refusal) = done {
+            super::refuse_candidate(refusal)?;
+        }
+        inertia::flash("toast", "Permintaan dicatat.")?;
+
+        Ok(Redirect::back().status(303))
+    }
+
+    pub async fn destroy(
+        workspace: Workspace,
+        Params((id, asked)): Params<(u64, u64)>,
+        Valid(_): Valid<RecruiterAction>,
+    ) -> laravel::Result<Redirect> {
+        let done = manage_retention::cancel_request(&ports(), &workspace.tenant, &workspace.user, id, asked).await?;
+        if let Err(refusal) = done {
+            super::refuse_candidate(refusal)?;
+        }
+        inertia::flash("toast", "Permintaan dibatalkan.")?;
+
+        Ok(Redirect::back().status(303))
+    }
+}
+
+pub mod candidate_shared_cvs {
+    use laravel::inertia;
+    use laravel::prelude::*;
+
+    use crate::domains::ats::delivery::http::requests::{CvForm, RecruiterAction};
+    use crate::domains::ats::{manage_candidates, ports};
+    use crate::shared::auth::access::permission;
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn show(workspace: Workspace, Params(id): Params<u64>) -> laravel::Result<Response> {
+        workspace.authorize(permission::ATS_RECRUIT).await?;
+        let found = manage_candidates::download_shared_cv(&ports(), &workspace.tenant, &workspace.user, id)
+            .await?
+            .or_abort(404)?;
+
+        Ok(super::file(found))
+    }
+
+    pub async fn store(
+        workspace: Workspace,
+        Params(id): Params<u64>,
+        Valid(form): Valid<CvForm>,
+    ) -> laravel::Result<Redirect> {
+        let upload = form.upload().await?;
+        let kept =
+            manage_candidates::attach_shared_cv(&ports(), &workspace.tenant, &workspace.user, id, upload).await?;
+        if let Err(refusal) = kept {
+            super::refuse_candidate(refusal)?;
+        }
+        inertia::flash("toast", "CV tanpa kontak disimpan.")?;
+
+        Ok(Redirect::back().status(303))
+    }
+
+    pub async fn destroy(
+        workspace: Workspace,
+        Params(id): Params<u64>,
+        Valid(_): Valid<RecruiterAction>,
+    ) -> laravel::Result<Redirect> {
+        let done = manage_candidates::remove_shared_cv(&ports(), &workspace.tenant, &workspace.user, id).await?;
+        if let Err(refusal) = done {
+            super::refuse_candidate(refusal)?;
+        }
+        inertia::flash("toast", "CV tanpa kontak dihapus.")?;
+
+        Ok(Redirect::back().status(303))
+    }
+}
+
+pub mod application_shared_cvs {
+    use laravel::prelude::*;
+
+    use crate::domains::ats::{manage_interviews, ports};
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn show(workspace: Workspace, Params(id): Params<u64>) -> laravel::Result<Response> {
+        let ports = ports();
+        let looker = super::looker(&ports, &workspace).await?;
+        let found = manage_interviews::shared_cv(&ports, &workspace.tenant, &workspace.user, looker, id)
+            .await?
+            .or_abort(404)?;
+
+        Ok(super::file(found))
+    }
+}
+
+pub mod retention_settings {
+    use laravel::inertia::{self, Page, props};
+    use laravel::prelude::*;
+
+    use crate::domains::ats::delivery::http::requests::RetentionForm;
+    use crate::domains::ats::delivery::http::responses::WaitingRequest;
+    use crate::domains::ats::{MAX_RETENTION_MONTHS, RetentionRefusal, manage_retention, ports};
+    use crate::shared::auth::access::permission;
+    use crate::shared::tenancy::workspace::Workspace;
+
+    pub async fn show(workspace: Workspace) -> laravel::Result<Page> {
+        workspace.authorize(permission::ATS_MANAGE).await?;
+        let ports = ports();
+        let settings = manage_retention::settings(&ports, workspace.scope()).await?;
+        // Names are recruitment's to read; keeping the setting does not by itself show them.
+        let named = workspace.can(permission::ATS_RECRUIT).await?;
+        let waiting: Vec<WaitingRequest> = manage_retention::waiting(&ports, workspace.scope())
+            .await?
+            .into_iter()
+            .map(|(request, candidate)| WaitingRequest::of(request, &candidate, named))
+            .collect();
+
+        Ok(inertia::render(
+            "ats/Retention",
+            props! {
+                tenant => workspace.tenant.sso_tenant_id.clone(),
+                settings => serde_json::json!({ "months": settings.months, "mode": settings.mode.as_str() }),
+                max_months => MAX_RETENTION_MONTHS,
+                waiting => waiting,
+                can => serde_json::json!({ "open_candidates": named }),
+            },
+        ))
+    }
+
+    pub async fn update(workspace: Workspace, Valid(form): Valid<RetentionForm>) -> laravel::Result<Redirect> {
+        let asked = form.settings()?;
+        let saved = manage_retention::save_settings(&ports(), &workspace.tenant, &workspace.user, asked).await?;
+        if let Err(RetentionRefusal::BadMonths) = saved {
+            laravel::validation::invalid!(months => "Masa simpan 1 sampai 12 bulan.");
+        }
+        inertia::flash("toast", "Pengaturan retensi disimpan.")?;
+
+        Ok(Redirect::back().status(303))
     }
 }

@@ -85,6 +85,10 @@ impl Bell for BellNotices {
         self.tell_hr(tenant, subject, employee_id, except, key, title).await
     }
 
+    async fn forget(&self, tenant: &Tenant, prefix: &str) -> laravel::Result<()> {
+        notifications::forget(tenant, prefix).await
+    }
+
     async fn settled(&self, tenant: &Tenant, key: &str) -> laravel::Result<()> {
         notifications::settle(tenant, key).await
     }

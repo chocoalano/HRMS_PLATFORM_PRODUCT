@@ -1,4 +1,4 @@
-//! Who may score candidates, and their bells.
+//! Who may score candidates and do onboarding work, and their bells.
 
 use std::collections::HashSet;
 
@@ -17,6 +17,28 @@ impl Team for BellTeam {
             .await?
             .into_iter()
             .map(|holder| holder.user.id)
+            .collect())
+    }
+
+    async fn workers(&self, tenant: &Tenant) -> laravel::Result<HashSet<u64>> {
+        let mut workers = HashSet::new();
+        for right in [permission::ONBOARDING_WORK, permission::ATS_MANAGE] {
+            workers.extend(
+                access::holders_anywhere(tenant, right)
+                    .await?
+                    .into_iter()
+                    .map(|holder| holder.user.id),
+            );
+        }
+
+        Ok(workers)
+    }
+
+    async fn keepers(&self, tenant: &Tenant) -> laravel::Result<Vec<String>> {
+        Ok(access::holders(tenant, permission::ATS_MANAGE)
+            .await?
+            .into_iter()
+            .map(|user| user.sub)
             .collect())
     }
 
@@ -48,5 +70,13 @@ impl Team for BellTeam {
 
     async fn settle(&self, tenant: &Tenant, key: &str) -> laravel::Result<()> {
         notifications::settle(tenant, key).await
+    }
+
+    async fn settle_under(&self, tenant: &Tenant, key: &str) -> laravel::Result<()> {
+        notifications::settle_under(tenant, key).await
+    }
+
+    async fn forget(&self, tenant: &Tenant, prefix: &str) -> laravel::Result<()> {
+        notifications::forget(tenant, prefix).await
     }
 }

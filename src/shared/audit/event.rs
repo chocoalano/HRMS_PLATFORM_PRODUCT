@@ -25,6 +25,10 @@ pub struct AuditEvent {
     /// Keyed fingerprints of the record before and after the change.
     pub before_hash: Option<String>,
     pub after_hash: Option<String>,
+    /// What the one who looked at, or took, confidential data said it was for. Empty where the access
+    /// does not ask.
+    #[default]
+    pub purpose: Option<String>,
     #[default]
     pub created_at: Timestamp,
 

@@ -176,9 +176,9 @@ const guide = {
                         <p class="mt-2 text-muted-foreground">
                             Tanggal ditulis YYYY-MM-DD. <code class="font-mono text-xs">gender</code> diisi male atau
                             female. <code class="font-mono text-xs">status</code> diisi active, inactive, terminated,
-                            atau resigned; bila kosong, dianggap active. Kolom
-                            <code class="font-mono text-xs">employment_type</code> (boleh tidak ada) diisi permanent,
-                            contract, probation, intern, atau freelance, dan
+                            resigned, atau incoming (belum mulai, dengan tanggal masuk hari ini atau sesudahnya); bila
+                            kosong, dianggap active. Kolom <code class="font-mono text-xs">employment_type</code> (boleh
+                            tidak ada) diisi permanent, contract, probation, intern, atau freelance, dan
                             <code class="font-mono text-xs">contract_end</code> wajib untuk contract, probation, dan
                             intern.
                         </p>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Link } from '@inertiajs/vue3';
-import { CalendarPlusIcon, UserRoundIcon } from '@lucide/vue';
+import { CalendarPlusIcon, DownloadIcon, ListChecksIcon, UserRoundCheckIcon, UserRoundIcon } from '@lucide/vue';
 import { computed, ref } from 'vue';
 
 import Notice from '@/shared/components/feedback/Notice.vue';
@@ -9,6 +9,7 @@ import { Badge } from '@/shared/components/ui/badge';
 import { Button } from '@/shared/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader } from '@/shared/components/ui/card';
 import { candidateRoutes } from '../../api/candidates';
+import { onboardingRoutes } from '../../api/onboarding';
 import { pipelineRoutes } from '../../api/pipeline';
 import ApplicationMenu from '../../components/ApplicationMenu.vue';
 import InterviewDialog from '../../components/InterviewDialog.vue';
@@ -51,6 +52,8 @@ const props = defineProps<{
     /** Both null for whoever may not know what is paid, such as an evaluator. */
     offers: Offer[] | null;
     offering: OfferPanel | null;
+    /** For recruitment's keeper, from the hired stage; `id` is set once they are an employee. */
+    conversion?: { id: number | null } | null;
 }>();
 
 const scheduling = ref(false);
@@ -98,11 +101,15 @@ const guide = computed(() => ({
                   'Jadwalkan wawancara, lalu unduh undangan .ics dan kirim sendiri dari kalender Anda bila perlu.',
               ]
             : ['Halaman ini hanya berisi yang Anda perlukan untuk mewawancarai; kontak kandidat tidak ditampilkan.']),
+        ...(props.candidate.shared_cv ? ['CV tanpa kontak bisa diunduh di atas. Setiap unduhan tercatat.'] : []),
         ...(props.offers
             ? [
                   'Buat offer dari templat surat. Gaji di atas maksimum permintaan harus disetujui dulu.',
                   'Setelah dikirim, unduh PDF-nya, teruskan sendiri ke kandidat, lalu catat jawabannya.',
               ]
+            : []),
+        ...(props.conversion && props.conversion.id === null
+            ? ['Kandidat sudah di tahap Hired. Tombol Jadikan karyawan membuat data karyawan dan tugas onboarding.']
             : []),
         'Penilaian dikirim sekali dan tidak bisa diubah.',
     ],
@@ -117,6 +124,12 @@ const guide = computed(() => ({
         :back="back"
     >
         <template #actions>
+            <Button v-if="candidate.shared_cv" as-child variant="outline">
+                <a :href="pipelineRoutes.sharedCv(application.id)" download>
+                    <DownloadIcon aria-hidden="true" />
+                    CV tanpa kontak
+                </a>
+            </Button>
             <Button v-if="candidate.id !== null" as-child variant="outline">
                 <Link :href="candidateRoutes.candidate(candidate.id)">
                     <UserRoundIcon aria-hidden="true" />
@@ -134,6 +147,18 @@ const guide = computed(() => ({
                 @move="(stage) => move(movable, stage)"
                 @withdraw="withdraw(movable)"
             />
+            <Button v-if="conversion && conversion.id === null" as-child>
+                <Link :href="onboardingRoutes.conversion(application.id)">
+                    <UserRoundCheckIcon aria-hidden="true" />
+                    Jadikan karyawan
+                </Link>
+            </Button>
+            <Button v-else-if="conversion && conversion.id !== null" as-child variant="outline">
+                <Link :href="onboardingRoutes.employee(conversion.id)">
+                    <ListChecksIcon aria-hidden="true" />
+                    Onboarding
+                </Link>
+            </Button>
             <Button v-if="can.schedule" @click="scheduling = true">
                 <CalendarPlusIcon aria-hidden="true" />
                 Jadwalkan wawancara

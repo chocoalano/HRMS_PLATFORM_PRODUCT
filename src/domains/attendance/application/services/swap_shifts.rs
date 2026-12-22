@@ -78,7 +78,7 @@ impl Clocks {
 /// hands.
 fn colleague_of(me: &Person, other: &Person) -> bool {
     other.id != me.id
-        && !other.has_left
+        && other.here()
         && other.user_id.is_some()
         && me
             .department
@@ -90,7 +90,7 @@ fn colleague_of(me: &Person, other: &Person) -> bool {
 async fn person(ports: &impl Ports, scope: TenantScope, actor: &User) -> laravel::Result<Option<Person>> {
     let me = manage_delegations::person_of(ports.organization(), scope, actor.id).await?;
 
-    Ok(me.filter(|person| !person.has_left))
+    Ok(me.filter(Person::here))
 }
 
 /// The shift of that side, if it is still that person's and has not begun.

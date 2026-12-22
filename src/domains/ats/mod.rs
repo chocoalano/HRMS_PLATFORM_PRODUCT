@@ -22,12 +22,18 @@ mod application {
     pub mod ports;
 
     pub mod services {
+        pub mod convert_candidate;
         pub mod import_candidates;
         pub mod manage_candidates;
         pub mod manage_interviews;
         pub mod manage_offers;
+        pub mod manage_onboarding;
         pub mod manage_pipeline;
         pub mod manage_requisitions;
+        pub mod manage_retention;
+        pub mod manage_sourcing;
+        pub mod report_recruitment;
+        pub mod share_figures;
     }
 }
 
@@ -38,14 +44,22 @@ mod domain {
     mod events;
     mod interview;
     mod offer;
+    mod onboarding;
     mod pipeline;
     pub mod policies;
+    pub mod report;
     pub mod repositories;
     mod requisition;
+    mod retention;
+    mod sourcing;
 
     pub use calendar::{Invite, calendar_file};
-    pub use interview::{Criterion, Interview, NewInterview, NewScorecard, Score, Scorecard, Viewer};
+    pub use interview::{Criterion, Interview, Moved, NewInterview, NewScorecard, Score, Scorecard, Viewer};
     pub use offer::{NewOffer, Offer, OfferStamp, OfferStatus, OfferTerms};
+    pub use onboarding::{
+        Completion, Conversion, ConversionMode, EmployeeContact, NewConversion, NewTask, Readiness, SameAs, Task,
+        TaskEvidence, TaskGroup, TaskKind, TaskNotice, TaskStatus, Template, TemplateItem,
+    };
     pub use pipeline::{
         Application, ApplicationStatus, HistoryEvent, NewApplication, NewStageChange, Stage, StageChange, StageKind,
     };
@@ -54,7 +68,10 @@ mod domain {
         Candidate, CandidateDetails, CandidateFilter, CandidateSource, CandidateStatus, Consent, ConsentMethod,
         ConsentTerm, Cv, Evidence, Identity, Match, NewCandidate, NewConsent, Search,
     };
-    pub use errors::{CandidateRefusal, OfferRefusal, PipelineRefusal, RequisitionRefusal};
+    pub use errors::{
+        CandidateRefusal, ConversionRefusal, OfferRefusal, OnboardingRefusal, PipelineRefusal, RequisitionRefusal,
+        RetentionRefusal, SourcingRefusal,
+    };
     pub use events::{
         APPLICATION_ADDED, APPLICATION_MOVED, APPLICATION_WITHDRAWN, INTERVIEW_CANCELLED, INTERVIEW_SCHEDULED,
         SCORECARD_SUBMITTED, STAGES_CHANGED,
@@ -64,6 +81,8 @@ mod domain {
         CONSENT_RECORDED, CREATED, CV_UPLOADED, FILLED, HEADCOUNT_CHANGED, HELD, OPENED, REJECTED, RESUMED, SUBMITTED,
         TALENT_POOL_CHANGED,
     };
+    pub use events::{CANDIDATE_CONVERTED, ONBOARDING_TASK_DONE};
+    pub use events::{CANDIDATE_REMOVED, DATA_REQUEST_CANCELLED, DATA_REQUESTED, INTERVIEW_RESCHEDULED};
     pub use events::{
         OFFER_ACCEPTED, OFFER_APPROVED, OFFER_CREATED, OFFER_DECLINED, OFFER_EXPIRED, OFFER_NO_RESPONSE,
         OFFER_REJECTED, OFFER_SENT, OFFER_SUBMITTED, OFFER_UPDATED, OFFER_WITHDRAWN,
@@ -78,55 +97,99 @@ mod domain {
         stage_name, standing, takes_over, visible_scores, weighted_score,
     };
     pub use policies::{
+        DUE_DAYS, MAX_TEMPLATE_ITEMS, default_template, due_date, due_notice, may_complete, may_work, readiness,
+        same_person, seat_free, starts_later, takes_hires, validate_template, waiting_on,
+    };
+    pub use policies::{
+        MAX_COST, TERM_BOUND_VERSION, channel_link, channel_name, kept_until, removal_due, source_cost, valid_months,
+    };
+    pub use policies::{
         OfferAction, REMIND_DAYS, needs_approval, next_offer_status, offer_lapsed, reminder_due, stays_on_merge,
         validate_offer,
     };
     pub use requisition::{Details, HiringReason, NewRequisition, Reach, Requisition, RequisitionStatus, Stamp};
+    pub use retention::{
+        DataRequest, DataRequestKind, Held, MAX_RETENTION_MONTHS, NewDataRequest, Removal, RetentionMode,
+        RetentionSettings,
+    };
+    pub use sourcing::{ChannelPost, NewChannelPost, NewSourceCost, SourceCost};
 }
 
 mod infrastructure {
     pub mod bell_team;
     pub mod employee_letters;
+    pub mod employee_records;
     pub mod encrypted_disk;
     pub mod mappers;
+    pub mod offer_signatures;
+    pub mod payroll_salaries;
     pub mod postgres_candidate_repository;
     pub mod postgres_interview_repository;
     pub mod postgres_offer_repository;
+    pub mod postgres_onboarding_repository;
     pub mod postgres_pipeline_repository;
     pub mod postgres_requisition_repository;
+    pub mod postgres_retention_repository;
+    pub mod postgres_sourcing_repository;
     pub mod records;
+    pub mod seat_returns;
     pub mod tenant_journal;
 }
 
 use infrastructure::bell_team::BellTeam;
 use infrastructure::employee_letters::EmployeeLetters;
+use infrastructure::employee_records::EmployeeRecords;
 use infrastructure::encrypted_disk::EncryptedDisk;
+use infrastructure::payroll_salaries::PayrollSalaries;
 use infrastructure::postgres_candidate_repository::PostgresCandidateRepository;
 use infrastructure::postgres_interview_repository::PostgresInterviewRepository;
 use infrastructure::postgres_offer_repository::PostgresOfferRepository;
+use infrastructure::postgres_onboarding_repository::PostgresOnboardingRepository;
 use infrastructure::postgres_pipeline_repository::PostgresPipelineRepository;
 use infrastructure::postgres_requisition_repository::PostgresRequisitionRepository;
+use infrastructure::postgres_retention_repository::PostgresRetentionRepository;
+use infrastructure::postgres_sourcing_repository::PostgresSourcingRepository;
 use infrastructure::tenant_journal::TenantJournal;
 
 use crate::domains::approvals::ApprovalPorts;
 use crate::domains::organization::OrganizationPorts;
 
-pub use application::commands::{CANDIDATE_FIELDS, Consenting, Drafting, Move, Outcome, Registration, Upload, Writing};
-pub use application::ports::{Journal, Letters, Ports, Team, Vault};
+pub use infrastructure::offer_signatures::OfferSignatures;
+pub use infrastructure::seat_returns::SeatReturns;
+
+pub use application::commands::{
+    Becoming, CANDIDATE_FIELDS, Consenting, Converting, Drafting, Move, Outcome, Posting, Registration, Requesting,
+    Rights, Spending, Templating, Upload, Writing,
+};
+pub use application::ports::{Journal, Letters, Ports, Staff, Team, Vault, Wages};
+pub use application::services::convert_candidate;
+pub use application::services::convert_candidate::{Matched, Preview};
 pub use application::services::import_candidates;
 pub use application::services::manage_candidates;
 pub use application::services::manage_candidates::Download;
 pub use application::services::manage_interviews;
-pub use application::services::manage_interviews::{Looker, Scheduling, Submitting};
+pub use application::services::manage_interviews::{Looker, Rescheduling, Scheduling, Submitting};
 pub use application::services::manage_offers;
 pub use application::services::manage_offers::{OfferFile, Seats, Version};
+pub use application::services::manage_onboarding;
+pub use application::services::manage_onboarding::{
+    Finishing, InviteRefusal, Listed, MAX_EVIDENCE_BYTES, Onboarding, Ready, Worker,
+};
 pub use application::services::manage_pipeline;
-pub use application::services::manage_pipeline::{Moving, StageEdit};
+pub use application::services::manage_pipeline::{Ended, Moving, StageEdit};
 pub use application::services::manage_requisitions;
 pub use application::services::manage_requisitions::Refused;
+pub use application::services::manage_retention;
+pub use application::services::manage_retention::{Keeping, Removed};
+pub use application::services::manage_sourcing;
+pub use application::services::report_recruitment;
+pub use application::services::report_recruitment::{Funnel, Period, Report};
+pub use application::services::share_figures;
 
+pub use domain::report;
 pub use domain::repositories::{
-    CandidateRepository, InterviewRepository, OfferRepository, PipelineRepository, RequisitionRepository,
+    CandidateRepository, InterviewRepository, OfferRepository, OnboardingRepository, PipelineRepository,
+    RequisitionRepository, RetentionRepository, SourcingRepository,
 };
 pub use domain::{
     Action, Details, HiringReason, MAX_HEADCOUNT, MAX_SALARY, NewRequisition, Reach, Requisition, RequisitionRefusal,
@@ -145,9 +208,32 @@ pub use domain::{
     consent_expiry, download_name, duplicate_of, file_type, normalize_email, normalize_phone, prepare,
 };
 pub use domain::{
+    ChannelPost, DataRequest, DataRequestKind, Held, MAX_COST, MAX_RETENTION_MONTHS, Moved, Removal, RetentionMode,
+    RetentionRefusal, RetentionSettings, SourceCost, SourcingRefusal, TERM_BOUND_VERSION, channel_link, channel_name,
+    kept_until, removal_due, source_cost, valid_months,
+};
+pub use domain::{
+    Completion, Conversion, ConversionMode, ConversionRefusal, DUE_DAYS, EmployeeContact, MAX_TEMPLATE_ITEMS,
+    NewConversion, NewTask, OnboardingRefusal, Readiness, SameAs, Task, TaskEvidence, TaskGroup, TaskKind, TaskNotice,
+    TaskStatus, Template, TemplateItem, default_template, due_date, due_notice, may_complete, may_work, readiness,
+    same_person, seat_free, starts_later, takes_hires, validate_template, waiting_on,
+};
+pub use domain::{
     NewOffer, Offer, OfferAction, OfferRefusal, OfferStamp, OfferStatus, OfferTerms, REMIND_DAYS, needs_approval,
     next_offer_status, offer_lapsed, reminder_due, stays_on_merge, validate_offer,
 };
+
+/// The tables, for tests that set rows up or look at them. The application goes through the
+/// repositories.
+#[cfg(test)]
+pub mod records {
+    pub use super::infrastructure::records::{
+        AtsApplication as Application, AtsCandidate as Candidate, AtsConsent as Consent, AtsConversion as Conversion,
+        AtsDataRequest as DataRequest, AtsInterview as Interview, AtsOffer as Offer,
+        AtsOnboardingTask as OnboardingTask, AtsRequisition as Requisition, AtsScorecard as Scorecard,
+        AtsStageChange as StageChange,
+    };
+}
 
 /// The ports the use cases work through: the tenant's database and the other domains'.
 pub fn ports() -> impl Ports {
@@ -157,6 +243,11 @@ pub fn ports() -> impl Ports {
         pipeline: PostgresPipelineRepository,
         interviews: PostgresInterviewRepository,
         offers: PostgresOfferRepository,
+        onboarding: PostgresOnboardingRepository,
+        retention: PostgresRetentionRepository,
+        sourcing: PostgresSourcingRepository,
+        staff: EmployeeRecords,
+        wages: PayrollSalaries,
         letters: EmployeeLetters,
         team: BellTeam,
         vault: EncryptedDisk,
@@ -172,6 +263,11 @@ struct Wired {
     pipeline: PostgresPipelineRepository,
     interviews: PostgresInterviewRepository,
     offers: PostgresOfferRepository,
+    onboarding: PostgresOnboardingRepository,
+    retention: PostgresRetentionRepository,
+    sourcing: PostgresSourcingRepository,
+    staff: EmployeeRecords,
+    wages: PayrollSalaries,
     letters: EmployeeLetters,
     team: BellTeam,
     vault: EncryptedDisk,
@@ -186,6 +282,11 @@ impl Ports for Wired {
     type Pipeline = PostgresPipelineRepository;
     type Interviews = PostgresInterviewRepository;
     type Offers = PostgresOfferRepository;
+    type Onboarding = PostgresOnboardingRepository;
+    type Retention = PostgresRetentionRepository;
+    type Sourcing = PostgresSourcingRepository;
+    type Staff = EmployeeRecords;
+    type Wages = PayrollSalaries;
     type Letters = EmployeeLetters;
     type Team = BellTeam;
     type Vault = EncryptedDisk;
@@ -209,6 +310,26 @@ impl Ports for Wired {
 
     fn offers(&self) -> &Self::Offers {
         &self.offers
+    }
+
+    fn onboarding(&self) -> &Self::Onboarding {
+        &self.onboarding
+    }
+
+    fn retention(&self) -> &Self::Retention {
+        &self.retention
+    }
+
+    fn sourcing(&self) -> &Self::Sourcing {
+        &self.sourcing
+    }
+
+    fn staff(&self) -> &Self::Staff {
+        &self.staff
+    }
+
+    fn wages(&self) -> &Self::Wages {
+        &self.wages
     }
 
     fn letters(&self) -> &Self::Letters {
@@ -240,12 +361,21 @@ impl Ports for Wired {
 mod tests {
     mod candidate_flow_tests;
     mod candidate_policy_tests;
+    mod conversion_flow_tests;
     mod flow_tests;
     mod offer_flow_tests;
     mod offer_policy_tests;
+    mod offer_signature_tests;
+    mod onboarding_flow_tests;
+    mod onboarding_policy_tests;
     mod pipeline_flow_tests;
     mod pipeline_policy_tests;
     mod policy_tests;
+    mod reporting_flow_tests;
+    mod reporting_policy_tests;
     mod repository_tests;
+    mod retention_flow_tests;
+    mod retention_policy_tests;
     mod service_tests;
+    mod share_figures_tests;
 }

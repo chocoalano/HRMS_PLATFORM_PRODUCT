@@ -104,7 +104,7 @@ pub async fn run(ports: &impl Ports, scope: TenantScope, manages: &[Subject]) ->
         let holder = turn.approver_id.filter(|id| {
             by_id
                 .get(id)
-                .is_some_and(|person| person.user_id.is_some() && !person.has_left)
+                .is_some_and(|person| person.user_id.is_some() && person.here())
         });
         if holder.is_none() && turn.pool.is_none() {
             unowned.push(Asked {

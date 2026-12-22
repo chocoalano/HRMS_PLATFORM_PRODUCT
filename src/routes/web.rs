@@ -1,7 +1,8 @@
 use laravel::auth::Authenticate;
-use laravel::http::middleware::CacheHeaders;
+use laravel::http::middleware::{CacheHeaders, LimitUploads, Timeout};
 use laravel::prelude::*;
 use laravel::routing::resource;
+use laravel::time::ToSpan;
 use sso_sas::Verify;
 
 use crate::domains::analytics::delivery::http::handlers::dashboards;
@@ -9,12 +10,15 @@ use crate::domains::approvals::delivery::http::handlers::{
     approval_limits, approval_reports, approval_rules, approvals as approval_inbox,
 };
 use crate::domains::ats::delivery::http::handlers::{
-    application_moves, application_offers, application_withdrawals, applications, candidate_consent_evidence,
-    candidate_consents, candidate_cvs, candidate_import_templates, candidate_imports, candidate_merges,
-    candidate_searches, candidate_talent_pool, candidates, interview_calendars, interviews, my_interviews,
-    offer_decisions, offer_dispatches, offer_letters, offer_responses, offer_submissions, offer_withdrawals, offers,
-    pipeline_stage_orders, pipeline_stages, pipelines, requisition_decisions, requisition_status,
-    requisition_submissions, requisitions, scorecards, talent_pool,
+    application_moves, application_offers, application_shared_cvs, application_withdrawals, applications,
+    candidate_consent_evidence, candidate_consents, candidate_cvs, candidate_data_requests, candidate_import_templates,
+    candidate_imports, candidate_merges, candidate_searches, candidate_shared_cvs, candidate_talent_pool, candidates,
+    conversions, interview_calendars, interviews, my_interviews, offer_decisions, offer_dispatches, offer_letters,
+    offer_responses, offer_submissions, offer_withdrawals, offers, onboarding_activations, onboarding_invitations,
+    onboarding_task_completions, onboarding_task_evidence, onboarding_task_owners, onboarding_tasks,
+    onboarding_templates, onboardings, pipeline_stage_orders, pipeline_stages, pipelines, recruitment_report_files,
+    recruitment_reports, requisition_channel_posts, requisition_closures, requisition_decisions, requisition_status,
+    requisition_submissions, requisitions, retention_settings, scorecards, source_costs, talent_pool,
 };
 use crate::domains::attendance::delivery::http::handlers::{
     approvals, attendance, clock_ins, clock_outs, company_networks, correction_evidence, corrections, faces, holidays,
@@ -49,6 +53,12 @@ use crate::domains::leave::delivery::http::handlers::{
     time_off, time_off_admin, time_off_attachments, time_off_calendar, time_off_collective_days, time_off_decisions,
     time_off_grants, time_off_requests, time_off_types,
 };
+use crate::domains::lms::delivery::http::handlers::{
+    assignment_rules, certificate_files, certificates, chapter_positions, chapters, course_archivals,
+    course_publications, course_quizzes, course_settings, course_versions, courses, enrollments, extra_attempts,
+    heartbeats, learning, learning_reports, lesson_completions, lesson_files, lesson_positions, lessons, my_learning,
+    question_archivals, questions, quiz, quiz_attempts, quiz_submissions, version_moves,
+};
 use crate::domains::organization::delivery::http::handlers::{
     announcement_attachments, announcement_publications, announcement_reads, announcement_votes, announcements,
 };
@@ -64,6 +74,13 @@ use crate::domains::payroll::delivery::http::handlers::{
     payroll_export_files, payroll_exports, payroll_locks, payroll_reconciliation_files, payroll_reconciliations,
     payroll_reopenings, payroll_report_files, payroll_reports, payroll_salaries, payroll_settings,
     payroll_unsent_deliveries, payroll_withholding_files, payroll_withholdings, payslips,
+};
+use crate::domains::performance::delivery::http::handlers::{
+    action_item_statuses, action_items, calibration, checkin_evidence, checkins, committee_members, competencies,
+    cycle_advancements, cycle_competencies, cycle_participants, cycle_results, cycles, feedback, goals, kudos,
+    meeting_statuses, my_goals, my_result, my_reviews, nine_box, one_on_ones, peer_proposals, performance_reports,
+    plan_decisions, plan_submissions, potentials, private_notes, result_acknowledgements, review_submissions, reviews,
+    team_goals,
 };
 use crate::domains::reimbursement::delivery::http::handlers::{
     reimbursement_categories, reimbursement_claims, reimbursement_decisions, reimbursement_payments,
@@ -303,6 +320,7 @@ pub fn routes(route: &mut Router) {
                 application_withdrawals::store,
             );
             route.post("/ats/applications/{application}/interviews", interviews::store);
+            route.put("/ats/interviews/{interview}", interviews::update);
             route.delete("/ats/interviews/{interview}", interviews::destroy);
             route.get("/ats/interviews/{interview}/calendar", interview_calendars::show);
             route.post("/ats/interviews/{interview}/scorecard", scorecards::store);
@@ -316,6 +334,52 @@ pub fn routes(route: &mut Router) {
             route.post("/ats/offers/{offer}/response", offer_responses::store);
             route.post("/ats/offers/{offer}/withdrawal", offer_withdrawals::store);
             route.get("/ats/offers/{offer}/letter", offer_letters::show);
+            route.get("/ats/applications/{application}/conversion", conversions::create);
+            route.post("/ats/applications/{application}/conversion", conversions::store);
+            route.get("/ats/onboarding", onboardings::index);
+            route.get("/ats/onboarding/{conversion}", onboardings::show);
+            route.post("/ats/onboarding/{conversion}/activation", onboarding_activations::store);
+            route.post("/ats/onboarding/{conversion}/invitation", onboarding_invitations::store);
+            route.get("/ats/onboarding-tasks", onboarding_tasks::index);
+            route.put("/ats/onboarding-tasks/{task}/owner", onboarding_task_owners::update);
+            route.post(
+                "/ats/onboarding-tasks/{task}/completion",
+                onboarding_task_completions::store,
+            );
+            route.get("/ats/onboarding-tasks/{task}/evidence", onboarding_task_evidence::show);
+            route.get("/ats/onboarding-templates", onboarding_templates::index);
+            route.post("/ats/onboarding-templates", onboarding_templates::store);
+            route.delete("/ats/onboarding-templates/{template}", onboarding_templates::destroy);
+            route.get("/ats/reports", recruitment_reports::index);
+            route.get("/ats/report-files/{section}", recruitment_report_files::show);
+            route.post("/ats/source-costs", source_costs::store);
+            route.delete("/ats/source-costs/{cost}", source_costs::destroy);
+            route.get("/ats/retention-settings", retention_settings::show);
+            route.put("/ats/retention-settings", retention_settings::update);
+            route.post(
+                "/ats/candidates/{candidate}/data-requests",
+                candidate_data_requests::store,
+            );
+            route.delete(
+                "/ats/candidates/{candidate}/data-requests/{request}",
+                candidate_data_requests::destroy,
+            );
+            route.get("/ats/candidates/{candidate}/shared-cv", candidate_shared_cvs::show);
+            route.post("/ats/candidates/{candidate}/shared-cv", candidate_shared_cvs::store);
+            route.delete("/ats/candidates/{candidate}/shared-cv", candidate_shared_cvs::destroy);
+            route.get(
+                "/ats/applications/{application}/shared-cv",
+                application_shared_cvs::show,
+            );
+            route.post(
+                "/ats/requisitions/{requisition}/channel-posts",
+                requisition_channel_posts::store,
+            );
+            route.delete(
+                "/ats/requisitions/{requisition}/channel-posts/{post}",
+                requisition_channel_posts::destroy,
+            );
+            route.post("/ats/requisitions/{requisition}/closures", requisition_closures::store);
 
             route.get("/earned-wage", earned_wages::index);
             route.post("/earned-wage/consents", earned_wage_consents::store);
@@ -469,6 +533,132 @@ pub fn routes(route: &mut Router) {
             route.get("/profile-changes/{change}/evidence", profile_change_evidence::show);
             route.post("/profile-changes/{change}/decision", profile_change_decisions::store);
             route.get("/profile/documents/{document}", own_documents::show);
+            route.get("/performance/cycles", cycles::index);
+            route.post("/performance/cycles", cycles::store);
+            route.get("/performance/cycles/{cycle}", cycles::show);
+            route.put("/performance/cycles/{cycle}", cycles::update);
+            route.delete("/performance/cycles/{cycle}", cycles::destroy);
+            route.post("/performance/cycles/{cycle}/advancements", cycle_advancements::store);
+            route.post("/performance/cycles/{cycle}/participants", cycle_participants::store);
+            route.delete(
+                "/performance/cycles/{cycle}/participants/{employee}",
+                cycle_participants::destroy,
+            );
+            route.put("/performance/cycles/{cycle}/competencies", cycle_competencies::update);
+            route.post("/performance/cycles/{cycle}/submission", plan_submissions::store);
+            route.put("/performance/cycles/{cycle}/plans/{employee}", plan_decisions::update);
+            route.get("/performance/competencies", competencies::index);
+            route.post("/performance/competencies", competencies::store);
+            route.put("/performance/competencies/{competency}", competencies::update);
+            route.delete("/performance/competencies/{competency}", competencies::destroy);
+            route.get("/performance/my-goals", my_goals::index);
+            route.get("/performance/team-goals", team_goals::index);
+            route.post("/performance/goals", goals::store);
+            route.put("/performance/goals/{goal}", goals::update);
+            route.delete("/performance/goals/{goal}", goals::destroy);
+            route.post("/performance/goals/{goal}/checkins", checkins::store);
+            route.get("/performance/checkins/{checkin}/evidence", checkin_evidence::show);
+            route.get("/performance/peer-proposals", peer_proposals::index);
+            route.post("/performance/cycles/{cycle}/peer-proposals", peer_proposals::store);
+            route.put("/performance/peer-proposals/{proposal}", peer_proposals::update);
+            route.delete("/performance/peer-proposals/{proposal}", peer_proposals::destroy);
+            route.get("/performance/my-reviews", my_reviews::index);
+            route.get("/performance/my-reviews/{assignment}", reviews::show);
+            route.put("/performance/my-reviews/{assignment}", reviews::update);
+            route.post(
+                "/performance/my-reviews/{assignment}/submission",
+                review_submissions::store,
+            );
+            route.get("/performance/cycles/{cycle}/results", cycle_results::show);
+            route.post("/performance/cycles/{cycle}/committee", committee_members::store);
+            route.delete(
+                "/performance/cycles/{cycle}/committee/{employee}",
+                committee_members::destroy,
+            );
+            route.put("/performance/cycles/{cycle}/potentials/{employee}", potentials::update);
+            route.get("/performance/calibration", calibration::index);
+            route.put(
+                "/performance/cycles/{cycle}/calibrations/{employee}",
+                calibration::update,
+            );
+            route.get("/performance/my-result", my_result::show);
+            route.post(
+                "/performance/my-result/{cycle}/acknowledgement",
+                result_acknowledgements::store,
+            );
+            route.get("/performance/nine-box", nine_box::show);
+            route.get("/performance/reports", performance_reports::index);
+            route.get("/performance/reports/{section}", performance_reports::show);
+            route.get("/performance/one-on-ones", one_on_ones::index);
+            route.post("/performance/one-on-ones", one_on_ones::store);
+            route.get("/performance/one-on-ones/{meeting}", one_on_ones::show);
+            route.put("/performance/one-on-ones/{meeting}", one_on_ones::update);
+            route.put("/performance/one-on-ones/{meeting}/status", meeting_statuses::update);
+            route.put("/performance/one-on-ones/{meeting}/private-note", private_notes::update);
+            route.post("/performance/one-on-ones/{meeting}/action-items", action_items::store);
+            route.put("/performance/action-items/{item}", action_items::update);
+            route.put("/performance/action-items/{item}/status", action_item_statuses::update);
+            route.get("/performance/feedback", feedback::index);
+            route.post("/performance/feedback", feedback::store);
+            route.delete("/performance/feedback/{feedback}", feedback::destroy);
+            route.get("/performance/kudos", kudos::index);
+            route.get("/lms/courses", courses::index);
+            route.post("/lms/courses", courses::store);
+            route.get("/lms/courses/{course}", courses::show);
+            route.put("/lms/courses/{course}", courses::update);
+            route.delete("/lms/courses/{course}", courses::destroy);
+            route.put("/lms/courses/{course}/settings", course_settings::update);
+            route.put("/lms/courses/{course}/archival", course_archivals::update);
+            route.post("/lms/courses/{course}/versions", course_versions::store);
+            route.delete("/lms/courses/{course}/versions/draft", course_versions::destroy);
+            route.post("/lms/courses/{course}/publication", course_publications::store);
+            route.post("/lms/courses/{course}/version-moves", version_moves::store);
+            route.post("/lms/courses/{course}/chapters", chapters::store);
+            route.put("/lms/chapters/{chapter}", chapters::update);
+            route.delete("/lms/chapters/{chapter}", chapters::destroy);
+            route.put("/lms/chapters/{chapter}/position", chapter_positions::update);
+            // The only two routes that take files the size of a video, with the time to send one.
+            route
+                .post("/lms/chapters/{chapter}/lessons", lessons::store)
+                .middleware((LimitUploads::megabytes(202), Timeout::after(15.minutes())));
+            route.put("/lms/lessons/{lesson}", lessons::update);
+            route.delete("/lms/lessons/{lesson}", lessons::destroy);
+            route.put("/lms/lessons/{lesson}/position", lesson_positions::update);
+            route.get("/lms/lessons/{lesson}/file", lesson_files::show);
+            route
+                .post("/lms/lessons/{lesson}/file", lesson_files::store)
+                .middleware((LimitUploads::megabytes(202), Timeout::after(15.minutes())));
+            route.post("/lms/courses/{course}/rules", assignment_rules::store);
+            route.delete("/lms/rules/{rule}", assignment_rules::destroy);
+            route.post("/lms/courses/{course}/enrollments", enrollments::store);
+            route.delete("/lms/enrollments/{enrollment}", enrollments::destroy);
+            route.get("/lms/my-learning", my_learning::show);
+            route.get("/lms/learning/{enrollment}", learning::show);
+            route.get("/lms/learning/{enrollment}/quiz", quiz::show);
+            route.post("/lms/learning/{enrollment}/quiz/attempts", quiz_attempts::store);
+            route.post(
+                "/lms/learning/{enrollment}/quiz/attempts/{attempt}/submission",
+                quiz_submissions::store,
+            );
+            route.post("/lms/enrollments/{enrollment}/attempts", extra_attempts::store);
+            route.get("/lms/question-bank", questions::index);
+            route.post("/lms/question-bank", questions::store);
+            route.put("/lms/questions/{question}", questions::update);
+            route.put("/lms/questions/{question}/archival", question_archivals::update);
+            route.put("/lms/courses/{course}/quiz", course_quizzes::update);
+            route.delete("/lms/courses/{course}/quiz", course_quizzes::destroy);
+            route.get("/lms/certificates", certificates::index);
+            route.get("/lms/certificates/{certificate}/file", certificate_files::show);
+            route.get("/lms/reports", learning_reports::index);
+            route.get("/lms/reports/{section}", learning_reports::show);
+            route.post(
+                "/lms/learning/{enrollment}/lessons/{lesson}/heartbeats",
+                heartbeats::store,
+            );
+            route.post(
+                "/lms/learning/{enrollment}/lessons/{lesson}/completion",
+                lesson_completions::store,
+            );
         });
     });
 

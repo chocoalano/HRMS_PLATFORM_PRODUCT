@@ -18,20 +18,27 @@ import { organizationRoutes } from '../../api/routes';
 import DelegationCard from '../../components/DelegationCard.vue';
 import { usePeople } from '../../composables/usePeople';
 import { useReportingLines } from '../../composables/useReportingLines';
-import type { Delegation, PendingLine, PlacedPerson } from '../../types';
+import type { Colleague, Delegation, PendingLine, PlacedPerson } from '../../types';
 
 const props = defineProps<{
     tenant: string;
     /** The day the chart is drawn for. */
     date: string;
     people: PlacedPerson[];
+    /** Still to start: not drawn, though a manager can be proposed for them before the day. */
+    joining?: Colleague[];
     pending: PendingLine[];
     delegations: Delegation[];
     can: { manage: boolean };
 }>();
 
 const { lineForm, propose, ending, endForm, startEnding, end } = useReportingLines(props.tenant);
-const { name, choices } = usePeople(() => props.people);
+const { name, choices } = usePeople(() => [
+    ...props.people,
+    ...(props.joining ?? []).map((person) => ({ ...person, name: `${person.name} (Belum mulai)` })),
+]);
+/** Only someone already working can be named as the one who approves. */
+const { choices: working } = usePeople(() => props.people);
 
 /** The people as a tree, each after their manager, with how deep they sit. */
 const tree = computed(() => {
@@ -58,7 +65,7 @@ const linked = computed(() => props.people.some((person) => person.manager_id !=
 const employees = computed(() => [{ value: '', label: 'Pilih karyawan' }, ...choices.value]);
 const managers = computed(() => [
     { value: '', label: lineForm.kind === 'primary' ? 'Tanpa atasan' : 'Pilih atasan' },
-    ...choices.value.filter((one) => one.value !== lineForm.employee_id),
+    ...working.value.filter((one) => one.value !== lineForm.employee_id),
 ]);
 const kinds = [
     { value: 'primary', label: 'Atasan utama (menyetujui)' },

@@ -10,6 +10,17 @@ pub enum AuditAction {
     DeliveryResent,
     ReaderSaved,
     ReceiptSent,
+    SubscriptionSaved,
+    SubscriptionActivated,
+    SubscriptionDeactivated,
+    SubscriptionSecretRotated,
+    WebhookFailed,
+    WebhookResent,
+    InboxDead,
+    DeadLetterResent,
+    DeadLetterDiscarded,
+    ReconciliationRun,
+    ReconciliationRedelivered,
 }
 
 impl AuditAction {
@@ -21,6 +32,17 @@ impl AuditAction {
             Self::DeliveryResent => "integrations.delivery_resent",
             Self::ReaderSaved => "integrations.reader_saved",
             Self::ReceiptSent => "integrations.receipt_sent",
+            Self::SubscriptionSaved => "integrations.subscription_saved",
+            Self::SubscriptionActivated => "integrations.subscription_activated",
+            Self::SubscriptionDeactivated => "integrations.subscription_deactivated",
+            Self::SubscriptionSecretRotated => "integrations.subscription_secret_rotated",
+            Self::WebhookFailed => "integrations.webhook_failed",
+            Self::WebhookResent => "integrations.webhook_resent",
+            Self::InboxDead => "integrations.inbox_dead",
+            Self::DeadLetterResent => "integrations.dead_letter_resent",
+            Self::DeadLetterDiscarded => "integrations.dead_letter_discarded",
+            Self::ReconciliationRun => "integrations.reconciliation_run",
+            Self::ReconciliationRedelivered => "integrations.reconciliation_redelivered",
         }
     }
 }

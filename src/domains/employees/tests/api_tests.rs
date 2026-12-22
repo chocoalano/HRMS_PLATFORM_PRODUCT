@@ -442,3 +442,27 @@ async fn another_system_cannot_move_anyone_once_a_structure_is_kept(app: Applica
         response.text()
     );
 }
+
+/// A status the API takes has to be among those its own refusal names.
+#[laravel::test(app = create)]
+async fn the_refusal_of_an_unknown_status_names_every_status(app: Application) {
+    let _fake = platform();
+    allow(&app, &[permission::EMPLOYEES_VIEW, permission::EMPLOYEES_EXPORT]).await;
+    app.get(format!("{EMPLOYEES}?status=INCOMING"))
+        .token(TOKEN)
+        .await
+        .assert_ok();
+
+    let listed = app.get(format!("{EMPLOYEES}?status=BOGUS")).token(TOKEN).await;
+    refused(&listed, 422, "validation_failed");
+    assert!(listed.text().contains("INCOMING"), "{}", listed.text());
+
+    let exported = app
+        .post(format!("{EMPLOYEES}/exports"))
+        .token(TOKEN)
+        .header("idempotency-key", "0123456789abcdef")
+        .json(json!({ "format": "CSV", "purpose": "Rekap audit internal", "filters": { "status": "BOGUS" } }))
+        .await;
+    refused(&exported, 422, "validation_failed");
+    assert!(exported.text().contains("INCOMING"), "{}", exported.text());
+}

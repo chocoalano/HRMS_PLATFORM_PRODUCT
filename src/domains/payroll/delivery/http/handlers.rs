@@ -31,7 +31,9 @@ fn refuse(refusal: PayrollRefusal) -> laravel::Result<()> {
             invalid!(period => "Masih ada yang belum beres di periode ini. Lihat daftar kesiapan.")
         }
         PayrollRefusal::Stale => {
-            invalid!(period => "Klaim atau cicilan berubah sejak pratinjau disusun. Susun ulang pratinjaunya.")
+            invalid!(
+                period => "Data periode ini berubah sejak pratinjau disusun (lembur, cuti tanpa upah, gaji, karyawan, klaim, atau cicilan). Susun ulang pratinjaunya dan periksa lagi angkanya."
+            )
         }
         PayrollRefusal::NeedsReason => invalid!(reason => "Tulis alasannya."),
         PayrollRefusal::NeedsReference => invalid!(reference => "Isi referensi dari penerima."),
@@ -39,6 +41,7 @@ fn refuse(refusal: PayrollRefusal) -> laravel::Result<()> {
             received_total => "Total itu tidak sama dengan snapshot. Pengecualian dibuka untuk direkonsiliasi."
         ),
         PayrollRefusal::DuplicateAck => invalid!(reference => "Periode ini sudah diakui dengan referensi lain."),
+        PayrollRefusal::OtherTotal => invalid!(received_total => "Periode ini sudah diakui dengan total lain."),
         PayrollRefusal::UnknownException => invalid!(decision => "Pengecualian itu tidak ada."),
         PayrollRefusal::AlreadyResolved => invalid!(decision => "Pengecualian itu sudah diselesaikan."),
         PayrollRefusal::BadResolution => invalid!(decision => "Keputusan itu tidak cocok untuk pengecualian ini."),
@@ -716,6 +719,11 @@ pub mod api_payroll_acknowledgements {
                 409,
                 "duplicate_acknowledgement",
                 "Periode ini sudah diakui dengan provider_reference lain.",
+            ),
+            PayrollRefusal::OtherTotal => api_error(
+                409,
+                "duplicate_acknowledgement",
+                "Periode ini sudah diakui dengan total lain.",
             ),
             PayrollRefusal::NeedsReference => with_fields(
                 422,

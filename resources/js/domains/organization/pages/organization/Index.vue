@@ -104,7 +104,7 @@ const guide = {
     steps: [
         'Buat departemen dan jabatan yang dipakai perusahaan. Departemen bisa berada di bawah departemen lain.',
         'Setelah struktur ada, departemen dan jabatan karyawan yang sudah terisi hanya berubah lewat perubahan kerja yang disetujui.',
-        'Ganti nama di sini ikut mengganti nama pada data karyawan.',
+        'Ganti nama di sini ikut mengganti nama pada data karyawan, sasaran pengumuman, aturan pelatihan, dan siklus kinerja yang masih berjalan.',
         'Kepala departemen dipakai bila aturan persetujuan cuti atau lembur memintanya.',
         'Yang masih dipakai tidak bisa diarsipkan.',
     ],

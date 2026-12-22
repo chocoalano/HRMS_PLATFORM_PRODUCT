@@ -10,7 +10,8 @@ export function candidateDraft(found?: CandidateDetail): CandidateDraft {
     return {
         full_name: found?.full_name ?? '',
         email: found?.email ?? '',
-        phone: found?.phone ?? '',
+        // With its plus: without it, a foreign number starting with 8 is read as an Indonesian one.
+        phone: phoneShown(found?.phone ?? null),
         birth_date: found?.birth_date ?? '',
         source: found?.source ?? 'other',
         source_note: found?.source_note ?? '',

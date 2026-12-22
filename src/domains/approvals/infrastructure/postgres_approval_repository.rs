@@ -241,6 +241,43 @@ impl ApprovalRepository for PostgresApprovalRepository {
 
         Ok(written > 0)
     }
+
+    async fn redact(
+        &self,
+        scope: TenantScope,
+        subject: Subject,
+        subject_ids: &[u64],
+        title: &str,
+    ) -> laravel::Result<Vec<u64>> {
+        if subject_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let theirs = ApprovalRequest::tenant_id.eq(scope.id())
+            & ApprovalRequest::subject.eq(subject)
+            & ApprovalRequest::subject_id.is_in(subject_ids.to_vec());
+        let ids: Vec<u64> = ApprovalRequest::query()
+            .filter(theirs)
+            .get()
+            .await?
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        if ids.is_empty() {
+            return Ok(ids);
+        }
+        let requests = ApprovalRequest::tenant_id.eq(scope.id()) & ApprovalRequest::id.is_in(ids.clone());
+        update!(ApprovalRequest::query().filter(requests) {
+            title: title.to_owned(),
+            detail: String::new(),
+            evidence_url: None,
+            checks: None,
+        })
+        .await?;
+        let steps = ApprovalStep::tenant_id.eq(scope.id()) & ApprovalStep::request_id.is_in(ids.clone());
+        update!(ApprovalStep::query().filter(steps) { note: None }).await?;
+
+        Ok(ids)
+    }
 }
 
 fn turn(scope: TenantScope, request_id: u64, level: u8) -> Condition {

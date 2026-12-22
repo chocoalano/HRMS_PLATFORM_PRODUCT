@@ -4,8 +4,10 @@
 //! lead into the platform's own network.
 
 use std::net::{SocketAddr, ToSocketAddrs};
+use std::time::Duration;
 
 use laravel::http::client::{self, reqwest};
+use laravel::stream::TryStreamExt;
 use laravel::time::ToSpan;
 use url::{Host, Url};
 
@@ -13,10 +15,10 @@ use crate::domains::integrations::application::ports::Call;
 use crate::domains::integrations::domain::policies::{
     ANSWER_SECONDS, EVENT_HEADER, KEY_HEADER, SIGNATURE_HEADER, TIMESTAMP_HEADER, is_public, signature,
 };
-use crate::domains::integrations::domain::{Answer, Signed, Silence};
+use crate::domains::integrations::domain::{Answer, PREVIOUS_SIGNATURE_HEADER, Signed, Silence};
 use crate::shared::events::CORRELATION_HEADER;
 
-/// The most of an answer a use case gets to read.
+/// The most of an answer a use case gets to read, and the most that is taken off the wire.
 const ANSWER_LIMIT: usize = 256 * 1024;
 
 pub struct SignedHttp {
@@ -62,6 +64,17 @@ impl SignedHttp {
 
     /// Sends a call that is signed already.
     pub async fn deliver(&self, address: &str, call: &Call<'_>) -> Result<Answer, Silence> {
+        self.deliver_rotating(address, call, None).await
+    }
+
+    /// `deliver`, with the signature of a secret that was just replaced beside the new one, so that
+    /// a receiver can change over.
+    pub async fn deliver_rotating(
+        &self,
+        address: &str,
+        call: &Call<'_>,
+        previous: Option<&str>,
+    ) -> Result<Answer, Silence> {
         let Ok(url) = Url::parse(address) else {
             return Err(Silence::Unreachable);
         };
@@ -70,6 +83,8 @@ impl SignedHttp {
         let mut request = client::post(url.as_str())
             .configure_transport(move |transport| {
                 let transport = transport
+                    // A streamed answer is otherwise timed chunk by chunk, and could trickle on.
+                    .timeout(Duration::from_secs(ANSWER_SECONDS.unsigned_abs()))
                     .redirect(reqwest::redirect::Policy::none())
                     .retry(reqwest::retry::never());
                 match &pinned {
@@ -85,20 +100,30 @@ impl SignedHttp {
         if let Some(id) = call.correlation_id {
             request = request.header(CORRELATION_HEADER, id);
         }
-
-        match request.body(call.body.to_owned(), "application/json").await {
-            Ok(response) => {
-                let bytes = response.bytes();
-                let kept = &bytes[..bytes.len().min(ANSWER_LIMIT)];
-
-                Ok(Answer {
-                    status: response.status().as_u16(),
-                    body: String::from_utf8_lossy(kept).into_owned(),
-                })
-            }
-            Err(error) if error.is_timeout() => Err(Silence::TimedOut),
-            Err(_) => Err(Silence::Unreachable),
+        if let Some(previous) = previous {
+            request = request.header(PREVIOUS_SIGNATURE_HEADER, previous);
         }
+
+        // Read as it arrives: the other end decides how long its answer is, not what is held of it.
+        let response = request
+            .body(call.body.to_owned(), "application/json")
+            .stream()
+            .await
+            .map_err(|error| silence(&error))?;
+        let status = response.status().as_u16();
+        let mut chunks = response.chunks();
+        let mut kept = Vec::new();
+        while kept.len() < ANSWER_LIMIT {
+            let Some(chunk) = chunks.try_next().await.map_err(|error| silence(&error))? else {
+                break;
+            };
+            kept.extend_from_slice(&chunk[..chunk.len().min(ANSWER_LIMIT - kept.len())]);
+        }
+
+        Ok(Answer {
+            status,
+            body: String::from_utf8_lossy(&kept).into_owned(),
+        })
     }
 
     /// Signs the body with the secret and sends it.
@@ -118,5 +143,13 @@ impl SignedHttp {
             },
         )
         .await
+    }
+}
+
+fn silence(error: &client::Error) -> Silence {
+    if error.is_timeout() {
+        Silence::TimedOut
+    } else {
+        Silence::Unreachable
     }
 }

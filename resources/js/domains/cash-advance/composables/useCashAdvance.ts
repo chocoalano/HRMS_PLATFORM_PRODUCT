@@ -1,6 +1,7 @@
 import { useForm } from '@inertiajs/vue3';
 import { ref } from 'vue';
 
+import { typedRupiah } from '@/shared/lib/format';
 import { cashAdvanceRoutes } from '../api/routes';
 import { bpsOfPercent, percentText } from '../schemas/labels';
 import type { Policy } from '../types';
@@ -10,7 +11,13 @@ export function useRequest(tenant: string) {
     const form = useForm({ tenant, principal: '', tenor: '', reason: '' });
 
     function ask() {
-        form.post(cashAdvanceRoutes.requests, { preserveScroll: true, onSuccess: () => form.reset() });
+        form.transform((data) => ({ ...data, principal: typedRupiah(data.principal) })).post(
+            cashAdvanceRoutes.requests,
+            {
+                preserveScroll: true,
+                onSuccess: () => form.reset(),
+            },
+        );
     }
 
     const removal = useForm({ tenant });

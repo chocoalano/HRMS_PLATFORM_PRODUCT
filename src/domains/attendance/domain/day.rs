@@ -113,6 +113,22 @@ pub fn still_open(
     Ok((now <= closes_at(opened, entries, zone)?).then_some(*opened))
 }
 
+/// Whether this arrival without a shift came after the day had already been worked, in and out.
+/// Nobody is taken to still be at such work the next day, so only a tap of that same day may close
+/// it by itself; after that it waits for someone to look at it.
+pub fn after_the_days_work(opened: &Punched, punches: &[Punched]) -> bool {
+    let before = || {
+        punches
+            .iter()
+            .filter(|one| one.work_date == opened.work_date && one.at < opened.at && one.review != Review::Rejected)
+    };
+
+    opened.entry_id.is_none()
+        && before()
+            .filter(|one| one.direction == Direction::In)
+            .any(|came| before().any(|left| left.direction == Direction::Out && left.at > came.at))
+}
+
 /// What a clock-in now counts for.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Target {

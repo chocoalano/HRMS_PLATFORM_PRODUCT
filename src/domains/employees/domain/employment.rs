@@ -14,6 +14,8 @@ pub enum EmployeeStatus {
     Inactive,
     Terminated,
     Resigned,
+    /// Taken on, with a first day still to come: part of the records, not yet of the workforce.
+    Incoming,
 }
 
 impl EmployeeStatus {
@@ -31,6 +33,8 @@ pub struct StatusCounts {
     pub inactive: u64,
     pub terminated: u64,
     pub resigned: u64,
+    /// Not in `all`: they do not work here yet.
+    pub incoming: u64,
 }
 
 /// The kind of agreement someone works under.
@@ -168,6 +172,9 @@ pub struct EmploymentTerms {
     pub affects_salary: bool,
     /// One of the employee's documents, when the change rests on a paper.
     pub document_id: Option<u64>,
+    /// Only on a change that ends the employment: the person never came to work, so the seat they held
+    /// in recruitment is given back when it is applied.
+    pub never_started: bool,
 }
 
 /// One change as it is kept.

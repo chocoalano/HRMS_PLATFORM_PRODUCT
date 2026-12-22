@@ -4,8 +4,8 @@ use laravel::time::Timestamp;
 
 use super::common::{MONDAY, at};
 use crate::domains::attendance::{
-    Cell, Column, DateOrder, Direction, DirectionMode, Hours, LogMapping, LogRow, MachinePin, MappingFault, Placed,
-    RosterEntry, StatusColumn, Tap, TimeColumns, Verdict, Zone, holder, place,
+    Cell, Column, Connection, DateOrder, Direction, DirectionMode, Hours, LogMapping, LogRow, MachinePin, MappingFault,
+    Placed, Point, Punch, Review, RosterEntry, Source, StatusColumn, Tap, TimeColumns, Verdict, Zone, holder, place,
 };
 
 const TUESDAY: &str = "2026-12-15";
@@ -89,6 +89,57 @@ fn taps_three_minutes_apart_or_closer_are_one() {
 }
 
 #[test]
+fn a_tap_right_after_clocking_in_elsewhere_is_not_a_departure() {
+    let entries = [shift(1, MONDAY, 8, 17)];
+    let on_a_phone = Punch {
+        id: 1,
+        employee_id: 1,
+        direction: Direction::In,
+        source: Source::Api,
+        received_at: at(MONDAY, "07:55"),
+        arrived_at: at(MONDAY, "07:55"),
+        device_at: None,
+        work_date: MONDAY.parse().unwrap(),
+        roster_entry_id: Some(1),
+        site_id: 1,
+        point: Point {
+            latitude: 0.0,
+            longitude: 0.0,
+        },
+        accuracy_m: None,
+        distance_m: 0,
+        outside: false,
+        unscheduled: false,
+        low_accuracy: false,
+        mocked: false,
+        connection: Connection::new([203, 0, 113, 10].into(), None, None),
+        on_network: None,
+        kiosk_id: None,
+        face: None,
+        reason: None,
+        review: Review::None,
+        selfie_path: None,
+        client_key: "phone".to_owned(),
+    };
+    let day = taps(&[(MONDAY, "07:56"), (MONDAY, "17:00")]);
+
+    let verdicts: Vec<Verdict> = place(day, &entries, &[on_a_phone], &[], Zone::Wib)
+        .unwrap()
+        .into_iter()
+        .map(|(_, verdict)| verdict)
+        .collect();
+
+    assert_eq!(verdicts[0], Verdict::Ignored);
+    assert!(matches!(
+        verdicts[1],
+        Verdict::Take(Placed {
+            direction: Direction::Out,
+            ..
+        })
+    ));
+}
+
+#[test]
 fn lunch_taps_leave_the_first_as_arrival_and_the_last_as_departure() {
     let entries = [shift(1, MONDAY, 8, 17)];
     let day = [
@@ -152,6 +203,23 @@ fn without_a_roster_night_work_is_joined_and_a_forgotten_tap_does_not_spread() {
     // Only the departure was tapped on Monday: Tuesday morning starts its own day.
     let forgotten = [(MONDAY, "17:00"), (TUESDAY, "07:55"), (TUESDAY, "17:00")];
     assert_eq!(read(&forgotten, &[]), [">-@14", ">-@15", "<-@15"]);
+}
+
+#[test]
+fn a_session_opened_after_the_days_work_is_not_closed_by_the_next_day() {
+    let entries = [shift(1, MONDAY, 8, 17)];
+    let worked = [(MONDAY, "08:00"), (MONDAY, "17:00"), (MONDAY, "23:30")];
+
+    let next_morning = [&worked[..], &[(TUESDAY, "08:00"), (TUESDAY, "17:00")]].concat();
+    assert_eq!(
+        read(&next_morning, &entries),
+        [">1@14", "<1@14", ">-@14", ">-@15", "<-@15"]
+    );
+    let past_midnight = [&worked[..], &[(TUESDAY, "00:30")]].concat();
+    assert_eq!(read(&past_midnight, &entries), [">1@14", "<1@14", ">-@14", ">-@15"]);
+
+    let same_day = [&worked[..], &[(MONDAY, "23:45")]].concat();
+    assert_eq!(read(&same_day, &entries), [">1@14", "<1@14", ">-@14", "<-@14"]);
 }
 
 #[test]

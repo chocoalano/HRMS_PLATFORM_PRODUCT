@@ -8,21 +8,24 @@ use laravel::inertia;
 use laravel::model;
 use spatie_permission::{PermissionConfig, TeamRole, service_provider};
 
+use crate::domains::ats::{OfferSignatures, SeatReturns};
 use crate::domains::attendance::{BiometricsConfig, TimeOff};
 use crate::domains::cash_advance::Wages;
 use crate::domains::earned_wage::Accrual;
 
-use crate::domains::employees::{ESignWebhook, OrgPeople};
-use crate::domains::integrations::Outcomes;
+use crate::domains::employees::{ESignConsumer, ESignWebhook, NoShows, OrgPeople, OtherSignatures};
+use crate::domains::integrations::{InboundConsumers, Outcomes, WebhookFanout};
 use crate::domains::leave::LeaveTimeOff;
-use crate::domains::organization::{BranchAudience, PayCalendar, People};
+use crate::domains::lms::RuleNames;
+use crate::domains::organization::{BranchAudience, NameKeepers, PayCalendar, People};
 use crate::domains::payroll::{PayrollAccrual, PayrollCalendar, PayrollOutcomes, PayrollWages};
+use crate::domains::performance::CycleNames;
 use crate::routes;
 use crate::shared::auth::User;
 use crate::shared::auth::client::Proxies;
 use crate::shared::auth::inertia::HandleInertiaRequests;
 use crate::shared::database::start_on_central;
-use crate::shared::events::{Webhook, correlate};
+use crate::shared::events::{Fanout, Webhook, correlate};
 use crate::shared::tenancy::branch_access::Audience;
 use crate::shared::tenancy::{CENTRAL, Tenancy};
 
@@ -36,6 +39,8 @@ pub fn configure() -> ApplicationBuilder {
         // attendance asks who is away without knowing who keeps leave.
         .with_services(|app| {
             app.instance_as::<dyn People>(Arc::new(OrgPeople));
+            // Renaming a department or position reaches what else is kept under the name.
+            app.instance(NameKeepers(vec![Arc::new(RuleNames), Arc::new(CycleNames)]));
             app.instance_as::<dyn Audience>(Arc::new(BranchAudience));
             app.instance_as::<dyn TimeOff>(Arc::new(LeaveTimeOff));
             app.instance_as::<dyn PayCalendar>(Arc::new(PayrollCalendar));
@@ -44,6 +49,15 @@ pub fn configure() -> ApplicationBuilder {
             app.instance_as::<dyn Accrual>(Arc::new(PayrollAccrual));
             // Integrations tells payroll how a delivery ended without knowing what a period is.
             app.instance_as::<dyn Outcomes>(Arc::new(PayrollOutcomes));
+            // The outbox's relay passes each event on without knowing who subscribed.
+            app.instance_as::<dyn Fanout>(Arc::new(WebhookFanout));
+            // A signature report naming no employee letter may be an offer's; the records do not
+            // know recruitment.
+            app.instance_as::<dyn OtherSignatures>(Arc::new(OfferSignatures));
+            // What other systems send in is taken by the domain it is about; integrations knows none.
+            app.instance(InboundConsumers(vec![Arc::new(ESignConsumer)]));
+            // Someone removed before their first day gives back the seat they were hired into.
+            app.instance_as::<dyn NoShows>(Arc::new(SeatReturns));
         })
         // A role is held within one tenant, and `tenants.id` is the team id. Permissions are exact
         // names: `PERMISSION_WILDCARD` in the environment must not make a grant cover others.
@@ -77,6 +91,11 @@ pub fn configure() -> ApplicationBuilder {
             errors.dont_flash(crate::domains::employees::IDENTITY_FIELDS);
             errors.dont_flash(crate::domains::integrations::SECRET_FIELDS);
             errors.dont_flash(crate::domains::ats::CANDIDATE_FIELDS);
+            errors.dont_flash(crate::domains::performance::REVIEW_FIELDS);
+            errors.dont_flash(crate::domains::performance::CONVERSATION_FIELDS);
+            errors.dont_flash(crate::domains::performance::RESULT_FIELDS);
+            errors.dont_flash(crate::domains::lms::LESSON_FIELDS);
+            errors.dont_flash(crate::domains::lms::QUESTION_FIELDS);
         })
         .booted(|_| async {
             let config = laravel::config();
