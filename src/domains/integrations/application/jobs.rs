@@ -10,8 +10,11 @@ use serde::{Deserialize, Serialize};
 use crate::domains::integrations::application::ports::{Directory, InboxPorts, Ports};
 use crate::domains::integrations::application::services::deliver_events::{self, Delivered};
 use crate::domains::integrations::application::services::deliver_webhooks;
+use crate::domains::integrations::application::services::manage_incidents;
 use crate::domains::integrations::application::services::process_inbox::{self, Processed};
-use crate::domains::integrations::{inbox_ports, ports, webhook_ports};
+use crate::domains::integrations::application::services::purge_old;
+use crate::domains::integrations::domain::retention::Purged;
+use crate::domains::integrations::{inbox_ports, incident_ports, ports, retention_ports, webhook_ports};
 use crate::shared::events::resume_correlation;
 use crate::shared::tenancy::{self, Tenant};
 
@@ -30,6 +33,15 @@ fn schedule(schedule: &mut Schedule) {
         .command("integrations:process-inbox")
         .every_minute()
         .without_overlapping_for(10.minutes());
+    schedule
+        .command("integrations:watch-incidents")
+        .every_five_minutes()
+        .without_overlapping_for(10.minutes());
+    // In the small hours in Indonesia, after the analytics outputs were let go of.
+    schedule
+        .command("integrations:purge-old")
+        .daily_at("20:00")
+        .without_overlapping_for(60.minutes());
 }
 
 /// Sends every delivery to the accounting systems that is due: the first try, a try again after a
@@ -145,6 +157,57 @@ async fn process_inbox_queue(console: &mut Console) -> laravel::Result<u8> {
     console.line(format!(
         "{} diproses, {} dicoba lagi nanti, {} mati.",
         total.processed, total.retrying, total.dead
+    ));
+
+    Ok(u8::from(failed))
+}
+
+/// Opens the incident that the queue of failed items calls for and tells the managers of every
+/// clock of the service level that has run out, tenant by tenant.
+#[command("integrations:watch-incidents")]
+async fn watch_incidents(console: &mut Console) -> laravel::Result<u8> {
+    let (directory, ports) = (ports(), incident_ports());
+    let (mut opened, mut overrun, mut failed) = (0_u32, 0_u32, false);
+    for tenant in directory.directory().tenants().await? {
+        match tenancy::run(&tenant, async || manage_incidents::watch(&ports, &tenant).await).await {
+            Ok(done) => {
+                opened += u32::from(done.opened.is_some());
+                overrun += done.overrun;
+            }
+            Err(error) => {
+                failed = true;
+                tracing::warn!(tenant_id = %tenant.sso_tenant_id, "incidents not watched: {error}");
+            }
+        }
+    }
+    console.line(format!("{opened} insiden dibuka, {overrun} target terlewati."));
+
+    Ok(u8::from(failed))
+}
+
+/// Lets go of what the integrations keep once it is over and old, tenant by tenant. One that can't be
+/// reached doesn't stop the others.
+#[command("integrations:purge-old")]
+async fn purge_old_records(console: &mut Console) -> laravel::Result<u8> {
+    let (directory, ports) = (ports(), retention_ports());
+    let (mut total, mut failed) = (Purged::default(), false);
+    for tenant in directory.directory().tenants().await? {
+        let now = laravel::now().timestamp();
+        match tenancy::run(&tenant, async || purge_old::purge(&ports, &tenant, now).await).await {
+            Ok(done) => total.add(done),
+            Err(error) => {
+                failed = true;
+                tracing::warn!(tenant_id = %tenant.sso_tenant_id, "integration records not purged: {error}");
+            }
+        }
+    }
+    console.line(format!(
+        "{} pengiriman webhook, {} webhook masuk, {} catatan antrean gagal, {} rekonsiliasi, {} insiden dibuang.",
+        total.webhook_deliveries,
+        total.inbox_events,
+        total.dead_letter_actions,
+        total.reconciliation_runs,
+        total.resolved_incidents
     ));
 
     Ok(u8::from(failed))

@@ -21,6 +21,12 @@ pub enum AuditAction {
     DeadLetterDiscarded,
     ReconciliationRun,
     ReconciliationRedelivered,
+    IncidentOpened,
+    IncidentAcknowledged,
+    IncidentMitigated,
+    IncidentResolved,
+    SlaTargetsSet,
+    RetentionPurged,
 }
 
 impl AuditAction {
@@ -43,6 +49,12 @@ impl AuditAction {
             Self::DeadLetterDiscarded => "integrations.dead_letter_discarded",
             Self::ReconciliationRun => "integrations.reconciliation_run",
             Self::ReconciliationRedelivered => "integrations.reconciliation_redelivered",
+            Self::IncidentOpened => "integrations.incident_opened",
+            Self::IncidentAcknowledged => "integrations.incident_acknowledged",
+            Self::IncidentMitigated => "integrations.incident_mitigated",
+            Self::IncidentResolved => "integrations.incident_resolved",
+            Self::SlaTargetsSet => "integrations.sla_targets_set",
+            Self::RetentionPurged => "integrations.retention_purged",
         }
     }
 }

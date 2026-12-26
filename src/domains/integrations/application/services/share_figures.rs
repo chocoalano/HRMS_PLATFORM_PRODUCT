@@ -12,7 +12,7 @@ use crate::shared::tenancy::TenantScope;
 pub struct DeliveryLine {
     pub event_name: String,
     pub subject: String,
-    /// `pending`, `accepted`, `failed` or `cancelled`.
+    /// `pending`, `accepted`, `failed`, `cancelled` or `discarded`.
     pub status: &'static str,
     pub attempts: u32,
     pub created_at: Timestamp,

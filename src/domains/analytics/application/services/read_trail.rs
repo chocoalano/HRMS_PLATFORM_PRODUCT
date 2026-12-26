@@ -133,3 +133,17 @@ pub async fn chain(
         hops,
     }))
 }
+
+/// The names on these accounts, by platform id, for a page that shows who wrote or decided something. An
+/// account that is gone has none.
+pub async fn names(ports: &impl Ports, tenant: &Tenant, subs: &[String]) -> laravel::Result<HashMap<String, String>> {
+    if subs.is_empty() {
+        return Ok(HashMap::new());
+    }
+
+    Ok(ports
+        .trail()
+        .directory(TenantScope::of(tenant), subs, &[])
+        .await?
+        .accounts)
+}

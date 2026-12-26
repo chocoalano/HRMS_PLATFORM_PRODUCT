@@ -132,6 +132,8 @@ export type Flash = {
         ignored: number;
         rejected: { line: number; reason: string }[];
     };
+    /** The first rows of a custom report, handed over once; the analytics pages read its shape. */
+    report_preview?: Record<string, unknown>;
     /** The first rows of a machine log, to lay out its columns by. */
     machine_preview?: { rows: string[][] };
     /**

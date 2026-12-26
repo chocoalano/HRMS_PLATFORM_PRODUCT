@@ -3,6 +3,8 @@
 //! shows who, when, what for, which run and how many rows; never what was in the file, and never the
 //! filters it was made with.
 
+use std::collections::HashMap;
+
 use serde_json::Value;
 
 use crate::domains::analytics::application::ports::{Holders, Ports};
@@ -122,4 +124,22 @@ pub async fn read(
     let ungated = entries.iter().filter(|entry| entry.ungated).count();
 
     Ok(Ok(Log { entries, ungated }))
+}
+
+/// The names on the accounts the log speaks of, by platform id; an account that is gone has none.
+pub async fn names(ports: &impl Ports, tenant: &Tenant, log: &Log) -> laravel::Result<HashMap<String, String>> {
+    let mut subs: Vec<String> = log
+        .entries
+        .iter()
+        .flat_map(|entry| [entry.by_sub.clone(), entry.decided_by_sub.clone()])
+        .flatten()
+        .collect();
+    subs.sort();
+    subs.dedup();
+
+    Ok(ports
+        .trail()
+        .directory(TenantScope::of(tenant), &subs, &[])
+        .await?
+        .accounts)
 }

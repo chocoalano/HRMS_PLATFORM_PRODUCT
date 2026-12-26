@@ -4,8 +4,11 @@ use serde_json::json;
 
 use crate::domains::analytics::application::commands::SaveReport;
 use crate::domains::analytics::application::ports::{Holders, Journal, Ports};
-use crate::domains::analytics::domain::datasets::allowlist;
+use crate::domains::analytics::application::services::derive_audience;
+use crate::domains::analytics::domain::audience::Audience;
+use crate::domains::analytics::domain::datasets::{allowlist, allowlists};
 use crate::domains::analytics::domain::events::REPORT_SAVED;
+use crate::domains::analytics::domain::fields::Field;
 use crate::domains::analytics::domain::report::{NAME_LENGTH, NewReport, Report, ReportRefusal, Visibility, validate};
 use crate::domains::analytics::domain::repositories::ReportRepository;
 use crate::domains::analytics::domain::{AuditAction, AuditEntry};
@@ -44,6 +47,49 @@ fn own(found: Option<Report>, actor: &User) -> Result<Report, ReportRefusal> {
     }
 
     Ok(report)
+}
+
+/// The fields one dataset offers to someone composing a report.
+#[derive(Clone, Debug)]
+pub struct Offer {
+    pub key: &'static str,
+    pub fields: Vec<Field>,
+}
+
+/// What the report builder may offer this person: the datasets their view reaches, each with the
+/// fields of its allowlist, and how far the view reaches.
+#[derive(Clone, Debug)]
+pub struct Offered {
+    pub datasets: Vec<Offer>,
+    pub audience: Audience,
+    /// The branches a grant limits the person to; none when none does.
+    pub branches: Vec<u64>,
+}
+
+/// The datasets and fields the person may build a report of. Someone whose view cannot be worked
+/// out is offered nothing.
+pub async fn offers(ports: &impl Ports, tenant: &Tenant, actor: &User) -> laravel::Result<Offered> {
+    let Ok(scoped) = derive_audience::run(ports, tenant, actor).await? else {
+        return Ok(Offered {
+            datasets: Vec::new(),
+            audience: Audience::Own,
+            branches: Vec::new(),
+        });
+    };
+    let datasets = allowlists()
+        .into_iter()
+        .filter(|allowed| allowed.spec.open_to(scoped.audience).is_ok())
+        .map(|allowed| Offer {
+            key: allowed.key(),
+            fields: allowed.fields().collect(),
+        })
+        .collect();
+
+    Ok(Offered {
+        datasets,
+        audience: scoped.audience,
+        branches: scoped.branches,
+    })
 }
 
 /// The reports the person may open: their own and those shared, the newest first.

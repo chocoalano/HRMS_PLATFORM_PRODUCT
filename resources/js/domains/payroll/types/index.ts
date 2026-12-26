@@ -157,7 +157,7 @@ export type WithholdingRow = {
 
 /** How the hand-over was sent to the accounting system. Taken by the receiver is not acknowledged by Finance. */
 export type DeliveryState = {
-    status: 'pending' | 'accepted' | 'failed' | 'cancelled';
+    status: 'pending' | 'accepted' | 'failed' | 'cancelled' | 'discarded';
     attempts: number;
     resends: number;
     last_status: number | null;

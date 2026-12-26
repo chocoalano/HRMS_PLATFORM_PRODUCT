@@ -12,16 +12,17 @@ use laravel::time::{Timestamp, ToSpan};
 use serde_json::{Value, json};
 
 use super::subscription_tests::{URL_A, URL_B, audits, office, person, register, switch, variables};
-use super::webhook_delivery_tests::publish;
+use super::webhook_delivery_tests::publish as publish_event;
 use crate::domains::integrations::application::ports::ReconciliationPorts;
 use crate::domains::integrations::domain::repositories::ReconciliationRepository;
 use crate::domains::integrations::infrastructure::records::{ReconciliationRunRow, WebhookDeliveryRow};
 use crate::domains::integrations::{
-    BadRow, Kind, ListRefusal, ListRow, MAX_IDS, PAYROLL_RECONCILIATION_PATH, Problem, ReconciliationRefusal,
-    Redelivery, Run, Window, compare, deliver_webhooks, normalize, parse_ids, reconcile_events, reconciliation_ports,
+    BadRow, Kind, ListRefusal, ListRow, MAX_IDS, PAYROLL_RECONCILIATION_PATH, Problem, ReconciliationRefusal, Resent,
+    Run, Window, compare, deliver_webhooks, normalize, parse_ids, reconcile_events, reconciliation_ports,
     webhook_ports_with,
 };
 use crate::shared::events::{self, Envelope, OutboxEvent};
+use crate::shared::files::spreadsheet;
 use crate::shared::tenancy::{Tenant, TenantScope};
 use crate::testing::fixtures::workforce::tenant;
 use crate::testing::fixtures::{create, in_tenant, tenant_id};
@@ -29,6 +30,8 @@ use crate::testing::fixtures::{create, in_tenant, tenant_id};
 const A: &str = "11111111-1111-4111-8111-111111111111";
 const B: &str = "22222222-2222-4222-8222-222222222222";
 const C: &str = "33333333-3333-4333-8333-333333333333";
+/// With letters, so that letter case is something a test can tell.
+const L: &str = "abcdef01-2345-4678-89ab-cdef01234567";
 const UNKNOWN: &str = "99999999-9999-4999-8999-999999999999";
 
 fn ids(list: &[&str]) -> Vec<String> {
@@ -48,11 +51,18 @@ fn around() -> (Timestamp, Timestamp) {
 
 #[test]
 fn compare_table() {
-    let upper = A.to_uppercase();
+    let upper = L.to_uppercase();
     let padded = format!("  {upper}\t");
     // (published, received, both, missing, unknown, duplicates)
     #[allow(clippy::type_complexity)]
-    let table: Vec<(Vec<String>, Vec<String>, Vec<String>, Vec<String>, Vec<String>, Vec<String>)> = vec![
+    let table: Vec<(
+        Vec<String>,
+        Vec<String>,
+        Vec<String>,
+        Vec<String>,
+        Vec<String>,
+        Vec<String>,
+    )> = vec![
         // Both have them all.
         (ids(&[A, B]), ids(&[A, B]), ids(&[A, B]), vec![], vec![], vec![]),
         // The receiver lacks one.
@@ -68,10 +78,17 @@ fn compare_table() {
         // A duplicate of something HRMS has no event for is unknown once, and a duplicate.
         (vec![], ids(&[C, C]), vec![], vec![], ids(&[C]), ids(&[C])),
         // Letter case and spaces make no difference.
-        (ids(&[A]), vec![upper.clone()], ids(&[A]), vec![], vec![], vec![]),
-        (ids(&[A]), vec![padded.clone()], ids(&[A]), vec![], vec![], vec![]),
-        (ids(&[A]), vec![A.to_owned(), upper.clone()], ids(&[A]), vec![], vec![], ids(&[A])),
-        (vec![upper.clone()], ids(&[A]), ids(&[A]), vec![], vec![], vec![]),
+        (ids(&[L]), vec![upper.clone()], ids(&[L]), vec![], vec![], vec![]),
+        (ids(&[L]), vec![padded.clone()], ids(&[L]), vec![], vec![], vec![]),
+        (
+            ids(&[L]),
+            vec![L.to_owned(), upper.clone()],
+            ids(&[L]),
+            vec![],
+            vec![],
+            ids(&[L]),
+        ),
+        (vec![upper.clone()], ids(&[L]), ids(&[L]), vec![], vec![], vec![]),
         // An event published twice is one event.
         (ids(&[A, A]), ids(&[A]), ids(&[A]), vec![], vec![], vec![]),
         (ids(&[A, A]), vec![], vec![], ids(&[A]), vec![], vec![]),
@@ -93,8 +110,8 @@ fn compare_table() {
 
 #[test]
 fn an_id_is_compared_without_spaces_and_in_lower_case() {
-    assert_eq!(normalize(&format!(" \t{}\n", A.to_uppercase())), A);
-    assert_eq!(normalize(A), A);
+    assert_eq!(normalize(&format!(" \t{}\n", L.to_uppercase())), L);
+    assert_eq!(normalize(L), L);
     assert_eq!(normalize(""), "");
 }
 
@@ -172,6 +189,7 @@ fn only_the_plain_form_of_a_uuid_is_an_id() {
     let long = format!("{A}0");
     let not_hex = A.replacen('1', "g", 1);
     let moved = A.replacen('-', "", 1) + "1";
+    let swapped = A.replacen('-', "x", 1);
     for wrong in [
         "",
         " ",
@@ -182,9 +200,13 @@ fn only_the_plain_form_of_a_uuid_is_an_id() {
         long.as_str(),
         not_hex.as_str(),
         moved.as_str(),
+        swapped.as_str(),
     ] {
         let found = parse_ids(&rows(&["event_id", wrong]));
-        assert!(matches!(found, Err(ListRefusal::Rows { total: 1, .. })), "{wrong:?}: {found:?}");
+        assert!(
+            matches!(found, Err(ListRefusal::Rows { total: 1, .. })),
+            "{wrong:?}: {found:?}"
+        );
     }
 }
 
@@ -272,7 +294,9 @@ fn the_payroll_reconciliation_is_linked_not_duplicated() {
     // The page is the one payroll serves.
     let routes = std::fs::read_to_string(root.join("src/routes/web.rs")).unwrap();
     assert!(
-        routes.contains(&format!("route.get(\"{PAYROLL_RECONCILIATION_PATH}\", payroll_reconciliations::index)")),
+        routes.contains(&format!(
+            "route.get(\"{PAYROLL_RECONCILIATION_PATH}\", payroll_reconciliations::index)"
+        )),
         "the page the link points at is not routed"
     );
     // The accounting hand-over of payroll is reconciled there and nowhere in the integrations.
@@ -283,7 +307,12 @@ fn the_payroll_reconciliation_is_linked_not_duplicated() {
         "src/domains/integrations/infrastructure/postgres_reconciliation_repository.rs",
     ] {
         let code = std::fs::read_to_string(root.join(file)).unwrap();
-        for banned in ["reconcile_accounting", "payroll::", "accounting_deliveries", "AccountingDelivery"] {
+        for banned in [
+            "reconcile_accounting",
+            "payroll::",
+            "accounting_deliveries",
+            "AccountingDelivery",
+        ] {
             assert!(!code.contains(banned), "{file} mentions {banned}");
         }
     }
@@ -293,6 +322,20 @@ fn the_payroll_reconciliation_is_linked_not_duplicated() {
 
 async fn here<T>(work: impl AsyncFnOnce(Tenant) -> T) -> T {
     in_tenant("maju-jaya", async || work(tenant().await).await).await
+}
+
+/// Publishes an event stamped with the application's clock: the database would stamp it with its own.
+async fn publish(subject: &str) {
+    publish_event(subject).await;
+    here(async |tenant| {
+        let newest = events::latest_id(TenantScope::of(&tenant)).await.unwrap();
+        update!(OutboxEvent::query().filter(OutboxEvent::id.eq(newest)) {
+            occurred_at: laravel::now().timestamp(),
+        })
+        .await
+        .unwrap();
+    })
+    .await
 }
 
 async fn pass_on() {
@@ -327,7 +370,10 @@ async fn held(subscription: u64) -> Vec<WebhookDeliveryRow> {
 }
 
 async fn delivery_of(subscription: u64, event_id: &str) -> Option<WebhookDeliveryRow> {
-    held(subscription).await.into_iter().find(|row| row.event_id == event_id)
+    held(subscription)
+        .await
+        .into_iter()
+        .find(|row| row.event_id == event_id)
 }
 
 async fn lose(subscription: u64, event_id: &str) {
@@ -405,9 +451,17 @@ async fn against_as(
 ) -> Result<Run, ReconciliationRefusal> {
     in_tenant("maju-jaya", async || {
         let (tenant, actor) = (tenant().await, person(sub).await);
-        reconcile_events::against_list(&reconciliation_ports(), &tenant, &actor, subscription, window.0, window.1, file)
-            .await
-            .unwrap()
+        reconcile_events::against_list(
+            &reconciliation_ports(),
+            &tenant,
+            &actor,
+            subscription,
+            window.0,
+            window.1,
+            file,
+        )
+        .await
+        .unwrap()
     })
     .await
 }
@@ -416,7 +470,7 @@ async fn against(subscription: u64, file: &[u8]) -> Run {
     against_as("sub-sari", subscription, around(), file).await.expect("run")
 }
 
-async fn redeliver_as(sub: &str, run: u64) -> Result<Redelivery, ReconciliationRefusal> {
+async fn redeliver_as(sub: &str, run: u64) -> Result<Resent, ReconciliationRefusal> {
     in_tenant("maju-jaya", async || {
         let (tenant, actor) = (tenant().await, person(sub).await);
         reconcile_events::redeliver_missing(&reconciliation_ports(), &tenant, &actor, run)
@@ -426,7 +480,7 @@ async fn redeliver_as(sub: &str, run: u64) -> Result<Redelivery, ReconciliationR
     .await
 }
 
-async fn redeliver(run: u64) -> Redelivery {
+async fn redeliver(run: u64) -> Resent {
     redeliver_as("sub-sari", run).await.expect("sent again")
 }
 
@@ -559,6 +613,33 @@ async fn internal_run_looks_only_at_the_window(app: Application) {
 
     let nothing = internal(at("2026-12-14T02:00:01Z"), at("2026-12-14T03:59:59Z")).await;
     assert_eq!((nothing.published, nothing.orphans), (0, 0));
+    // An event at the very end of a window belongs to the next one.
+    let ending = internal(at("2026-12-14T01:00:00Z"), at("2026-12-14T02:00:00Z")).await;
+    assert_eq!((ending.published, ending.orphans), (0, 0));
+}
+
+#[laravel::test(app = create)]
+async fn events_from_before_the_subscription_are_not_owed_to_it(app: Application) {
+    office(&app).await;
+    publish("E-000").await;
+    pass_on().await;
+    let subscription = register(URL_A, &["hrms.employee.*"]).await.id;
+    publish("E-001").await;
+    pass_on().await;
+    let ids = outbox_ids().await;
+    assert!(held(subscription).await.iter().all(|row| row.event_id == ids[1]));
+
+    let (from, to) = around();
+    let internal = internal(from, to).await;
+    assert_eq!((internal.published, internal.orphans), (1, 0));
+    let listed = against(subscription, &list_of(&[&ids[1]])).await;
+    assert_eq!(
+        (listed.published, listed.matched, listed.missing, listed.unknown),
+        (1, 1, 0, 0)
+    );
+    // The older event is not something HRMS owes it, so listing it is listing something unknown.
+    let older = against(subscription, &list_of(&[&ids[0], &ids[1]])).await;
+    assert_eq!((older.published, older.matched, older.unknown), (1, 1, 1));
 }
 
 // The run against what a subscriber holds.
@@ -588,9 +669,30 @@ async fn a_run_against_a_list_tells_what_both_have_what_is_missing_and_what_is_u
     // Looking changes nothing.
     assert_eq!(held(subscription).await.len(), 3);
     assert_eq!(
-        held(subscription).await.iter().map(|row| row.resends).collect::<Vec<_>>(),
+        held(subscription)
+            .await
+            .iter()
+            .map(|row| row.resends)
+            .collect::<Vec<_>>(),
         vec![0, 0, 0]
     );
+}
+
+#[laravel::test(app = create)]
+async fn a_list_in_a_workbook_is_read_like_one_in_a_csv(app: Application) {
+    office(&app).await;
+    let (subscription, ids) = three_events().await;
+    let cells: Vec<Vec<String>> = ["event_id", ids[0].as_str(), ids[1].as_str()]
+        .into_iter()
+        .map(|cell| vec![cell.to_owned()])
+        .collect();
+    let book = spreadsheet::xlsx_bytes(&cells).unwrap();
+
+    let found = against(subscription, &book).await;
+
+    assert_eq!((found.published, found.received, found.matched), (3, Some(2), 2));
+    assert_eq!(found.missing_ids, vec![ids[2].clone()]);
+    assert!(found.unknown_ids.is_empty());
 }
 
 #[laravel::test(app = create)]
@@ -601,10 +703,19 @@ async fn a_list_that_names_all_of_them_leaves_nothing_missing(app: Application) 
 
     let found = against(subscription, &list_of(&names)).await;
 
-    assert_eq!((found.published, found.matched, found.missing, found.unknown, found.duplicates), (3, 3, 0, 0, 0));
+    assert_eq!(
+        (
+            found.published,
+            found.matched,
+            found.missing,
+            found.unknown,
+            found.duplicates
+        ),
+        (3, 3, 0, 0, 0)
+    );
     assert!(found.missing_ids.is_empty() && found.unknown_ids.is_empty());
     // Nothing to send again; asking for it does not fail and does nothing.
-    assert_eq!(redeliver(found.id).await, Redelivery::default());
+    assert_eq!(redeliver(found.id).await, Resent::default());
 }
 
 #[laravel::test(app = create)]
@@ -620,10 +731,16 @@ async fn a_run_against_a_list_looks_at_the_events_of_that_subscription_in_the_wi
 
     // The second happened after the window.
     let early = against(employees, &list_of(&[&ids[0]])).await;
-    assert_eq!((early.published, early.matched, early.missing, early.unknown), (1, 1, 0, 0));
+    assert_eq!(
+        (early.published, early.matched, early.missing, early.unknown),
+        (1, 1, 0, 0)
+    );
     // The subscriber of payroll was owed neither: what it lists is not something HRMS owes it.
     let wrong = against(payroll, &list_of(&[&ids[0]])).await;
-    assert_eq!((wrong.published, wrong.matched, wrong.missing, wrong.unknown), (0, 0, 0, 1));
+    assert_eq!(
+        (wrong.published, wrong.matched, wrong.missing, wrong.unknown),
+        (0, 0, 0, 1)
+    );
 }
 
 #[laravel::test(app = create)]
@@ -657,7 +774,10 @@ async fn a_run_against_a_list_refuses_a_list_that_is_wrong_and_writes_nothing(ap
         long.push('\n');
     }
     let too_many = against_as("sub-sari", subscription, window, long.as_bytes()).await;
-    assert_eq!(too_many.unwrap_err(), ReconciliationRefusal::BadList(ListRefusal::TooMany));
+    assert_eq!(
+        too_many.unwrap_err(),
+        ReconciliationRefusal::BadList(ListRefusal::TooMany)
+    );
 
     let empty = against_as("sub-sari", subscription, window, b"event_id\n").await;
     assert_eq!(empty.unwrap_err(), ReconciliationRefusal::BadList(ListRefusal::Empty));
@@ -666,9 +786,18 @@ async fn a_run_against_a_list_refuses_a_list_that_is_wrong_and_writes_nothing(ap
 
     let huge = vec![b'a'; 5 * 1024 * 1024 + 1];
     let too_large = against_as("sub-sari", subscription, window, &huge).await;
-    assert_eq!(too_large.unwrap_err(), ReconciliationRefusal::BadList(ListRefusal::TooLarge));
+    assert_eq!(
+        too_large.unwrap_err(),
+        ReconciliationRefusal::BadList(ListRefusal::TooLarge)
+    );
 
-    let broken = against_as("sub-sari", subscription, window, b"PK\x03\x04 isi yang bukan buku kerja").await;
+    let broken = against_as(
+        "sub-sari",
+        subscription,
+        window,
+        b"PK\x03\x04 isi yang bukan buku kerja",
+    )
+    .await;
     assert!(matches!(
         broken.unwrap_err(),
         ReconciliationRefusal::BadList(ListRefusal::Unreadable(_))
@@ -711,12 +840,23 @@ async fn redelivery_by_event_id_creates_one_delivery_and_receiver_dedupes_by_eve
 
     let sent = redeliver(found.id).await;
 
-    assert_eq!(sent, Redelivery { created: 0, requeued: 1, waiting: 0, skipped: 0 });
+    assert_eq!(
+        sent,
+        Resent {
+            created: 0,
+            requeued: 1,
+            waiting: 0,
+            skipped: 0
+        }
+    );
     // One delivery for the subscription, due again with the same event id and its tries counted anew.
     let all = held(subscription).await;
     assert_eq!(all.len(), 3);
     let again = delivery_of(subscription, &ids[2]).await.unwrap();
-    assert_eq!((again.status.as_str(), again.attempts, again.resends), ("pending", 0, 1));
+    assert_eq!(
+        (again.status.as_str(), again.attempts, again.resends),
+        ("pending", 0, 1)
+    );
     deliver().await;
     assert_eq!(fake.sent().len(), 4);
     assert_eq!(held(subscription).await.len(), 3);
@@ -775,10 +915,22 @@ async fn redelivery_counts_what_became_of_each_event(app: Application) {
 
     let sent = redeliver(found.id).await;
 
-    assert_eq!(sent, Redelivery { created: 1, requeued: 2, waiting: 1, skipped: 1 });
+    assert_eq!(
+        sent,
+        Resent {
+            created: 1,
+            requeued: 2,
+            waiting: 1,
+            skipped: 1
+        }
+    );
     let status = |id: &str| {
         let id = id.to_owned();
-        async move { delivery_of(subscription, &id).await.map(|row| (row.status, row.resends)) }
+        async move {
+            delivery_of(subscription, &id)
+                .await
+                .map(|row| (row.status, row.resends))
+        }
     };
     assert_eq!(status(&ids[0]).await, Some(("pending".to_owned(), 1)));
     assert_eq!(status(&ids[1]).await, Some(("pending".to_owned(), 0)));
@@ -818,7 +970,15 @@ async fn redelivery_is_refused_for_an_internal_run_a_stranger_and_a_subscription
     switch(subscription, true).await.unwrap();
     // Switching on moved what it receives to what happens from now: what it holds is still there.
     let sent = redeliver(found.id).await;
-    assert_eq!(sent, Redelivery { created: 0, requeued: 0, waiting: 2, skipped: 0 });
+    assert_eq!(
+        sent,
+        Resent {
+            created: 0,
+            requeued: 0,
+            waiting: 2,
+            skipped: 0
+        }
+    );
 }
 
 // What is written down.
@@ -840,7 +1000,10 @@ async fn run_records_counts_operator_window_and_subscription(app: Application) {
     assert!(read.created_at >= at("2026-12-14T02:00:00Z") && read.created_at < to);
     let second = internal(from, to).await;
     let listed = runs_as("sub-sari").await.unwrap();
-    assert_eq!(listed.iter().map(|run| run.id).collect::<Vec<_>>(), vec![second.id, found.id]);
+    assert_eq!(
+        listed.iter().map(|run| run.id).collect::<Vec<_>>(),
+        vec![second.id, found.id]
+    );
 
     // Audited without a single id of an event and without anything of the file.
     let written = audits("integrations.reconciliation").await;
@@ -900,7 +1063,12 @@ async fn sending_again_is_audited_with_counts_only(app: Application) {
     assert_eq!(written[0].actor_sub.as_deref(), Some("sub-sari"));
     let meta = written[0].meta.0.clone();
     assert_eq!(
-        (meta["created"].clone(), meta["requeued"].clone(), meta["waiting"].clone(), meta["skipped"].clone()),
+        (
+            meta["created"].clone(),
+            meta["requeued"].clone(),
+            meta["waiting"].clone(),
+            meta["skipped"].clone()
+        ),
         (json!(0), json!(2), json!(0), json!(0))
     );
     assert_eq!(meta["subscription"], subscription);
@@ -921,14 +1089,23 @@ async fn needs_integrations_manage_else_refused(app: Application) {
     let (from, to) = around();
     let before = stored_runs().await.len();
 
-    assert_eq!(internal_as("sub-budi", from, to).await, Err(ReconciliationRefusal::NotAllowed));
+    assert_eq!(
+        internal_as("sub-budi", from, to).await,
+        Err(ReconciliationRefusal::NotAllowed)
+    );
     assert_eq!(
         against_as("sub-budi", subscription, around(), &list_of(&[&ids[1]])).await,
         Err(ReconciliationRefusal::NotAllowed)
     );
-    assert_eq!(redeliver_as("sub-budi", found.id).await, Err(ReconciliationRefusal::NotAllowed));
+    assert_eq!(
+        redeliver_as("sub-budi", found.id).await,
+        Err(ReconciliationRefusal::NotAllowed)
+    );
     assert_eq!(runs_as("sub-budi").await, Err(ReconciliationRefusal::NotAllowed));
-    assert_eq!(run_as("sub-budi", found.id).await, Err(ReconciliationRefusal::NotAllowed));
+    assert_eq!(
+        run_as("sub-budi", found.id).await,
+        Err(ReconciliationRefusal::NotAllowed)
+    );
 
     // Nothing was made, sent again, or written down.
     assert_eq!(stored_runs().await.len(), before);
@@ -956,8 +1133,14 @@ async fn a_subscription_that_is_unknown_or_off_and_a_window_that_is_wrong_are_re
         against_as("sub-sari", subscription, (from, from), &file).await,
         Err(ReconciliationRefusal::BadWindow)
     );
-    assert_eq!(internal_as("sub-sari", to, from).await, Err(ReconciliationRefusal::BadWindow));
-    assert_eq!(internal_as("sub-sari", from, from).await, Err(ReconciliationRefusal::BadWindow));
+    assert_eq!(
+        internal_as("sub-sari", to, from).await,
+        Err(ReconciliationRefusal::BadWindow)
+    );
+    assert_eq!(
+        internal_as("sub-sari", from, from).await,
+        Err(ReconciliationRefusal::BadWindow)
+    );
     switch(subscription, false).await.unwrap();
     assert_eq!(
         against_as("sub-sari", subscription, (from, to), &file).await,
@@ -993,8 +1176,10 @@ async fn a_window_with_more_than_fifty_thousand_events_is_refused(app: Applicati
         against_as("sub-sari", subscription, wide, &list_of(&[UNKNOWN])).await,
         Err(ReconciliationRefusal::WindowTooLarge)
     );
+    // An internal run may not begin before deliveries are kept; from a month back it is the size that refuses.
+    let kept = (laravel::now().timestamp() - (30 * 24).hours(), wide.1);
     assert_eq!(
-        internal_as("sub-sari", wide.0, wide.1).await,
+        internal_as("sub-sari", kept.0, kept.1).await,
         Err(ReconciliationRefusal::WindowTooLarge)
     );
     assert!(stored_runs().await.is_empty());
@@ -1015,7 +1200,7 @@ async fn isolation(app: Application) {
         // of its own that is not ours, and a run of its own.
         laravel::db::query!(
             "INSERT INTO outbox_events (event_id, tenant_id, tenant_public_id, name, subject, payload, occurred_at, fanned_out_at) \
-             VALUES ({foreign}, {other}, 'lain', 'hrms.employee.created.v1', 'x', jsonb_build_object('a', 1), now(), now())"
+             VALUES ({foreign}, {other}, 'lain', 'hrms.employee.created.v1', 'x', jsonb_build_object('a', 1), '2026-12-14 02:00:00', now())"
         )
         .statement()
         .await
@@ -1065,7 +1250,10 @@ async fn isolation(app: Application) {
     .await;
     assert!(runs_as("sub-sari").await.unwrap().iter().all(|run| run.id != theirs));
     assert_eq!(run_as("sub-sari", theirs).await, Err(ReconciliationRefusal::UnknownRun));
-    assert_eq!(redeliver_as("sub-sari", theirs).await, Err(ReconciliationRefusal::UnknownRun));
+    assert_eq!(
+        redeliver_as("sub-sari", theirs).await,
+        Err(ReconciliationRefusal::UnknownRun)
+    );
 
     // Nothing of this organisation shows in another's database.
     let elsewhere = in_tenant("sentosa", async || {
@@ -1090,4 +1278,31 @@ async fn isolation(app: Application) {
     })
     .await;
     assert_eq!(elsewhere, (0, 0));
+}
+
+#[laravel::test(app = create)]
+async fn an_internal_run_does_not_look_back_further_than_deliveries_are_kept(app: Application) {
+    use crate::domains::integrations::RECONCILIATION_REACH_DAYS;
+
+    office(&app).await;
+    register(URL_A, &["hrms.employee.*"]).await;
+    publish("E-001").await;
+    pass_on().await;
+    let now = laravel::now().timestamp();
+    let ahead = now + 1.hours();
+
+    // As far back as the reach, to the second, is taken; a second further is not.
+    let reach = now - (RECONCILIATION_REACH_DAYS * 24).hours();
+    assert!(internal_as("sub-sari", reach, ahead).await.is_ok());
+    let before = stored_runs().await.len();
+    assert_eq!(
+        internal_as("sub-sari", reach - 1.seconds(), ahead).await,
+        Err(ReconciliationRefusal::BeyondRetention)
+    );
+    // It writes nothing, makes no delivery, and says so in a fixed sentence.
+    assert_eq!(stored_runs().await.len(), before);
+    let said = crate::domains::integrations::delivery::http::responses::reconciliation_message(
+        &ReconciliationRefusal::BeyondRetention,
+    );
+    assert!(said.contains("89 hari") && !said.contains("E-001"), "{said}");
 }

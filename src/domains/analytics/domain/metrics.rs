@@ -211,6 +211,14 @@ const fn operational(
     }
 }
 
+impl MetricDefinition {
+    /// The same metric at a later version: its formula changed after it was first released, so what a
+    /// tenant certified before no longer holds.
+    const fn at_version(self, version: u32) -> Self {
+        Self { version, ..self }
+    }
+}
+
 const CATALOG: [MetricDefinition; 22] = [
     operational(
         MetricKey::Headcount,
@@ -304,7 +312,8 @@ const CATALOG: [MetricDefinition; 22] = [
         Sensitivity::Confidential,
         Audience::Team,
         OwnerRole::Hr,
-    ),
+    )
+    .at_version(2),
     operational(
         MetricKey::OvertimeHours,
         "Jam lembur",
@@ -383,7 +392,8 @@ const CATALOG: [MetricDefinition; 22] = [
         Sensitivity::Internal,
         Audience::Company,
         OwnerRole::Recruitment,
-    ),
+    )
+    .at_version(2),
     operational(
         MetricKey::OfferAcceptanceRate,
         "Tingkat offer diterima",
@@ -393,7 +403,8 @@ const CATALOG: [MetricDefinition; 22] = [
         Sensitivity::Internal,
         Audience::Company,
         OwnerRole::Recruitment,
-    ),
+    )
+    .at_version(2),
     operational(
         MetricKey::FunnelConversion,
         "Konversi pipeline rekrutmen",

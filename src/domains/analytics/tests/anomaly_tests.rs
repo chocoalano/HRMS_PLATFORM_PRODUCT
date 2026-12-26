@@ -13,23 +13,26 @@ use serde_json::{Value, json};
 
 use super::audience_tests::user;
 use super::trail_tests::{AUDITOR, KEEPER, NAMELESS, OUTSIDER, at, other_tenant, staff};
+use crate::domains::analytics::SettingsRepository as _;
 use crate::domains::analytics::application::jobs::queue_scans;
 use crate::domains::analytics::application::ports::Ports;
 use crate::domains::analytics::domain::anomaly::{
     AccessSample, AnomalyRefusal, BURST_LIMITS, EMPLOYEE_LIMITS, EVIDENCE_LIMIT, Finding, Hit, Kind, NOTE_LENGTH,
-    REFUSAL_LIMITS, Rule, Severity, Status, Thresholds, after_hours_export, burst, detect, first_export,
+    REFUSAL_LIMITS, Rule, Severity, Status, Thresholds, WINDOW_LIMITS, after_hours_export, burst, detect, first_export,
     grant_then_export, grantee_of, kind_of, note, refusals, scanned_actions, scope, sensitive_export, shut_out,
 };
 use crate::domains::analytics::domain::repositories::AnomalyRepository;
 use crate::domains::analytics::domain::taxonomy::{self, Category};
+use crate::domains::analytics::infrastructure::postgres_settings_repository::PostgresSettingsRepository;
 use crate::domains::analytics::infrastructure::records::{AnalyticsAnomalyFinding, AnalyticsSetting};
+use crate::domains::analytics::{AccessWatch, Scanned, WorkingHours, manage_settings};
 use crate::domains::analytics::{DecideFinding, ScanTenantJob, ports, scan_access};
-use crate::domains::analytics::{Scanned, manage_settings};
 use crate::shared::audit::AuditEvent;
 use crate::shared::auth::access::permission;
 use crate::shared::tenancy::{TenantScope, zone};
 use crate::testing::fixtures::workforce::{Person, joins, let_out, suspends, tenant, told_to};
 use crate::testing::fixtures::{break_audit, create, in_tenant, platform, tenant_id};
+use laravel::time::civil;
 
 const NOW: &str = "2026-12-14T03:00:00Z";
 const DEWI: &str = "sub-dewi";
@@ -92,7 +95,7 @@ fn rules(hits: &[Hit]) -> Vec<Rule> {
 #[test]
 fn burst_of_30_in_10_minutes() {
     // At the threshold, and one under it.
-    let hits = burst(&together(DEWI, Kind::Read, 30), 30);
+    let hits = burst(&together(DEWI, Kind::Read, 30), 30, 10);
     assert_eq!(hits.len(), 1);
     assert_eq!(
         (hits[0].rule, hits[0].actor_sub.as_str(), hits[0].count),
@@ -100,7 +103,7 @@ fn burst_of_30_in_10_minutes() {
     );
     assert_eq!(hits[0].severity, Severity::Medium);
     assert_eq!(hits[0].window_start, base());
-    assert!(burst(&together(DEWI, Kind::Read, 29), 30).is_empty());
+    assert!(burst(&together(DEWI, Kind::Read, 29), 30, 10).is_empty());
 
     // The ten minutes are counted from the first row to the last, the last second included.
     let spread = |last: i64| -> Vec<AccessSample> {
@@ -108,47 +111,53 @@ fn burst_of_30_in_10_minutes() {
             .chain((0..29).map(|i| read(i + 2, DEWI, last)))
             .collect()
     };
-    assert_eq!(burst(&spread(600), 30).len(), 1);
-    assert!(burst(&spread(601), 30).is_empty());
+    assert_eq!(burst(&spread(600), 30, 10).len(), 1);
+    assert!(burst(&spread(601), 30, 10).is_empty());
 
     // Taking a file counts as much as looking; being refused, or being given a permission, does not.
     let mixed: Vec<AccessSample> = together(DEWI, Kind::Read, 15)
         .into_iter()
         .chain((15..30).map(|i| sample(i + 1, DEWI, Kind::Export, 0)))
         .collect();
-    assert_eq!(burst(&mixed, 30).len(), 1);
+    assert_eq!(burst(&mixed, 30, 10).len(), 1);
     let refused: Vec<AccessSample> = together(DEWI, Kind::Read, 29)
         .into_iter()
         .chain([sample(30, DEWI, Kind::Refusal, 0)])
         .collect();
-    assert!(burst(&refused, 30).is_empty());
+    assert!(burst(&refused, 30, 10).is_empty());
 
     // Two people each doing half of it are two people doing little.
     let halves: Vec<AccessSample> = together(DEWI, Kind::Read, 15)
         .into_iter()
         .chain((15..30).map(|i| read(i + 1, EKO, 0)))
         .collect();
-    assert!(burst(&halves, 30).is_empty());
+    assert!(burst(&halves, 30, 10).is_empty());
 
     // The tenant's own number moves it.
-    assert_eq!(burst(&together(DEWI, Kind::Read, 10), 10).len(), 1);
-    assert!(burst(&together(DEWI, Kind::Read, 9), 10).is_empty());
+    assert_eq!(burst(&together(DEWI, Kind::Read, 10), 10, 10).len(), 1);
+    assert!(burst(&together(DEWI, Kind::Read, 9), 10, 10).is_empty());
 
     // Three times the threshold is serious; one under that is not.
-    assert_eq!(burst(&together(DEWI, Kind::Read, 90), 30)[0].severity, Severity::High);
-    assert_eq!(burst(&together(DEWI, Kind::Read, 89), 30)[0].severity, Severity::Medium);
+    assert_eq!(
+        burst(&together(DEWI, Kind::Read, 90), 30, 10)[0].severity,
+        Severity::High
+    );
+    assert_eq!(
+        burst(&together(DEWI, Kind::Read, 89), 30, 10)[0].severity,
+        Severity::Medium
+    );
 
     // A burst is told once for the hour it began in, and again in the next.
     let twice_in_an_hour: Vec<AccessSample> = (0..30)
         .map(|i| read(i + 1, DEWI, 0))
         .chain((0..30).map(|i| read(i + 31, DEWI, 1800)))
         .collect();
-    assert_eq!(burst(&twice_in_an_hour, 30).len(), 1);
+    assert_eq!(burst(&twice_in_an_hour, 30, 10).len(), 1);
     let in_two_hours: Vec<AccessSample> = (0..30)
         .map(|i| read(i + 1, DEWI, 0))
         .chain((0..30).map(|i| read(i + 31, DEWI, 5400)))
         .collect();
-    assert_eq!(burst(&in_two_hours, 30).len(), 2);
+    assert_eq!(burst(&in_two_hours, 30, 10).len(), 2);
 }
 
 #[test]
@@ -360,6 +369,7 @@ fn permission_grant_then_export_within_24h() {
 fn every_rule_runs_with_the_thresholds_it_is_given() {
     let looser = Thresholds {
         burst_accesses: 10,
+        burst_minutes: 10,
         distinct_employees: 10,
         refusals: 2,
     };
@@ -380,38 +390,75 @@ fn every_rule_runs_with_the_thresholds_it_is_given() {
 fn thresholds_have_limits_and_a_tenant_never_leaves_them() {
     let kept = Thresholds::default();
     assert_eq!(
-        (kept.burst_accesses, kept.distinct_employees, kept.refusals),
-        (30, 50, 3)
+        (
+            kept.burst_accesses,
+            kept.burst_minutes,
+            kept.distinct_employees,
+            kept.refusals
+        ),
+        (30, 10, 50, 3)
     );
     assert!(kept.check().is_ok());
-    for (low, high) in [BURST_LIMITS, EMPLOYEE_LIMITS, REFUSAL_LIMITS] {
+    for (low, high) in [BURST_LIMITS, WINDOW_LIMITS, EMPLOYEE_LIMITS, REFUSAL_LIMITS] {
         assert!(low < high);
     }
 
-    let with = |burst: u32, employees: u32, refused: u32| Thresholds {
+    let with = |burst: u32, minutes: u32, employees: u32, refused: u32| Thresholds {
         burst_accesses: burst,
+        burst_minutes: minutes,
         distinct_employees: employees,
         refusals: refused,
     };
-    assert!(with(10, 10, 2).check().is_ok());
-    assert!(with(200, 500, 20).check().is_ok());
+    assert!(with(10, 1, 10, 2).check().is_ok());
+    assert!(with(200, 60, 500, 20).check().is_ok());
     for bad in [
-        with(9, 50, 3),
-        with(201, 50, 3),
-        with(30, 9, 3),
-        with(30, 501, 3),
-        with(30, 50, 1),
-        with(30, 50, 21),
+        with(9, 10, 50, 3),
+        with(201, 10, 50, 3),
+        with(0, 10, 50, 3),
+        with(30, 0, 50, 3),
+        with(30, 61, 50, 3),
+        with(30, 10, 9, 3),
+        with(30, 10, 501, 3),
+        with(30, 10, 50, 1),
+        with(30, 10, 50, 21),
     ] {
         assert_eq!(bad.check(), Err(AnomalyRefusal::BadThreshold), "{bad:?}");
         assert!(bad.clamped().check().is_ok());
     }
-    assert_eq!(with(5, 1000, 0).clamped(), with(10, 500, 2));
+    assert_eq!(with(5, 0, 1000, 0).clamped(), with(10, 1, 500, 2));
     assert_eq!(
-        with(30, 50, 3).changed(&with(31, 50, 4)),
-        ["anomaly_burst_accesses", "anomaly_refusals"]
+        with(30, 10, 50, 3).changed(&with(31, 15, 50, 4)),
+        ["anomaly_burst_accesses", "anomaly_burst_minutes", "anomaly_refusals"]
     );
     assert!(kept.changed(&kept).is_empty());
+}
+
+#[test]
+fn a_burst_is_counted_within_the_minutes_the_tenant_chose() {
+    // Thirty rows spread over twenty minutes, one every 41 seconds or so.
+    let spread: Vec<AccessSample> = (0..30).map(|i| read(i + 1, DEWI, (i as i64) * 41)).collect();
+
+    assert!(burst(&spread, 30, 10).is_empty());
+    assert_eq!(burst(&spread, 30, 20).len(), 1);
+    assert!(burst(&spread, 30, 19).is_empty());
+    // One minute is as short as it goes: the rows of a minute are the rows from the first to the last second.
+    assert_eq!(burst(&together(DEWI, Kind::Read, 10), 10, 1).len(), 1);
+    let two_minutes: Vec<AccessSample> = (0..10).map(|i| read(i + 1, DEWI, (i as i64) * 7)).collect();
+    assert_eq!(burst(&two_minutes, 10, 1).len(), 0);
+    assert_eq!(burst(&two_minutes, 10, 2).len(), 1);
+    // The default of the code is ten minutes.
+    let at_ten = Thresholds::default();
+    assert_eq!(
+        detect(&together(DEWI, Kind::Read, 30), &at_ten).len(),
+        detect(
+            &together(DEWI, Kind::Read, 30),
+            &Thresholds {
+                burst_minutes: 10,
+                ..at_ten
+            }
+        )
+        .len()
+    );
 }
 
 #[test]
@@ -925,22 +972,34 @@ async fn a_permission_given_and_a_file_taken_within_a_day_is_one_high_finding(ap
     assert_eq!(rows[0].evidence.0, [given, taken]);
 }
 
-async fn save_thresholds(sub: &str, wanted: Thresholds) -> Result<(), AnomalyRefusal> {
+async fn save_watch(sub: &str, wanted: AccessWatch) -> Result<(), AnomalyRefusal> {
     let (actor, tenant) = (user(sub).await, tenant().await);
     in_tenant("maju-jaya", async || {
-        manage_settings::save_thresholds(&ports(), &tenant, &actor, wanted)
+        manage_settings::save_watch(&ports(), &tenant, &actor, wanted)
             .await
             .unwrap()
     })
     .await
 }
 
-async fn thresholds() -> Thresholds {
+async fn watch() -> AccessWatch {
     let scope = TenantScope::of(&tenant().await);
     in_tenant("maju-jaya", async || {
-        manage_settings::thresholds(&ports(), scope).await.unwrap()
+        manage_settings::watch(&ports(), scope).await.unwrap()
     })
     .await
+}
+
+async fn watch_of(tenant: &crate::shared::tenancy::Tenant, slug: &str) -> AccessWatch {
+    let scope = TenantScope::of(tenant);
+    in_tenant(slug, async || manage_settings::watch(&ports(), scope).await.unwrap()).await
+}
+
+fn with_numbers(thresholds: Thresholds) -> AccessWatch {
+    AccessWatch {
+        thresholds,
+        ..AccessWatch::default()
+    }
 }
 
 #[laravel::test(app = create)]
@@ -949,7 +1008,7 @@ async fn tenant_thresholds_override_within_limits(app: Application) {
     opens(DEWI, 12, 10).await;
 
     // Twelve is under thirty.
-    assert_eq!(thresholds().await, Thresholds::default());
+    assert_eq!(watch().await, AccessWatch::default());
     assert!(scan(NOW).await.kept.is_empty());
 
     // Whoever manages analytics may move it, and not past the limits either way.
@@ -957,8 +1016,11 @@ async fn tenant_thresholds_override_within_limits(app: Application) {
         burst_accesses: 10,
         ..Thresholds::default()
     };
-    assert_eq!(save_thresholds(AUDITOR, strict).await, Err(AnomalyRefusal::NotAllowed));
-    assert_eq!(thresholds().await, Thresholds::default());
+    assert_eq!(
+        save_watch(AUDITOR, with_numbers(strict)).await,
+        Err(AnomalyRefusal::NotAllowed)
+    );
+    assert_eq!(watch().await, AccessWatch::default());
     for bad in [
         Thresholds {
             burst_accesses: 9,
@@ -966,6 +1028,14 @@ async fn tenant_thresholds_override_within_limits(app: Application) {
         },
         Thresholds {
             burst_accesses: 201,
+            ..strict
+        },
+        Thresholds {
+            burst_minutes: 0,
+            ..strict
+        },
+        Thresholds {
+            burst_minutes: 61,
             ..strict
         },
         Thresholds {
@@ -980,17 +1050,17 @@ async fn tenant_thresholds_override_within_limits(app: Application) {
         Thresholds { refusals: 21, ..strict },
     ] {
         assert_eq!(
-            save_thresholds(ANALYST, bad).await,
+            save_watch(ANALYST, with_numbers(bad)).await,
             Err(AnomalyRefusal::BadThreshold),
             "{bad:?}"
         );
     }
-    assert_eq!(thresholds().await, Thresholds::default());
-    assert_eq!(save_thresholds(ANALYST, strict).await, Ok(()));
-    assert_eq!(thresholds().await, strict);
+    assert_eq!(watch().await, AccessWatch::default());
+    assert_eq!(save_watch(ANALYST, with_numbers(strict)).await, Ok(()));
+    assert_eq!(watch().await, with_numbers(strict));
 
     // The trail names what changed and not what it changed to; the same numbers again write nothing.
-    assert_eq!(save_thresholds(ANALYST, strict).await, Ok(()));
+    assert_eq!(save_watch(ANALYST, with_numbers(strict)).await, Ok(()));
     let entries = audited("analytics.settings_saved").await;
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].meta.0, json!({ "changed": ["anomaly_burst_accesses"] }));
@@ -1004,6 +1074,7 @@ async fn tenant_thresholds_override_within_limits(app: Application) {
     in_tenant("maju-jaya", async || {
         update!(AnalyticsSetting::query().filter(AnalyticsSetting::tenant_id.eq(scope.id())) {
             anomaly_burst_accesses: Some(1),
+            anomaly_burst_minutes: Some(0),
             anomaly_distinct_employees: Some(9000),
             anomaly_refusals: Some(0),
         })
@@ -1011,11 +1082,265 @@ async fn tenant_thresholds_override_within_limits(app: Application) {
         .unwrap();
     })
     .await;
-    let read = thresholds().await;
+    let read = watch().await.thresholds;
     assert_eq!(
-        (read.burst_accesses, read.distinct_employees, read.refusals),
-        (10, 500, 2)
+        (
+            read.burst_accesses,
+            read.burst_minutes,
+            read.distinct_employees,
+            read.refusals
+        ),
+        (10, 1, 500, 2)
     );
+}
+
+#[laravel::test(app = create)]
+async fn the_window_of_a_burst_is_the_tenants_to_move(app: Application) {
+    world(&app).await;
+    // Thirty openings one every forty seconds: twenty minutes, so not a burst of ten.
+    for i in 0..30 {
+        let when = base() - (20 * 60 - i * 40).seconds();
+        trail(
+            DEWI,
+            "employee.identity_viewed",
+            Some("employee:1"),
+            json!({}),
+            &when.to_string(),
+        )
+        .await;
+    }
+    assert!(by_rule(&scan(NOW).await.kept, Rule::Burst).is_empty());
+
+    let longer = Thresholds {
+        burst_minutes: 20,
+        ..Thresholds::default()
+    };
+    assert_eq!(save_watch(ANALYST, with_numbers(longer)).await, Ok(()));
+    assert_eq!(by_rule(&scan(NOW).await.kept, Rule::Burst), [DEWI]);
+    let entries = audited("analytics.settings_saved").await;
+    assert_eq!(entries[0].meta.0, json!({ "changed": ["anomaly_burst_minutes"] }));
+}
+
+fn hours(from: u8, until: u8, weekend_rest: bool) -> AccessWatch {
+    AccessWatch {
+        hours: WorkingHours {
+            from,
+            until,
+            weekend_rest,
+        },
+        ..AccessWatch::default()
+    }
+}
+
+fn local_at(text: &str) -> civil::DateTime {
+    text.parse().unwrap()
+}
+
+#[test]
+fn the_working_day_is_seven_to_nineteen_with_the_weekend_at_rest_until_it_is_moved() {
+    let kept = WorkingHours::default();
+    assert_eq!((kept.from, kept.until, kept.weekend_rest), (7, 19, true));
+    assert!(kept.check().is_ok());
+
+    // A Monday: the first hour is in, the last second of the last hour is in, the hour of nineteen is out.
+    assert!(!kept.is_after(local_at("2026-12-14T07:00:00")));
+    assert!(!kept.is_after(local_at("2026-12-14T18:59:59")));
+    assert!(kept.is_after(local_at("2026-12-14T19:00:00")));
+    assert!(kept.is_after(local_at("2026-12-14T06:59:59")));
+    assert!(kept.is_after(local_at("2026-12-19T10:00:00")));
+    assert!(kept.is_after(local_at("2026-12-20T10:00:00")));
+
+    let nine_to_five = WorkingHours {
+        from: 9,
+        until: 17,
+        weekend_rest: true,
+    };
+    assert!(nine_to_five.is_after(local_at("2026-12-14T08:59:59")));
+    assert!(!nine_to_five.is_after(local_at("2026-12-14T09:00:00")));
+    assert!(!nine_to_five.is_after(local_at("2026-12-14T16:59:59")));
+    assert!(nine_to_five.is_after(local_at("2026-12-14T17:00:00")));
+
+    // Not at rest on the weekend: a Saturday is judged by the hour like any day.
+    let open_weekends = WorkingHours {
+        weekend_rest: false,
+        ..kept
+    };
+    assert!(!open_weekends.is_after(local_at("2026-12-19T10:00:00")));
+    assert!(open_weekends.is_after(local_at("2026-12-19T20:00:00")));
+    // Until midnight runs to the end of the day.
+    let late = WorkingHours { until: 24, ..kept };
+    assert!(!late.is_after(local_at("2026-12-14T23:59:59")));
+    assert!(late.is_after(local_at("2026-12-14T06:00:00")));
+}
+
+#[test]
+fn working_hours_start_before_they_end_and_stay_within_the_day() {
+    for good in [(0, 24), (0, 1), (23, 24), (7, 19), (9, 10)] {
+        assert!(hours(good.0, good.1, true).hours.check().is_ok(), "{good:?}");
+    }
+    for bad in [(19, 7), (8, 8), (24, 24), (24, 25), (0, 0), (7, 25), (23, 23), (5, 5)] {
+        assert_eq!(
+            hours(bad.0, bad.1, true).hours.check(),
+            Err(AnomalyRefusal::BadHours),
+            "{bad:?}"
+        );
+        assert_eq!(hours(bad.0, bad.1, true).check(), Err(AnomalyRefusal::BadHours));
+    }
+    // The numbers are looked at before the hours, and a bad number is not a bad hour.
+    let both = AccessWatch {
+        thresholds: Thresholds {
+            burst_accesses: 1,
+            ..Thresholds::default()
+        },
+        ..hours(19, 7, true)
+    };
+    assert_eq!(both.check(), Err(AnomalyRefusal::BadThreshold));
+
+    let before = WorkingHours::default();
+    assert!(before.changed(&before).is_empty());
+    assert_eq!(
+        before.changed(&WorkingHours {
+            from: 8,
+            until: 20,
+            weekend_rest: false
+        }),
+        ["export_hours_from", "export_hours_until", "export_weekend_rest"]
+    );
+    assert_eq!(
+        AccessWatch::default().changed(&hours(9, 19, true)),
+        ["export_hours_from"]
+    );
+}
+
+#[laravel::test(app = create)]
+async fn the_working_day_of_the_tenant_decides_what_is_after_hours(app: Application) {
+    world(&app).await;
+    // A Monday in Jakarta: half past nine in the morning, half past five in the afternoon, and Saturday noon.
+    for (who, when) in [
+        (DEWI, "2026-12-14T02:30:00Z"),
+        (EKO, "2026-12-14T10:30:00Z"),
+        (GITA, "2026-12-19T05:00:00Z"),
+    ] {
+        trail(who, "employee.identity_exported", Some("employee:1"), json!({}), when).await;
+    }
+
+    // As the code has it, Monday's half past five is in the day.
+    let before = scan("2026-12-14T11:00:00Z").await;
+    assert!(by_rule(&before.kept, Rule::AfterHours).is_empty());
+
+    // Nine to five, the weekend working: half past five is out of the day, half past nine is not.
+    assert_eq!(save_watch(ANALYST, hours(9, 17, false)).await, Ok(()));
+    let after = scan("2026-12-14T11:01:00Z").await;
+    assert_eq!(by_rule(&after.kept, Rule::AfterHours), [EKO]);
+    // Saturday noon is in the day now that the weekend is not at rest.
+    let saturday = scan("2026-12-19T06:00:00Z").await;
+    assert!(by_rule(&saturday.kept, Rule::AfterHours).is_empty());
+    let entries = audited("analytics.settings_saved").await;
+    assert_eq!(
+        entries[0].meta.0,
+        json!({ "changed": ["export_hours_from", "export_hours_until", "export_weekend_rest"] })
+    );
+}
+
+#[laravel::test(app = create)]
+async fn hours_that_make_no_sense_are_refused_and_change_nothing(app: Application) {
+    world(&app).await;
+
+    for (from, until) in [(19, 7), (8, 8), (24, 25), (0, 0)] {
+        assert_eq!(
+            save_watch(ANALYST, hours(from, until, true)).await,
+            Err(AnomalyRefusal::BadHours),
+            "{from}-{until}"
+        );
+    }
+    assert_eq!(
+        save_watch(AUDITOR, hours(9, 17, true)).await,
+        Err(AnomalyRefusal::NotAllowed)
+    );
+    assert_eq!(watch().await, AccessWatch::default());
+    assert!(audited("analytics.settings_saved").await.is_empty());
+
+    // Saved, it reads back; saved again, it writes nothing more.
+    assert_eq!(save_watch(ANALYST, hours(8, 20, false)).await, Ok(()));
+    assert_eq!(watch().await, hours(8, 20, false));
+    assert_eq!(save_watch(ANALYST, hours(8, 20, false)).await, Ok(()));
+    assert_eq!(audited("analytics.settings_saved").await.len(), 1);
+}
+
+#[laravel::test(app = create)]
+async fn what_was_never_set_is_the_codes_and_half_a_pair_of_hours_is_nothing(app: Application) {
+    world(&app).await;
+    let scope = TenantScope::of(&tenant().await);
+
+    // A row that exists with nothing about watching in it.
+    in_tenant("maju-jaya", async || {
+        let kept = crate::domains::analytics::Settings::default();
+        PostgresSettingsRepository.save(scope, &kept).await.unwrap();
+    })
+    .await;
+    assert_eq!(watch().await, AccessWatch::default());
+
+    // Only the start was written, by hand: the pair is not read, the weekend still stands as it was.
+    in_tenant("maju-jaya", async || {
+        update!(AnalyticsSetting::query().filter(AnalyticsSetting::tenant_id.eq(scope.id())) {
+            export_hours_from: Some(9),
+            export_weekend_rest: Some(false),
+        })
+        .await
+        .unwrap();
+    })
+    .await;
+    let read = watch().await.hours;
+    assert_eq!((read.from, read.until, read.weekend_rest), (7, 19, false));
+
+    // A pair that is not in order is not read either.
+    in_tenant("maju-jaya", async || {
+        update!(AnalyticsSetting::query().filter(AnalyticsSetting::tenant_id.eq(scope.id())) {
+            export_hours_from: Some(20),
+            export_hours_until: Some(6),
+        })
+        .await
+        .unwrap();
+    })
+    .await;
+    let read = watch().await.hours;
+    assert_eq!((read.from, read.until), (7, 19));
+}
+
+#[laravel::test(app = create)]
+async fn what_one_tenant_sets_is_not_what_another_reads(app: Application) {
+    world(&app).await;
+    let other = other_tenant().await;
+    let chosen = AccessWatch {
+        thresholds: Thresholds {
+            burst_accesses: 11,
+            burst_minutes: 3,
+            distinct_employees: 12,
+            refusals: 4,
+        },
+        hours: WorkingHours {
+            from: 10,
+            until: 15,
+            weekend_rest: false,
+        },
+    };
+
+    assert_eq!(save_watch(ANALYST, chosen).await, Ok(()));
+
+    assert_eq!(watch().await, chosen);
+    assert_eq!(watch_of(&other, "sentosa").await, AccessWatch::default());
+
+    // And the other way: what the other tenant keeps leaves ours as it was.
+    let theirs = hours(6, 22, true);
+    in_tenant("sentosa", async || {
+        PostgresSettingsRepository
+            .save_watch(TenantScope::of(&other), &theirs)
+            .await
+            .unwrap();
+    })
+    .await;
+    assert_eq!(watch_of(&other, "sentosa").await, theirs);
+    assert_eq!(watch().await, chosen);
 }
 
 #[laravel::test(app = create)]

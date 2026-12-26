@@ -370,7 +370,7 @@ async fn accounting_resend_still_clears_the_payroll_exception(app: Application) 
 
 /// Setting the delivery aside does not say that finance has what the period carries.
 #[laravel::test(app = create)]
-async fn a_discarded_delivery_leaves_the_exception_for_finance_and_reads_as_called_off(app: Application) {
+async fn a_discarded_delivery_leaves_the_exception_for_finance_and_reads_as_discarded(app: Application) {
     let platform = platform();
     let _web = platform.serve();
     let office = bridge(&app, &platform).await;
@@ -398,15 +398,15 @@ async fn a_discarded_delivery_leaves_the_exception_for_finance_and_reads_as_call
 
     assert_eq!(delivery_status(&office, &key).await, Some(DeliveryStatus::Discarded));
     assert_eq!(prop(&app, &hr, PAGE, "exceptions").await[0]["open"], true);
-    // The page has no word for it yet.
-    assert_eq!(prop(&app, &hr, PAGE, "delivery").await["status"], "cancelled");
+    // Set aside by a person is not called off by the system: each has its own word.
+    assert_eq!(prop(&app, &hr, PAGE, "delivery").await["status"], "discarded");
     let report = prop(&app, &hr, "/payroll/reconciliation", "report").await;
-    assert_eq!(report["rows"][0]["delivery"]["status"], "cancelled");
-    // Out of the failed queue, and told there as called off too.
+    assert_eq!(report["rows"][0]["delivery"]["status"], "discarded");
+    // Out of the failed queue, and told there as discarded too.
     assert_eq!(prop(&app, &hr, "/integrations/deliveries", "failed").await, 0);
     assert_eq!(
         prop(&app, &hr, "/integrations/deliveries", "deliveries").await[0]["status"],
-        "cancelled"
+        "discarded"
     );
     let fake = world(client::sequence().when_empty(ok()));
     assert_eq!(deliver(&app, &office, 1_000).await.accepted, 0);

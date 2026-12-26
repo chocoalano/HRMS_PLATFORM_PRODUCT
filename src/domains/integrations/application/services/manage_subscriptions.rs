@@ -7,11 +7,11 @@ use serde_json::json;
 use url::Url;
 
 use crate::domains::integrations::application::commands::{SubscriptionChange, SubscriptionDraft};
-use crate::domains::integrations::application::ports::{Journal, Operators, Variables, WebhookPorts};
+use crate::domains::integrations::application::ports::{Bell, Journal, Operators, Variables, WebhookPorts};
 use crate::domains::integrations::domain::patterns::{EVERYTHING, coverage, tidy};
 use crate::domains::integrations::domain::policies::check_url;
 use crate::domains::integrations::domain::repositories::SubscriptionRepository;
-use crate::domains::integrations::domain::secret_ref::SecretRef;
+use crate::domains::integrations::domain::secret_ref::{SecretRef, tenant_prefix};
 use crate::domains::integrations::domain::subscription::{MAX_SUBSCRIPTIONS, NAME_MAX, NewSubscription, Subscription};
 use crate::domains::integrations::domain::{AuditAction, AuditEntry, SubscriptionRefusal};
 use crate::shared::auth::User;
@@ -42,7 +42,7 @@ pub async fn create(
         patterns: draft.patterns,
         everything: draft.everything,
     };
-    let checked = check(ports, &asked).and_then(|checked| Ok((checked, secret(ports, &draft.secret)?)));
+    let checked = check(ports, &asked).and_then(|checked| Ok((checked, secret(ports, tenant, &draft.secret)?)));
     let (checked, secret) = match checked {
         Ok(passed) => passed,
         Err(refusal) => return Ok(Err(refusal)),
@@ -154,7 +154,7 @@ pub async fn rotate_secret(
         let Some(current) = ports.subscriptions().find(scope, id).await? else {
             return Ok(Err(SubscriptionRefusal::UnknownSubscription));
         };
-        let new = match secret(ports, &input) {
+        let new = match secret(ports, tenant, &input) {
             Ok(new) => new,
             Err(refusal) => return Ok(Err(refusal)),
         };
@@ -172,11 +172,20 @@ pub async fn rotate_secret(
             }),
         };
         ports.journal().audit(tenant, Some(actor), entry).await?;
+        // A reference that had to be replaced is, now: what was said of it is done with.
+        if let Err(error) = ports.bell().settle(tenant, &stale_key(id)).await {
+            laravel::report(error);
+        }
         let changed = ports.subscriptions().find(scope, id).await?;
 
         Ok(changed.ok_or(SubscriptionRefusal::UnknownSubscription))
     })
     .await
+}
+
+/// What the bell says of a subscription whose reference no longer fits the tenant's prefix.
+pub fn stale_key(id: u64) -> String {
+    format!("webhook:{id}:secret")
 }
 
 struct Checked {
@@ -203,11 +212,12 @@ fn check(ports: &impl WebhookPorts, asked: &SubscriptionChange) -> Result<Checke
     })
 }
 
-/// A reference that can sign now: a variable has to be there, and long enough.
-fn secret(ports: &impl WebhookPorts, input: &str) -> Result<SecretRef, SubscriptionRefusal> {
-    let secret = SecretRef::parse(input).map_err(SubscriptionRefusal::BadSecret)?;
+/// A reference that can sign now: a variable has to be the tenant's own, and there, and long enough.
+fn secret(ports: &impl WebhookPorts, tenant: &Tenant, input: &str) -> Result<SecretRef, SubscriptionRefusal> {
+    let prefix = tenant_prefix(&tenant.sso_tenant_id);
+    let secret = SecretRef::parse(input, &prefix).map_err(SubscriptionRefusal::BadSecret)?;
     secret
-        .resolve(|name| ports.variables().variable(name))
+        .resolve(&prefix, |name| ports.variables().variable(name))
         .map_err(SubscriptionRefusal::BadSecret)?;
 
     Ok(secret)

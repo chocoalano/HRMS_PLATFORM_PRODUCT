@@ -32,6 +32,10 @@ pub struct AnalyticsSetting {
     pub anomaly_burst_accesses: Option<i32>,
     pub anomaly_distinct_employees: Option<i32>,
     pub anomaly_refusals: Option<i32>,
+    pub anomaly_burst_minutes: Option<i32>,
+    pub export_hours_from: Option<i32>,
+    pub export_hours_until: Option<i32>,
+    pub export_weekend_rest: Option<bool>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

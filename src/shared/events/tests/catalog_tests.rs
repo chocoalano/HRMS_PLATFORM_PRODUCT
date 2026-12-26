@@ -144,6 +144,59 @@ fn catalog_payload_keys_are_promised_and_contain_no_free_text_fields() {
 }
 
 #[test]
+fn only_an_event_that_is_deprecated_may_carry_free_text() {
+    for (name, key) in FREE_TEXT_EXCEPTIONS {
+        let entry = catalog::find(name).unwrap_or_else(|| panic!("{name} is not listed"));
+        assert!(
+            entry.deprecated.is_some(),
+            "{name} carries `{key}` and is not deprecated"
+        );
+        assert!(
+            catalog::superseded(name),
+            "{name} is deprecated and nothing replaces it"
+        );
+    }
+    // The other way: nothing that is not an exception has a free-text key, deprecated or not.
+    for entry in EVENTS.iter().filter(|entry| entry.deprecated.is_none()) {
+        assert!(
+            !entry.keys.iter().any(|key| FREE_TEXT_KEYS.contains(key)),
+            "{} is current and promises free text",
+            entry.name
+        );
+    }
+}
+
+#[test]
+fn a_deprecated_event_has_a_newer_version_and_says_what_ends_it() {
+    let deprecated: Vec<_> = EVENTS.iter().filter(|entry| entry.deprecated.is_some()).collect();
+    assert_eq!(
+        deprecated.iter().map(|entry| entry.name).collect::<Vec<_>>(),
+        ["hrms.payroll.cutoff_reopened.v1"]
+    );
+    for entry in deprecated {
+        let note = entry.deprecated.unwrap();
+        assert!(catalog::superseded(entry.name), "{} has no newer version", entry.name);
+        assert!(note.contains("Usang") && note.contains("Dihentikan"), "{note}");
+    }
+    assert!(!catalog::superseded("hrms.payroll.cutoff_reopened.v2"));
+    assert!(!catalog::superseded("hrms.payroll.cutoff_locked.v1"));
+    assert!(!catalog::superseded("hrms.nothing.here.v1"));
+}
+
+#[test]
+fn the_second_version_of_the_reopened_period_promises_what_the_first_did_but_the_reason() {
+    let v1 = catalog::find("hrms.payroll.cutoff_reopened.v1").unwrap();
+    let v2 = catalog::find("hrms.payroll.cutoff_reopened.v2").expect("the .v2 is listed");
+
+    assert_eq!(v2.keys, ["period", "from_state", "from_version", "to_version"]);
+    let kept: Vec<_> = v1.keys.iter().filter(|key| **key != "reason").collect();
+    assert_eq!(v2.keys.iter().collect::<Vec<_>>(), kept);
+    assert!(v2.keys.iter().all(|key| !FREE_TEXT_KEYS.contains(key)));
+    assert_eq!(v2.class, v1.class);
+    assert!(v2.deprecated.is_none());
+}
+
+#[test]
 fn the_new_events_promise_identifiers_and_no_text() {
     let keys = |name: &str| {
         catalog::find(name)

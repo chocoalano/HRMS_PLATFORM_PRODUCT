@@ -70,7 +70,8 @@ pub struct DeadLetter {
     pub failed_at: Timestamp,
 }
 
-/// A body with what may not be shown taken out. Only the functions here make one.
+/// A body with what may not be shown taken out: only the keys the catalog promises are in it. Only the
+/// functions here make one.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Masked(Value);
 
@@ -80,17 +81,28 @@ impl Masked {
     }
 }
 
-/// The body of an event by what the catalog says of it. What the catalog does not speak for is hidden.
+/// The body of an event by what the catalog says of it. A key the catalog promises is there, with its
+/// value or that it is withheld; a key it does not promise is not there at all, and neither is its value.
 pub fn mask(event: &str, payload: &Value) -> Masked {
     let Some(fields) = payload.as_object() else {
         return Masked(json!(HIDDEN));
     };
-    let entry = catalog::find(event);
-    let masked = fields.iter().map(|(key, value)| {
-        let shown = entry.is_some_and(|entry| may_show(entry, key, value));
-
-        (key.clone(), if shown { value.clone() } else { json!(HIDDEN) })
-    });
+    let Some(entry) = catalog::find(event) else {
+        return Masked(json!({}));
+    };
+    let masked = fields
+        .iter()
+        .filter(|(key, _)| entry.keys.contains(&key.as_str()))
+        .map(|(key, value)| {
+            (
+                key.clone(),
+                if may_show(entry, key, value) {
+                    value.clone()
+                } else {
+                    json!(HIDDEN)
+                },
+            )
+        });
 
     Masked(Value::Object(masked.collect()))
 }

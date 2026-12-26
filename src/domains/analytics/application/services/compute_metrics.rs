@@ -1,18 +1,23 @@
 //! The metrics of the catalog, worked out from the rows of their dataset. Each formula is a plain
 //! function of the rows, so that a dashboard and a report that read the same rows show the same figure.
 
+use std::collections::hash_map::DefaultHasher;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::sync::Arc;
 
-use crate::domains::analytics::application::ports::Ports;
+use crate::domains::analytics::application::ports::{Ports, Scoped};
 use crate::domains::analytics::application::services::read_dataset::Dataset;
+use crate::domains::analytics::application::services::read_dataset::narrowed;
 use crate::domains::analytics::application::services::{derive_audience, read_dataset};
 use crate::domains::analytics::domain::certification::{Standing, standing};
-use crate::domains::analytics::domain::dataset::{FeedQuery, Period, Row, Value, dataset};
+use crate::domains::analytics::domain::dataset::{DatasetSpec, FeedQuery, Period, Row, Value, dataset};
 use crate::domains::analytics::domain::metrics::{MetricDefinition, MetricKey, definition};
 use crate::domains::analytics::domain::privacy::{Shown, is_small, shown};
 use crate::domains::analytics::domain::repositories::{CertificationRepository, SettingsRepository};
 use crate::domains::analytics::domain::{AnalyticsRefusal, Audience, Lineage};
 use crate::shared::auth::User;
+use crate::shared::tenancy::branch_access::Seen;
 use crate::shared::tenancy::{Tenant, TenantScope};
 use laravel::time::ToSpan;
 use laravel::time::civil::Date;
@@ -107,56 +112,242 @@ pub struct BranchReading {
 
 const NO_BRANCH: &str = "Tanpa cabang";
 
+/// A department of the people a figure counts, and what it came to there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct DepartmentReading {
+    pub department: String,
+    pub people: Shown,
+    pub reading: Option<Reading>,
+}
+
+const NO_DEPARTMENT: &str = "Tanpa departemen";
+
 /// What a metric is worked out from: the person's view, how far it stands certified, and the rows.
 struct Prepared {
     one: &'static MetricDefinition,
     standing: Standing,
     audience: Audience,
-    read: Dataset,
+    read: Arc<Dataset>,
     threshold: u8,
 }
 
-/// Refused when the person may not look, when the metric is narrower than their view, when money or
-/// the law has not been certified, or when its dataset is not published yet.
-async fn prepare(
-    ports: &impl Ports,
-    tenant: &Tenant,
-    user: &User,
-    key: MetricKey,
-    period: Period,
-) -> laravel::Result<Result<Prepared, AnalyticsRefusal>> {
-    let scope = TenantScope::of(tenant);
-    let one = definition(key);
-    let scoped = match derive_audience::run(ports, tenant, user).await? {
-        Ok(scoped) => scoped,
-        Err(refusal) => return Ok(Err(refusal)),
-    };
-    if !scoped.audience.reaches(one.floor) {
-        return Ok(Err(AnalyticsRefusal::BeyondScope));
-    }
-    let kept = ports.certifications().find(scope, key).await?;
-    let standing = standing(one, kept.as_ref());
-    if standing == Standing::Hidden {
-        return Ok(Err(AnalyticsRefusal::NotCertified));
-    }
-    let Some(spec) = dataset(one.dataset) else {
-        return Ok(Err(AnalyticsRefusal::NotComputable));
-    };
+/// One person's reading of the metrics: the view they have, how few people a group may have, and the
+/// datasets already read for it. Ask for the view once and read many metrics and months through it;
+/// what is read twice for the same days is read once.
+pub struct Reader {
+    scope: TenantScope,
+    audience: Audience,
+    people: Seen,
+    branches: Vec<u64>,
+    threshold: u8,
+    memo: HashMap<(&'static str, Period), Arc<Dataset>>,
+}
 
-    let audience = scoped.audience;
-    let read = match read_dataset::read(ports, scope, scoped, spec, &FeedQuery::new(period)).await? {
-        Ok(read) => read,
-        Err(refusal) => return Ok(Err(refusal)),
-    };
-    let threshold = ports.settings().get(scope).await?.privacy_threshold;
+impl Reader {
+    /// Refused when the person may not look at analytics at all.
+    pub async fn of(
+        ports: &impl Ports,
+        tenant: &Tenant,
+        user: &User,
+    ) -> laravel::Result<Result<Self, AnalyticsRefusal>> {
+        let scope = TenantScope::of(tenant);
+        let scoped = match derive_audience::run(ports, tenant, user).await? {
+            Ok(scoped) => scoped,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let threshold = ports.settings().get(scope).await?.privacy_threshold;
 
-    Ok(Ok(Prepared {
-        one,
-        standing,
-        audience,
-        read,
-        threshold,
-    }))
+        Ok(Ok(Self {
+            scope,
+            audience: scoped.audience,
+            people: scoped.people,
+            branches: scoped.branches,
+            threshold,
+            memo: HashMap::new(),
+        }))
+    }
+
+    pub const fn audience(&self) -> Audience {
+        self.audience
+    }
+
+    pub const fn threshold(&self) -> u8 {
+        self.threshold
+    }
+
+    /// Who this reading reaches, in a few characters that differ when the people differ: what is kept
+    /// of a reading is kept under it, and never served to a view that reaches other people.
+    pub fn view_key(&self) -> String {
+        let name = serde_json::to_value(self.audience)
+            .ok()
+            .and_then(|value| value.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        match narrowed(self.people.clone()) {
+            None => format!("{name}:all"),
+            Some(people) => {
+                let mut ids: Vec<u64> = people.iter().copied().collect();
+                ids.sort_unstable();
+                let mut hasher = DefaultHasher::new();
+                ids.hash(&mut hasher);
+
+                format!("{name}:{}:{:016x}", ids.len(), hasher.finish())
+            }
+        }
+    }
+
+    /// The definition of a metric and how the tenant has it certified, when this view may be shown it:
+    /// refused when the metric is narrower than the view, and when money or the law is not certified.
+    pub async fn admit(
+        &self,
+        ports: &impl Ports,
+        key: MetricKey,
+    ) -> laravel::Result<Result<(&'static MetricDefinition, Standing), AnalyticsRefusal>> {
+        let one = definition(key);
+        if !self.audience.reaches(one.floor) {
+            return Ok(Err(AnalyticsRefusal::BeyondScope));
+        }
+        let kept = ports.certifications().find(self.scope, key).await?;
+        let standing = standing(one, kept.as_ref());
+        if standing == Standing::Hidden {
+            return Ok(Err(AnalyticsRefusal::NotCertified));
+        }
+
+        Ok(Ok((one, standing)))
+    }
+
+    async fn rows(
+        &mut self,
+        ports: &impl Ports,
+        spec: &DatasetSpec,
+        period: Period,
+    ) -> laravel::Result<Result<Arc<Dataset>, AnalyticsRefusal>> {
+        if let Some(read) = self.memo.get(&(spec.key, period)) {
+            return Ok(Ok(read.clone()));
+        }
+        let scoped = Scoped {
+            audience: self.audience,
+            people: self.people.clone(),
+            branches: self.branches.clone(),
+        };
+        let read = match read_dataset::read(ports, self.scope, scoped, spec, &FeedQuery::new(period)).await? {
+            Ok(read) => Arc::new(read),
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        self.memo.insert((spec.key, period), read.clone());
+
+        Ok(Ok(read))
+    }
+
+    /// Refused when the person may not look, when the metric is narrower than their view, when money or
+    /// the law has not been certified, or when its dataset is not published yet.
+    async fn prepare(
+        &mut self,
+        ports: &impl Ports,
+        key: MetricKey,
+        period: Period,
+    ) -> laravel::Result<Result<Prepared, AnalyticsRefusal>> {
+        let (one, standing) = match self.admit(ports, key).await? {
+            Ok(admitted) => admitted,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let Some(spec) = dataset(one.dataset) else {
+            return Ok(Err(AnalyticsRefusal::NotComputable));
+        };
+        let read = match self.rows(ports, spec, period).await? {
+            Ok(read) => read,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+
+        Ok(Ok(Prepared {
+            one,
+            standing,
+            audience: self.audience,
+            read,
+            threshold: self.threshold,
+        }))
+    }
+
+    /// The figure of a metric for a period, within the view of this reader.
+    pub async fn figure(
+        &mut self,
+        ports: &impl Ports,
+        key: MetricKey,
+        period: Period,
+    ) -> laravel::Result<Result<Figure, AnalyticsRefusal>> {
+        let prepared = match self.prepare(ports, key, period).await? {
+            Ok(prepared) => prepared,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let reading = match compute(prepared.one, &prepared.read.rows, period, prepared.threshold) {
+            Ok(reading) => reading,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+
+        Ok(Ok(Figure {
+            key,
+            version: prepared.one.version,
+            standing: prepared.standing,
+            audience: prepared.audience,
+            period,
+            reading,
+            lineage: lineage_of(&prepared, period),
+        }))
+    }
+
+    /// The same figure, one for each branch among the people this reader may see.
+    pub async fn by_branch(
+        &mut self,
+        ports: &impl Ports,
+        key: MetricKey,
+        period: Period,
+    ) -> laravel::Result<Result<BranchFigure, AnalyticsRefusal>> {
+        let prepared = match self.prepare(ports, key, period).await? {
+            Ok(prepared) => prepared,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+        let groups = match by_branch(prepared.one, &prepared.read.rows, period, prepared.threshold) {
+            Ok(groups) => groups,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+
+        Ok(Ok(BranchFigure {
+            key,
+            version: prepared.one.version,
+            standing: prepared.standing,
+            audience: prepared.audience,
+            period,
+            groups,
+            lineage: lineage_of(&prepared, period),
+        }))
+    }
+
+    /// The same figure, one for each department among the people this reader may see.
+    pub async fn by_department(
+        &mut self,
+        ports: &impl Ports,
+        key: MetricKey,
+        period: Period,
+    ) -> laravel::Result<Result<Vec<DepartmentReading>, AnalyticsRefusal>> {
+        let prepared = match self.prepare(ports, key, period).await? {
+            Ok(prepared) => prepared,
+            Err(refusal) => return Ok(Err(refusal)),
+        };
+
+        Ok(by_department(
+            prepared.one,
+            &prepared.read.rows,
+            period,
+            prepared.threshold,
+        ))
+    }
+}
+
+fn lineage_of(prepared: &Prepared, period: Period) -> Lineage {
+    Lineage {
+        metric_versions: vec![(prepared.one.key, prepared.one.version)],
+        snapshot: snapshot_of(prepared.one, &prepared.read.rows, period),
+        ..prepared.read.lineage.clone()
+    }
 }
 
 /// The figure of a metric for a period, within the view of the person asking. Refused when they may
@@ -169,28 +360,10 @@ pub async fn run(
     key: MetricKey,
     period: Period,
 ) -> laravel::Result<Result<Figure, AnalyticsRefusal>> {
-    let prepared = match prepare(ports, tenant, user, key, period).await? {
-        Ok(prepared) => prepared,
-        Err(refusal) => return Ok(Err(refusal)),
-    };
-    let reading = match compute(prepared.one, &prepared.read.rows, period, prepared.threshold) {
-        Ok(reading) => reading,
-        Err(refusal) => return Ok(Err(refusal)),
-    };
-
-    Ok(Ok(Figure {
-        key,
-        version: prepared.one.version,
-        standing: prepared.standing,
-        audience: prepared.audience,
-        period,
-        reading,
-        lineage: Lineage {
-            metric_versions: vec![(key, prepared.one.version)],
-            snapshot: snapshot_of(prepared.one, &prepared.read.rows, period),
-            ..prepared.read.lineage
-        },
-    }))
+    match Reader::of(ports, tenant, user).await? {
+        Ok(mut reader) => reader.figure(ports, key, period).await,
+        Err(refusal) => Ok(Err(refusal)),
+    }
 }
 
 /// The same figure, one for each branch among the people the person may see. A branch of fewer people
@@ -203,28 +376,10 @@ pub async fn run_by_branch(
     key: MetricKey,
     period: Period,
 ) -> laravel::Result<Result<BranchFigure, AnalyticsRefusal>> {
-    let prepared = match prepare(ports, tenant, user, key, period).await? {
-        Ok(prepared) => prepared,
-        Err(refusal) => return Ok(Err(refusal)),
-    };
-    let groups = match by_branch(prepared.one, &prepared.read.rows, period, prepared.threshold) {
-        Ok(groups) => groups,
-        Err(refusal) => return Ok(Err(refusal)),
-    };
-
-    Ok(Ok(BranchFigure {
-        key,
-        version: prepared.one.version,
-        standing: prepared.standing,
-        audience: prepared.audience,
-        period,
-        groups,
-        lineage: Lineage {
-            metric_versions: vec![(key, prepared.one.version)],
-            snapshot: snapshot_of(prepared.one, &prepared.read.rows, period),
-            ..prepared.read.lineage
-        },
-    }))
+    match Reader::of(ports, tenant, user).await? {
+        Ok(mut reader) => reader.by_branch(ports, key, period).await,
+        Err(refusal) => Ok(Err(refusal)),
+    }
 }
 
 /// The metric of each branch's rows, by the branch a row says it is of. Only a dataset that says so can be cut.
@@ -251,25 +406,72 @@ pub fn by_branch(
     branches
         .into_iter()
         .map(|((branch_id, branch), rows)| {
-            let people = rows
-                .iter()
-                .filter_map(|row| row.int("employee_id"))
-                .collect::<HashSet<_>>()
-                .len() as u64;
-            let reading = if is_small(people, threshold) {
-                None
-            } else {
-                Some(compute(one, &rows, period, threshold)?)
-            };
+            let (people, reading) = group_reading(one, &rows, period, threshold)?;
 
             Ok(BranchReading {
                 branch_id,
                 branch,
-                people: shown(people, threshold),
+                people,
                 reading,
             })
         })
         .collect()
+}
+
+/// The metric of each department's rows, by the department a row says it is of. Only a dataset whose
+/// rows are of people and say so can be cut, and a department of too few people has no figure.
+pub fn by_department(
+    one: &MetricDefinition,
+    rows: &[Row],
+    period: Period,
+    threshold: u8,
+) -> Result<Vec<DepartmentReading>, AnalyticsRefusal> {
+    if !dataset(one.dataset)
+        .is_some_and(|spec| spec.field("department").is_some() && spec.field("employee_id").is_some())
+    {
+        return Err(AnalyticsRefusal::NotComputable);
+    }
+    let mut departments: BTreeMap<String, Vec<Row>> = BTreeMap::new();
+    for row in rows {
+        let name = row
+            .text("department")
+            .map_or_else(|| NO_DEPARTMENT.to_owned(), str::to_owned);
+        departments.entry(name).or_default().push(row.clone());
+    }
+
+    departments
+        .into_iter()
+        .map(|(department, rows)| {
+            let (people, reading) = group_reading(one, &rows, period, threshold)?;
+
+            Ok(DepartmentReading {
+                department,
+                people,
+                reading,
+            })
+        })
+        .collect()
+}
+
+/// The people of a group, and the figure of its rows unless they are too few to say it of.
+fn group_reading(
+    one: &MetricDefinition,
+    rows: &[Row],
+    period: Period,
+    threshold: u8,
+) -> Result<(Shown, Option<Reading>), AnalyticsRefusal> {
+    let people = rows
+        .iter()
+        .filter_map(|row| row.int("employee_id"))
+        .collect::<HashSet<_>>()
+        .len() as u64;
+    let reading = if is_small(people, threshold) {
+        None
+    } else {
+        Some(compute(one, rows, period, threshold)?)
+    };
+
+    Ok((shown(people, threshold), reading))
 }
 
 /// The reading of a metric over the rows of its dataset. `threshold` is the fewest people a group may

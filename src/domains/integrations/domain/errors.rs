@@ -69,8 +69,36 @@ pub enum ReconciliationRefusal {
     BadWindow,
     /// More events than a run takes.
     WindowTooLarge,
+    /// An internal run begins before the deliveries that are kept: what it would call missing may only
+    /// have been let go of.
+    BeyondRetention,
     BadList(ListRefusal),
     /// An internal run has made what was missing already.
     NotAListRun,
     AlreadyRedelivered,
+}
+
+/// Why an incident was not opened or moved on, or a target not set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IncidentRefusal {
+    /// The person does not manage integrations over the whole company.
+    NotAllowed,
+    UnknownIncident,
+    /// A title of no characters or of too many.
+    BadTitle,
+    /// A note of no characters or of too many, where one is asked for.
+    BadNote,
+    /// A reference that says nothing, or too much.
+    BadReference,
+    /// The incident is not in a state this can be done from.
+    WrongState,
+    /// A target of no minutes, or of more than a year.
+    BadTarget,
+}
+
+/// Why the health of the connections was not shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HealthRefusal {
+    /// The person does not manage integrations over the whole company.
+    NotAllowed,
 }

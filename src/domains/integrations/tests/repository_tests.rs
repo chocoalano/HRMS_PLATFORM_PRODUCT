@@ -67,7 +67,7 @@ async fn only_what_waits_or_failed_can_be_called_off_and_only_a_failed_one_sent_
             !deliveries.requeue(scope, one.id, now).await.unwrap(),
             "pending is not sent again"
         );
-        deliveries.accepted(scope, one.id, now, 200).await.unwrap();
+        deliveries.accepted(scope, one.id, now, 200, None).await.unwrap();
         assert!(
             !deliveries.cancel(scope, "k-1").await.unwrap(),
             "what arrived is not called off"
@@ -134,9 +134,15 @@ async fn a_delivery_called_off_during_its_try_stays_called_off(app: Application)
             deliveries.claim(scope, id, now, now + 5.minutes()).await.unwrap();
             assert!(deliveries.cancel(scope, key).await.unwrap());
             if key == "k-1" {
-                deliveries.give_up(scope, id, now, Some(500), "gagal").await.unwrap();
+                deliveries
+                    .give_up(scope, id, now, Some(500), None, "gagal")
+                    .await
+                    .unwrap();
             } else {
-                deliveries.retry_at(scope, id, now, Some(500), "gagal").await.unwrap();
+                deliveries
+                    .retry_at(scope, id, now, Some(500), None, "gagal")
+                    .await
+                    .unwrap();
             }
             let kept = deliver_events::delivery_of(&ports, scope, key).await.unwrap().unwrap();
             assert_eq!(kept.status, DeliveryStatus::Cancelled, "{key}");

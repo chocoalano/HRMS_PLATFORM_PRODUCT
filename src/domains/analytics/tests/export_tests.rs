@@ -16,10 +16,10 @@ use crate::domains::analytics::infrastructure::postgres_settings_repository::Pos
 use crate::domains::analytics::infrastructure::records::AnalyticsExportRequest;
 use crate::domains::analytics::infrastructure::run_files::SealedOutputs;
 use crate::domains::analytics::{
-    Classification, DecideExport, ExportFormat, ExportRefusal, Gate, Grant, GrantRepository as _, GrantState, Holds,
-    NewGrant, NewRun, Outcome, Outputs as _, Report, ReportSpec, RequestExport, Ruling, Run, RunKind,
-    RunRepository as _, RunStatus, Settings, SettingsRepository as _, TakeExport, Taken, Verdict, after_hours,
-    export_reports, gate, ports,
+    AccessWatch, Classification, DecideExport, ExportFormat, ExportRefusal, Gate, Grant, GrantRepository as _,
+    GrantState, Holds, NewGrant, NewRun, Outcome, Outputs as _, Report, ReportSpec, RequestExport, Ruling, Run,
+    RunKind, RunRepository as _, RunStatus, Settings, SettingsRepository as _, TakeExport, Taken, Verdict,
+    WorkingHours, export_reports, gate, ports,
 };
 use crate::domains::employees::records::ExportRequest as IdentityRequestRow;
 use crate::shared::audit::AuditEvent;
@@ -30,11 +30,11 @@ use crate::shared::tenancy::{Tenant, TenantScope};
 use crate::testing::fixtures::workforce::{let_out, suspends, told_to};
 use crate::testing::fixtures::{api, break_audit, create, in_tenant, platform, tenant_id};
 
-const ASKER: &str = "sub-sari";
-const APPROVER: &str = "sub-dewi";
-const EXPORTER: &str = "sub-eko";
-const TRUSTED: &str = "sub-budi";
-const KEEPER: &str = "sub-tamu";
+pub(super) const ASKER: &str = "sub-sari";
+pub(super) const APPROVER: &str = "sub-dewi";
+pub(super) const EXPORTER: &str = "sub-eko";
+pub(super) const TRUSTED: &str = "sub-budi";
+pub(super) const KEEPER: &str = "sub-tamu";
 
 const FIVE_PEOPLE: [&str; 2] = ["number", "name"];
 
@@ -148,16 +148,16 @@ fn local(text: &str) -> DateTime {
 #[test]
 fn the_working_day_is_seven_to_seven_on_weekdays() {
     // 2026-12-14 is a Monday.
-    assert!(!after_hours(local("2026-12-14T07:00:00")));
-    assert!(!after_hours(local("2026-12-14T12:30:00")));
-    assert!(!after_hours(local("2026-12-14T18:59:59")));
-    assert!(after_hours(local("2026-12-14T19:00:00")));
-    assert!(after_hours(local("2026-12-14T23:30:00")));
-    assert!(after_hours(local("2026-12-14T06:59:59")));
-    assert!(after_hours(local("2026-12-14T00:00:00")));
+    assert!(!WorkingHours::default().is_after(local("2026-12-14T07:00:00")));
+    assert!(!WorkingHours::default().is_after(local("2026-12-14T12:30:00")));
+    assert!(!WorkingHours::default().is_after(local("2026-12-14T18:59:59")));
+    assert!(WorkingHours::default().is_after(local("2026-12-14T19:00:00")));
+    assert!(WorkingHours::default().is_after(local("2026-12-14T23:30:00")));
+    assert!(WorkingHours::default().is_after(local("2026-12-14T06:59:59")));
+    assert!(WorkingHours::default().is_after(local("2026-12-14T00:00:00")));
     // A Saturday and a Sunday are not a working day, whatever the hour.
-    assert!(after_hours(local("2026-12-19T10:00:00")));
-    assert!(after_hours(local("2026-12-20T10:00:00")));
+    assert!(WorkingHours::default().is_after(local("2026-12-19T10:00:00")));
+    assert!(WorkingHours::default().is_after(local("2026-12-20T10:00:00")));
 }
 
 #[test]
@@ -181,6 +181,7 @@ fn a_refusal_has_its_own_word_for_the_trail_and_a_sentence_for_the_person() {
         AccountVoid,
         PermissionLost,
         FileGone,
+        TooManyRows,
     ];
     let mut codes: Vec<&str> = all.iter().map(|refusal| refusal.code()).collect();
     codes.sort_unstable();
@@ -193,7 +194,7 @@ fn a_refusal_has_its_own_word_for_the_trail_and_a_sentence_for_the_person() {
             !refusal
                 .message()
                 .chars()
-                .any(|character| character.is_ascii_digit() && refusal != PurposeTooLong)
+                .any(|character| character.is_ascii_digit() && refusal != PurposeTooLong && refusal != TooManyRows)
         );
     }
 }
@@ -204,7 +205,7 @@ async fn tenant_row() -> Tenant {
     crate::testing::fixtures::workforce::tenant().await
 }
 
-async fn hold(sub: &str, permissions: &[&str]) {
+pub(super) async fn hold(sub: &str, permissions: &[&str]) {
     let tenant = tenant_row().await;
     in_tenant("maju-jaya", async || {
         let person = User::first_where(User::sub.eq(sub)).await.unwrap().unwrap();
@@ -216,7 +217,7 @@ async fn hold(sub: &str, permissions: &[&str]) {
 
 /// Sari asks; Dewi may agree; Eko may export but is not trusted with the numbers; Budi is trusted and may
 /// not export, and reads the trail; Tamu manages the trail and nothing else.
-async fn staff() {
+pub(super) async fn staff() {
     hold(
         ASKER,
         &[
@@ -249,7 +250,7 @@ async fn staff() {
 }
 
 /// A report of the given shape, and a run of it that is over, whose file is in the vault.
-async fn ready(world: &World, sub: &str, spec: ReportSpec) -> (Report, Run) {
+pub(super) async fn ready(world: &World, sub: &str, spec: ReportSpec) -> (Report, Run) {
     let report = saved(world, sub, spec).await;
     let tenant = tenant_row().await;
     let run = in_tenant("maju-jaya", async || {
@@ -293,11 +294,11 @@ async fn ready(world: &World, sub: &str, spec: ReportSpec) -> (Report, Run) {
     (report, run)
 }
 
-fn internal() -> ReportSpec {
+pub(super) fn internal() -> ReportSpec {
     spec("employees.roster", &["department"])
 }
 
-fn confidential() -> ReportSpec {
+pub(super) fn confidential() -> ReportSpec {
     roster_of(&FIVE_PEOPLE)
 }
 
@@ -305,7 +306,7 @@ fn roster_of(fields: &[&str]) -> ReportSpec {
     spec("employees.roster", fields)
 }
 
-fn sensitive() -> ReportSpec {
+pub(super) fn sensitive() -> ReportSpec {
     spec("payroll.person_figures", &["number", "gross"])
 }
 
@@ -371,7 +372,7 @@ async fn take(world: &World, sub: &str, ready: &(Report, Run), id: u64) -> Resul
     .await
 }
 
-async fn rows() -> Vec<AnalyticsExportRequest> {
+pub(super) async fn rows() -> Vec<AnalyticsExportRequest> {
     in_tenant("maju-jaya", async || {
         AnalyticsExportRequest::query()
             .filter(AnalyticsExportRequest::kind.eq("report"))
@@ -384,7 +385,7 @@ async fn rows() -> Vec<AnalyticsExportRequest> {
 }
 
 /// The trail of the exports, the oldest first, as (action, meta).
-async fn trail() -> Vec<(String, serde_json::Value)> {
+pub(super) async fn trail() -> Vec<(String, serde_json::Value)> {
     in_tenant("maju-jaya", async || {
         AuditEvent::query()
             .filter(AuditEvent::action.starts_with("analytics.report_export_"))
@@ -1145,6 +1146,48 @@ async fn a_run_whose_file_is_gone_or_that_is_not_over_cannot_be_exported(app: Ap
     assert_eq!(trail().await.last().unwrap().1["reason"], "file_gone");
 }
 
+// A file that cannot be read is not a file that was cleared away.
+
+#[laravel::test(app = create)]
+async fn a_file_that_is_there_and_cannot_be_read_is_not_said_to_be_gone(app: Application) {
+    let _disk = storage::fake("local").unwrap();
+    let disk = storage::disk("local").unwrap();
+    let platform = platform();
+    let _fake = platform.serve();
+    let world = world(&app, &platform).await;
+    staff().await;
+    let (made, granted) = approved(&world).await;
+    let path = made.1.output_file.clone().unwrap();
+    let before = trail().await.len();
+    // Something other than what the application sealed lies where the file was kept.
+    disk.put(&path, "not what was sealed").await.unwrap();
+
+    let actor = user(ASKER).await;
+    let taken = in_tenant("maju-jaya", async || {
+        let command = TakeExport {
+            report_id: made.0.definition.public_id.clone(),
+            run_id: made.1.public_id.clone(),
+            export_id: granted.id,
+        };
+
+        export_reports::take(&ports(), &world.tenant, &actor, command).await
+    })
+    .await;
+
+    // A fault of the house, said as one; no line in the trail that says the file was cleared; the grant kept.
+    assert!(taken.is_err(), "{taken:?}");
+    assert_eq!(trail().await.len(), before);
+    assert_eq!(rows().await[0].download_count, 0);
+
+    // The file really gone while the run still names it is what the sentence says.
+    disk.delete(&path).await.unwrap();
+    assert_eq!(
+        take(&world, ASKER, &made, granted.id).await.err(),
+        Some(ExportRefusal::FileGone)
+    );
+    assert_eq!(trail().await.last().unwrap().1["reason"], "file_gone");
+}
+
 // What the trail and the bell say.
 
 #[laravel::test(app = create)]
@@ -1242,6 +1285,60 @@ async fn alert_goes_to_audit_view_holders_on_sensitive_download_second_attempt_a
     app.travel_to("2026-12-15T16:00:00Z".parse::<Timestamp>().unwrap());
     take(&world, ASKER, &count, night.id).await.unwrap();
     assert_eq!(told_to(TRUSTED).await.len(), 3);
+}
+
+#[laravel::test(app = create)]
+async fn the_alert_for_a_file_taken_after_hours_follows_the_working_day_the_tenant_set(app: Application) {
+    let _disk = storage::fake("local").unwrap();
+    let platform = platform();
+    let _fake = platform.serve();
+    let world = world(&app, &platform).await;
+    staff().await;
+    let scope = TenantScope::of(&world.tenant);
+    let people = ready(&world, ASKER, confidential()).await;
+    let evening = ask(&world, ASKER, &people, Some("Lembur"), ExportFormat::Csv)
+        .await
+        .unwrap();
+    let later = ask(&world, ASKER, &people, Some("Lagi"), ExportFormat::Csv)
+        .await
+        .unwrap();
+
+    // 21:00 in the company is inside a working day that runs until ten at night.
+    let until_ten = AccessWatch {
+        hours: WorkingHours {
+            from: 8,
+            until: 22,
+            weekend_rest: true,
+        },
+        ..AccessWatch::default()
+    };
+    in_tenant("maju-jaya", async || {
+        PostgresSettingsRepository.save_watch(scope, &until_ten).await.unwrap();
+    })
+    .await;
+    app.travel_to("2026-12-14T14:00:00Z".parse::<Timestamp>().unwrap());
+    take(&world, ASKER, &people, evening.id).await.unwrap();
+    assert!(told_to(TRUSTED).await.is_empty(), "{:?}", told_to(TRUSTED).await);
+
+    // And outside one that ends at eight in the evening.
+    let until_eight = AccessWatch {
+        hours: WorkingHours {
+            until: 20,
+            ..until_ten.hours
+        },
+        ..until_ten
+    };
+    in_tenant("maju-jaya", async || {
+        PostgresSettingsRepository
+            .save_watch(scope, &until_eight)
+            .await
+            .unwrap();
+    })
+    .await;
+    take(&world, ASKER, &people, later.id).await.unwrap();
+    let told = told_to(TRUSTED).await;
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].0.contains("luar jam kerja"), "{told:?}");
 }
 
 #[laravel::test(app = create)]
@@ -1742,4 +1839,112 @@ async fn api_takes_back_a_grant_and_refuses_what_is_not_asked_right(app: Applica
     let file = api::get(&app, ASKER, &format!("{item}/file")).await;
     file.assert_status(403);
     assert_eq!(api::body(&file)["error"]["code"], "export_revoked");
+}
+
+// The most rows an export may hold.
+
+/// The run of `made`, said to hold `rows` rows, with a file that really holds them.
+async fn holding(made: &(Report, Run), rows: usize) {
+    let tenant = tenant_row().await;
+    in_tenant("maju-jaya", async || {
+        let mut lines = Vec::with_capacity(rows + 1);
+        lines.push(vec!["number".to_owned(), "name".to_owned()]);
+        lines.extend((0..rows).map(|_| vec!["E".to_owned(), "N".to_owned()]));
+        let file = SealedOutputs.keep(&tenant, &csv_bytes(&lines).unwrap()).await.unwrap();
+        update!(crate::domains::analytics::infrastructure::records::AnalyticsReportRun::query()
+            .filter(crate::domains::analytics::infrastructure::records::AnalyticsReportRun::id.eq(made.1.id)) {
+            row_count: Some(i32::try_from(rows).unwrap()),
+            output_file: Some(file),
+        })
+        .await
+        .unwrap();
+    })
+    .await;
+}
+
+async fn run_of(made: &(Report, Run)) -> Run {
+    in_tenant("maju-jaya", async || {
+        PostgresRunRepository
+            .by_public_id(TenantScope::of(&tenant_row().await), &made.1.public_id)
+            .await
+            .unwrap()
+            .unwrap()
+    })
+    .await
+}
+
+#[laravel::test(app = create)]
+async fn a_file_of_the_limit_is_taken_in_every_format_and_one_row_more_is_refused(app: Application) {
+    use crate::domains::analytics::{ROW_LIMIT, TOO_MANY_ROWS};
+
+    let _disk = storage::fake("local").unwrap();
+    let platform = platform();
+    let _fake = platform.serve();
+    let world = world(&app, &platform).await;
+    staff().await;
+    hold(ASKER, &[permission::ANALYTICS_VIEW, permission::EMPLOYEES_VIEW]).await;
+    let made = ready(&world, ASKER, internal()).await;
+
+    // At the limit: asked for, and given, as a CSV, a sheet and a PDF.
+    holding(&made, ROW_LIMIT).await;
+    let fresh = run_of(&made).await;
+    let made = (made.0, fresh);
+    for format in [ExportFormat::Csv, ExportFormat::Xlsx, ExportFormat::Pdf] {
+        let granted = ask(&world, ASKER, &made, None, format).await.unwrap();
+        let taken = take(&world, ASKER, &made, granted.id).await.unwrap();
+        assert!(!taken.bytes.is_empty(), "{format:?}");
+    }
+
+    // One more: refused when asked, and no grant is left behind.
+    holding(&made, ROW_LIMIT + 1).await;
+    let fresh = run_of(&made).await;
+    let made = (made.0, fresh);
+    let before = rows().await.len();
+    for format in [ExportFormat::Csv, ExportFormat::Xlsx, ExportFormat::Pdf] {
+        let refused = ask(&world, ASKER, &made, None, format).await.unwrap_err();
+        assert_eq!(refused, ExportRefusal::TooManyRows);
+        assert_eq!(refused.message(), TOO_MANY_ROWS);
+    }
+    assert_eq!(rows().await.len(), before);
+}
+
+#[laravel::test(app = create)]
+async fn a_file_that_holds_more_than_its_run_says_is_refused_when_it_is_read(app: Application) {
+    use crate::domains::analytics::ROW_LIMIT;
+
+    let _disk = storage::fake("local").unwrap();
+    let platform = platform();
+    let _fake = platform.serve();
+    let world = world(&app, &platform).await;
+    staff().await;
+    hold(ASKER, &[permission::ANALYTICS_VIEW, permission::EMPLOYEES_VIEW]).await;
+    let made = ready(&world, ASKER, internal()).await;
+    let granted = ask(&world, ASKER, &made, None, ExportFormat::Csv).await.unwrap();
+
+    // The file grew past what the run says it holds; the grant is not used up by being refused.
+    holding(&made, ROW_LIMIT + 1).await;
+    in_tenant("maju-jaya", async || {
+        update!(crate::domains::analytics::infrastructure::records::AnalyticsReportRun::query()
+            .filter(crate::domains::analytics::infrastructure::records::AnalyticsReportRun::id.eq(made.1.id)) {
+            row_count: Some(2),
+        })
+        .await
+        .unwrap();
+    })
+    .await;
+    let fresh = run_of(&made).await;
+    let made = (made.0, fresh);
+
+    assert_eq!(
+        take(&world, ASKER, &made, granted.id).await.err(),
+        Some(ExportRefusal::TooManyRows)
+    );
+    let kept = rows().await;
+    assert_eq!(kept[0].download_count, 0);
+    let logged = trail().await;
+    assert!(
+        logged.iter().any(|(_, meta)| meta["reason"] == "too_many_rows"),
+        "{logged:?}"
+    );
+    assert!(!actions(&logged).contains(&"analytics.report_export_downloaded"));
 }

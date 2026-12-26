@@ -9,7 +9,7 @@ use crate::domains::payroll::infrastructure::records::PayrollSlipView;
 use crate::shared::audit::AuditEvent;
 use crate::shared::events::OutboxEvent;
 use crate::testing::fixtures::workforce::Person;
-use crate::testing::fixtures::{create, in_tenant, platform};
+use crate::testing::fixtures::{break_outbox, create, in_tenant, platform};
 
 const PAGE: &str = "/payroll/cutoffs/2026-12";
 
@@ -246,6 +246,54 @@ async fn opening_a_period_again_asks_for_the_reason_and_leaves_a_trail(app: Appl
         published("hrms.payroll.cutoff_reopened.v1").await[0]["reason"],
         "Salah hitung"
     );
+}
+
+#[laravel::test(app = create)]
+async fn the_old_and_the_new_version_of_the_reopening_are_published_together_or_not_at_all(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let office = bridge(&app, &platform).await;
+    office
+        .hr
+        .post(&app, "/payroll/cutoffs", json!({ "month": PERIOD }))
+        .await
+        .assert_redirect_to(PAGE);
+    office
+        .finance
+        .post(&app, &format!("{PAGE}/lock"), json!({}))
+        .await
+        .assert_redirect_back_without_errors();
+
+    // The events cannot be written: the period stays as it was, and neither version is left.
+    break_outbox("maju-jaya", true);
+    office
+        .finance
+        .post(&app, &format!("{PAGE}/reopening"), json!({ "reason": "Salah hitung" }))
+        .await
+        .assert_status(500);
+    break_outbox("maju-jaya", false);
+    assert_eq!(published("hrms.payroll.cutoff_reopened.v1").await.len(), 0);
+    assert_eq!(published("hrms.payroll.cutoff_reopened.v2").await.len(), 0);
+    let cutoff = prop(&app, &office.finance, PAGE, "cutoff").await;
+    assert_eq!(cutoff["state"], "locked");
+
+    office
+        .finance
+        .post(&app, &format!("{PAGE}/reopening"), json!({ "reason": "Salah hitung" }))
+        .await
+        .assert_redirect_back_without_errors();
+    let old = published("hrms.payroll.cutoff_reopened.v1").await;
+    let new = published("hrms.payroll.cutoff_reopened.v2").await;
+    assert_eq!((old.len(), new.len()), (1, 1));
+    assert_eq!(old[0]["reason"], "Salah hitung");
+    // The new one says where and when, and nothing a person wrote.
+    let mut keys: Vec<&str> = new[0].as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["from_state", "from_version", "period", "to_version"]);
+    assert!(!new[0].to_string().contains("Salah hitung"));
+    for key in ["period", "from_state", "from_version", "to_version"] {
+        assert_eq!(new[0][key], old[0][key], "{key}");
+    }
 }
 
 #[laravel::test(app = create)]

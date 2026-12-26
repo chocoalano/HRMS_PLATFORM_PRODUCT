@@ -91,15 +91,19 @@ pub struct Held {
     pub status: WebhookStatus,
 }
 
-/// What the subscription is to be sent of the event: `None` when it does not ask for it, or the event
-/// happened before the subscription was switched on.
-pub fn made_for(subscription: &Subscription, event: &OutboxEvent) -> Option<NewWebhook> {
-    let asked = subscription.patterns.iter().any(|pattern| matches(pattern, &event.name));
-    if !asked || event.id <= subscription.receives_after {
-        return None;
-    }
+/// Whether the subscription is owed the event: it asks for it, and the event happened after the
+/// subscription was switched on.
+pub fn owed(subscription: &Subscription, event: &OutboxEvent) -> bool {
+    event.id > subscription.receives_after
+        && subscription
+            .patterns
+            .iter()
+            .any(|pattern| matches(pattern, &event.name))
+}
 
-    Some(NewWebhook {
+/// What the subscription is to be sent of the event: `None` when it is not owed it.
+pub fn made_for(subscription: &Subscription, event: &OutboxEvent) -> Option<NewWebhook> {
+    owed(subscription, event).then(|| NewWebhook {
         subscription_id: subscription.id,
         event_id: event.event_id.clone(),
         event_name: event.name.clone(),

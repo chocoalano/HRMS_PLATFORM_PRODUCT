@@ -4,7 +4,7 @@ use laravel::str;
 use laravel::time::Timestamp;
 use serde_json::Value;
 
-use super::{catalog, causation_id, correlation_id, version_of};
+use super::{OUTBOX, Webhook, catalog, causation_id, correlation_id, discarded_ids, version_of};
 use crate::shared::auth::User;
 use crate::shared::tenancy::{Tenant, TenantScope};
 
@@ -127,4 +127,57 @@ pub async fn events_by_ids(scope: TenantScope, event_ids: &[String]) -> laravel:
         .order_by(OutboxEvent::id.asc())
         .get()
         .await
+}
+
+/// How the outbox stands: what waits, and what the relay did in a window. Only counts and times.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QueueState {
+    /// When the oldest event that is neither published nor given up on happened.
+    pub oldest_waiting_at: Option<Timestamp>,
+    /// Events published since the window began.
+    pub published: u64,
+    /// Events the relay gave up on since the window began, but for those a person set aside.
+    pub failed: u64,
+    pub last_published_at: Option<Timestamp>,
+}
+
+/// Whether the platform's own webhook has an address. Without one the events wait in the outbox.
+pub fn webhook_configured() -> bool {
+    !laravel::config().section::<Webhook>().url.is_empty()
+}
+
+/// The state of the tenant's outbox, with the window beginning at `since`.
+pub async fn queue_state(scope: TenantScope, since: Timestamp) -> laravel::Result<QueueState> {
+    let mine = OutboxEvent::tenant_id.eq(scope.id());
+    let oldest = OutboxEvent::query()
+        .filter(mine.clone() & OutboxEvent::published_at.is_null() & OutboxEvent::failed_at.is_null())
+        .order_by(OutboxEvent::id.asc())
+        .first()
+        .await?;
+    let published = OutboxEvent::query()
+        .filter(mine.clone() & OutboxEvent::published_at.ge(since))
+        .count()
+        .await?;
+    let aside = discarded_ids(scope, OUTBOX).await?;
+    let failed = OutboxEvent::query()
+        .filter(
+            mine.clone()
+                & OutboxEvent::failed_at.ge(since)
+                & OutboxEvent::published_at.is_null()
+                & OutboxEvent::id.is_not_in(aside),
+        )
+        .count()
+        .await?;
+    let last = OutboxEvent::query()
+        .filter(mine & OutboxEvent::published_at.is_not_null())
+        .order_by(OutboxEvent::published_at.desc())
+        .first()
+        .await?;
+
+    Ok(QueueState {
+        oldest_waiting_at: oldest.map(|event| event.occurred_at),
+        published,
+        failed,
+        last_published_at: last.and_then(|event| event.published_at),
+    })
 }

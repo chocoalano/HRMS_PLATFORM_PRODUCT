@@ -38,6 +38,7 @@ pub struct AccountingDelivery {
     pub last_attempt_at: Option<Timestamp>,
     pub last_status: Option<i32>,
     pub last_error: Option<String>,
+    pub last_latency_ms: Option<i32>,
     pub accepted_at: Option<Timestamp>,
     pub failed_at: Option<Timestamp>,
     pub created_at: Timestamp,
@@ -156,6 +157,42 @@ pub struct ReconciliationRunRow {
     pub redelivered: i32,
     pub redelivered_at: Option<Timestamp>,
     pub redelivered_by: Option<String>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+#[model(table = "support_incidents")]
+pub struct SupportIncidentRow {
+    pub id: u64,
+    pub tenant_id: u64,
+    pub kind: String,
+    pub severity: String,
+    pub title: String,
+    pub reference_kind: Option<String>,
+    pub reference: Option<String>,
+    pub status: String,
+    pub opened_by_sub: Option<String>,
+    pub auto_key: Option<String>,
+    pub opened_at: Timestamp,
+    pub responded_at: Option<Timestamp>,
+    pub responded_by_sub: Option<String>,
+    pub mitigated_at: Option<Timestamp>,
+    pub mitigated_by_sub: Option<String>,
+    pub mitigation: Option<String>,
+    pub resolved_at: Option<Timestamp>,
+    pub resolved_by_sub: Option<String>,
+    pub resolution: Option<String>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+#[model(table = "support_sla_targets")]
+pub struct SupportSlaTargetRow {
+    pub id: u64,
+    pub tenant_id: u64,
+    pub severity: String,
+    pub respond_minutes: Option<i32>,
+    pub restore_minutes: Option<i32>,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 }

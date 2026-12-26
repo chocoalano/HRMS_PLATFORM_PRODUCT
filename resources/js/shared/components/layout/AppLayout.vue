@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { Link, usePage } from '@inertiajs/vue3';
 import {
+    ActivityIcon,
+    ArchiveIcon,
     ArrowLeftRightIcon,
     AwardIcon,
     BanknoteIcon,
@@ -19,6 +21,8 @@ import {
     ContactRoundIcon,
     EraserIcon,
     EyeIcon,
+    FileChartColumnIcon,
+    FileClockIcon,
     GraduationCapIcon,
     FileCheck2Icon,
     FilePenLineIcon,
@@ -33,7 +37,9 @@ import {
     Grid3x3Icon,
     HandCoinsIcon,
     InboxIcon,
+    KeyRoundIcon,
     LayoutDashboardIcon,
+    LifeBuoyIcon,
     ListChecksIcon,
     ListTodoIcon,
     MapPinIcon,
@@ -49,7 +55,9 @@ import {
     ReceiptTextIcon,
     ScaleIcon,
     ScanTextIcon,
+    ScrollTextIcon,
     SendIcon,
+    ShieldAlertIcon,
     ShieldCheckIcon,
     SlidersHorizontalIcon,
     StarIcon,
@@ -60,6 +68,7 @@ import {
     UsersIcon,
     UsersRoundIcon,
     WalletIcon,
+    WebhookIcon,
 } from '@lucide/vue';
 import { computed, watch, type Component, type CSSProperties } from 'vue';
 
@@ -112,7 +121,17 @@ type NavItem = {
 };
 
 const sections: { label?: string; items: NavItem[] }[] = [
-    { items: [{ href: '/dashboard', label: 'Ringkasan', icon: LayoutDashboardIcon, section: '/dashboard' }] },
+    {
+        items: [
+            {
+                href: '/dashboard',
+                label: 'Ringkasan',
+                icon: LayoutDashboardIcon,
+                section: '/dashboard',
+                also: ['/analytics/metrics'],
+            },
+        ],
+    },
     {
         label: 'Kepegawaian',
         items: [
@@ -593,6 +612,131 @@ const sections: { label?: string; items: NavItem[] }[] = [
                 icon: ReceiptTextIcon,
                 section: '/payslips',
                 permission: 'self.view',
+            },
+        ],
+    },
+    {
+        label: 'Analitik',
+        items: [
+            {
+                href: '/analytics/reports',
+                label: 'Laporan khusus',
+                icon: FileChartColumnIcon,
+                section: '/analytics/reports',
+                also: ['/analytics/runs'],
+                permission: 'analytics.view',
+            },
+            {
+                href: '/analytics/approvals',
+                label: 'Persetujuan ekspor',
+                icon: ShieldCheckIcon,
+                section: '/analytics/approvals',
+                permission: ['employees.sensitive', 'audit.manage'],
+            },
+            {
+                href: '/analytics/catalog',
+                label: 'Katalog metrik',
+                icon: ListChecksIcon,
+                section: '/analytics/catalog',
+                permission: 'analytics.view',
+            },
+            {
+                href: '/analytics/settings',
+                label: 'Pemantauan akses',
+                icon: SlidersHorizontalIcon,
+                section: '/analytics/settings',
+                permission: 'analytics.manage',
+                companyWide: true,
+            },
+        ],
+    },
+    {
+        label: 'Kepatuhan',
+        items: [
+            {
+                href: '/audit/trail',
+                label: 'Jejak audit',
+                icon: ScrollTextIcon,
+                section: '/audit/trail',
+                permission: 'audit.view',
+                companyWide: true,
+            },
+            {
+                href: '/audit/exports',
+                label: 'Log ekspor',
+                icon: FileClockIcon,
+                section: '/audit/exports',
+                permission: 'audit.view',
+                companyWide: true,
+            },
+            {
+                href: '/audit/anomalies',
+                label: 'Anomali akses',
+                icon: ShieldAlertIcon,
+                section: '/audit/anomalies',
+                permission: 'audit.view',
+                companyWide: true,
+            },
+            {
+                href: '/audit/privileges',
+                label: 'Hak akses',
+                icon: KeyRoundIcon,
+                section: '/audit/privileges',
+                permission: 'audit.view',
+                companyWide: true,
+            },
+            {
+                href: '/audit/retention',
+                label: 'Retensi',
+                icon: ArchiveIcon,
+                section: '/audit/retention',
+                permission: 'audit.view',
+                companyWide: true,
+            },
+        ],
+    },
+    {
+        label: 'Integrasi',
+        items: [
+            {
+                href: '/integrations/subscriptions',
+                label: 'Langganan webhook',
+                icon: WebhookIcon,
+                section: '/integrations/subscriptions',
+                permission: 'integrations.manage',
+                companyWide: true,
+            },
+            {
+                href: '/integrations/dead-letters',
+                label: 'Antrean gagal',
+                icon: InboxIcon,
+                section: '/integrations/dead-letters',
+                permission: 'integrations.manage',
+                companyWide: true,
+            },
+            {
+                href: '/integrations/reconciliation',
+                label: 'Rekonsiliasi event',
+                icon: ScaleIcon,
+                section: '/integrations/reconciliation',
+                permission: 'integrations.manage',
+                companyWide: true,
+            },
+            {
+                href: '/integrations/health',
+                label: 'Kesehatan integrasi',
+                icon: ActivityIcon,
+                section: '/integrations/health',
+                permission: 'integrations.manage',
+                companyWide: true,
+            },
+            {
+                href: '/integrations/incidents',
+                label: 'Insiden dukungan',
+                icon: LifeBuoyIcon,
+                section: '/integrations/incidents',
+                permission: 'integrations.manage',
+                companyWide: true,
             },
         ],
     },

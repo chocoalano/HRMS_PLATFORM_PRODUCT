@@ -94,6 +94,7 @@ export const deliveryStateLabels: Record<DeliveryState['status'], string> = {
     accepted: 'Diterima penerima',
     failed: 'Gagal terkirim',
     cancelled: 'Dibatalkan',
+    discarded: 'Dibuang',
 };
 
 /** What the person at the page may do next with a period in this state. */

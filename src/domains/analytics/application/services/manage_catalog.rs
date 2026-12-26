@@ -1,10 +1,12 @@
 //! The catalog of metrics as a tenant has it: who answers for each, which are certified, which were
 //! put away.
 
+use std::collections::{BTreeMap, HashMap};
+
 use serde_json::json;
 
 use crate::domains::analytics::application::commands::{AssignOwner, Certify};
-use crate::domains::analytics::application::ports::{Holders, Journal, Ports};
+use crate::domains::analytics::application::ports::{Accounts, Holders, Journal, Ports};
 use crate::domains::analytics::domain::certification::{
     CertState, Certification, NOTE_LENGTH, Standing, effective_state, is_official, may_certify, standing,
 };
@@ -47,6 +49,37 @@ pub async fn catalog(ports: &impl Ports, scope: TenantScope) -> laravel::Result<
             }
         })
         .collect())
+}
+
+/// The names of the accounts a page of the catalog speaks of, by platform id; an account that is gone
+/// has none.
+pub async fn names(ports: &impl Ports, subs: &[String]) -> laravel::Result<HashMap<String, String>> {
+    let mut found = HashMap::new();
+    for sub in subs {
+        if found.contains_key(sub) {
+            continue;
+        }
+        if let Some(user) = ports.accounts().user(sub).await? {
+            found.insert(sub.clone(), user.name);
+        }
+    }
+
+    Ok(found)
+}
+
+/// Who may be named the owner of a metric: those who hold an analytics permission here, by name.
+pub async fn candidates(ports: &impl Ports, tenant: &Tenant) -> laravel::Result<Vec<(String, String)>> {
+    let mut subs = ports.holders().holding(tenant, permission::ANALYTICS_VIEW).await?;
+    subs.extend(ports.holders().holding(tenant, permission::ANALYTICS_MANAGE).await?);
+    subs.sort();
+    subs.dedup();
+    let named = names(ports, &subs).await?;
+    let by_name: BTreeMap<(String, String), ()> = subs
+        .into_iter()
+        .filter_map(|sub| named.get(&sub).map(|name| ((name.clone(), sub), ())))
+        .collect();
+
+    Ok(by_name.into_keys().map(|(name, sub)| (sub, name)).collect())
 }
 
 /// Certifies the metric at the version the code has. Certifying what is certified at that version

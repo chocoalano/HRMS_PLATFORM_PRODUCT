@@ -113,6 +113,26 @@ fn schedule(schedule: &mut Schedule) {
     // In the small hours in Indonesia, after the files were backed up.
     schedule.command("analytics:purge-outputs").daily_at("19:45");
     schedule.command("analytics:scan-access").every_fifteen_minutes();
+    schedule.command("analytics:sweep-runs").every_five_minutes();
+}
+
+/// Gives up the runs whose job is gone, in every tenant. One that can't be reached doesn't stop the others.
+#[command("analytics:sweep-runs")]
+async fn sweep_runs(console: &mut Console) -> laravel::Result<u8> {
+    let ports = ports();
+    let (mut swept, mut failed) = (0, false);
+    for tenant in ports.accounts().tenants().await? {
+        match tenancy::run(&tenant, async || run_reports::sweep_stuck(&ports, &tenant).await).await {
+            Ok(count) => swept += count,
+            Err(error) => {
+                failed = true;
+                tracing::warn!(tenant_id = %tenant.sso_tenant_id, "stuck runs not swept: {error}");
+            }
+        }
+    }
+    console.line(format!("{swept} run yang macet dihentikan."));
+
+    Ok(u8::from(failed))
 }
 
 /// Queues the look for unusual access in every tenant.

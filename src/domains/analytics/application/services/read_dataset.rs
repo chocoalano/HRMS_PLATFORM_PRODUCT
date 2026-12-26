@@ -34,8 +34,24 @@ pub async fn run(
     read(ports, TenantScope::of(tenant), scoped, spec, query).await
 }
 
-/// The same for someone whose audience is already worked out.
+/// The same for someone whose audience is already worked out, and no further than the dataset allows.
 pub async fn read(
+    ports: &impl Ports,
+    scope: TenantScope,
+    scoped: Scoped,
+    spec: &DatasetSpec,
+    query: &FeedQuery,
+) -> laravel::Result<Result<Dataset, AnalyticsRefusal>> {
+    Ok(match read_unbounded(ports, scope, scoped, spec, query).await? {
+        Ok(dataset) if dataset.rows.len() > spec.max_rows => Err(AnalyticsRefusal::TooManyRows),
+        other => other,
+    })
+}
+
+/// The same, with the number of rows left to the caller. A feed is read whole before it is narrowed,
+/// so what a caller can still do is refuse as soon as its own last narrowing is done, before it builds
+/// anything out of the rows: it is not a cap on what the feed reads into memory.
+pub async fn read_unbounded(
     ports: &impl Ports,
     scope: TenantScope,
     scoped: Scoped,
@@ -67,9 +83,6 @@ pub async fn read(
         .into_iter()
         .filter(|row| query.filters.iter().all(|filter| filter.passes(row)))
         .collect();
-    if rows.len() > spec.max_rows {
-        return Ok(Err(AnalyticsRefusal::TooManyRows));
-    }
 
     Ok(Ok(Dataset {
         audience: scoped.audience,

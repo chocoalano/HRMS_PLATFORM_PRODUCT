@@ -7,14 +7,14 @@ use serde_json::{Value, json};
 
 use crate::domains::analytics::application::commands::{DecideExport, RequestExport, Ruling, TakeExport};
 use crate::domains::analytics::application::ports::{Accounts, Holders, Journal, Outputs, Ports, Team};
+use crate::domains::analytics::domain::dataset::ROW_LIMIT;
 use crate::domains::analytics::domain::export::{
-    ExportFormat, ExportRefusal, Grant, GrantState, HOURS_TO_DOWNLOAD, Holds, NewGrant, Verdict, after_hours,
-    class_name, gate,
+    ExportFormat, ExportRefusal, Grant, GrantState, HOURS_TO_DOWNLOAD, Holds, NewGrant, Verdict, class_name, gate,
 };
 use crate::domains::analytics::domain::fields::Classification;
 use crate::domains::analytics::domain::report::{Report, class_of};
 use crate::domains::analytics::domain::repositories::{
-    GrantRepository, ReportRepository, RunRepository, SettingsRepository,
+    AuditReader, GrantRepository, ReportRepository, RunRepository, SettingsRepository,
 };
 use crate::domains::analytics::domain::run::{PURPOSE_LENGTH, Run, RunKind, RunStatus};
 use crate::domains::analytics::domain::{AuditAction, AuditEntry};
@@ -32,6 +32,10 @@ pub struct Taken {
 }
 
 type Outcome<T> = laravel::Result<Result<T, ExportRefusal>>;
+
+/// Where the bell sends those who may agree to a request, and those who watch the trail.
+const WAITING_PAGE: &str = "/analytics/approvals";
+const LOG_PAGE: &str = "/audit/exports";
 
 fn subject(grant: &Grant) -> String {
     format!("analytics_export:{}", grant.id)
@@ -127,6 +131,122 @@ async fn named(
         .map(|run| (report, run)))
 }
 
+/// The public id of the report a run is of. The address of a run does not name its report, and the
+/// use cases below ask for both; whose the run is, they still say.
+pub async fn report_of(ports: &impl Ports, tenant: &Tenant, run_id: &str) -> laravel::Result<Option<String>> {
+    let scope = TenantScope::of(tenant);
+    let Some(run) = ports.runs().by_public_id(scope, run_id).await? else {
+        return Ok(None);
+    };
+    let report = ports
+        .definitions()
+        .find_by_definition(scope, run.definition_id, run.report_version)
+        .await?;
+
+    Ok(report.map(|report| report.definition.public_id))
+}
+
+/// The grants of a run that is the person's own, the newest first.
+pub async fn for_run(ports: &impl Ports, tenant: &Tenant, actor: &User, run_id: &str) -> laravel::Result<Vec<Grant>> {
+    let scope = TenantScope::of(tenant);
+    let found = ports.runs().by_public_id(scope, run_id).await?;
+    let Some(run) = found.filter(|run| run.requested_by_sub == actor.sub) else {
+        return Ok(Vec::new());
+    };
+
+    ports.grants().of_run(scope, run.id).await
+}
+
+/// What the person may decide about or take back, and nothing of what they may not.
+#[derive(Clone, Debug)]
+pub struct Desk {
+    /// The requests that wait for this person to agree to them.
+    pub awaiting: Vec<Waiting>,
+    /// The grants that can still be taken and that this person may take back.
+    pub standing: Vec<Waiting>,
+}
+
+/// The desk of whoever may decide about requests, or take back what was agreed to; `NotAllowed` for anyone
+/// else. It asks nothing of `analytics.view`: deciding is for those who hold the trust and the right to
+/// export, and keeping the trail is its own right.
+pub async fn desk(ports: &impl Ports, tenant: &Tenant, actor: &User) -> Outcome<Desk> {
+    let approves = holds(ports, tenant, &actor.sub, permission::EMPLOYEES_SENSITIVE).await?
+        && holds(ports, tenant, &actor.sub, permission::ANALYTICS_EXPORT).await?;
+    let keeps = holds(ports, tenant, &actor.sub, permission::AUDIT_MANAGE).await?;
+    if !approves && !keeps {
+        return Ok(Err(ExportRefusal::NotAllowed));
+    }
+
+    let scope = TenantScope::of(tenant);
+    let awaiting = if approves {
+        awaiting(ports, tenant, actor).await?
+    } else {
+        Vec::new()
+    };
+    // Whoever keeps the trail may take back any; the others, what they agreed to themselves.
+    let standing: Vec<(Grant, String)> = ports
+        .grants()
+        .standing(scope, laravel::now().timestamp())
+        .await?
+        .into_iter()
+        .filter(|(grant, _)| keeps || grant.decided_by_sub.as_deref() == Some(actor.sub.as_str()))
+        .collect();
+
+    Ok(Ok(Desk {
+        awaiting,
+        standing: with_askers(ports, scope, standing).await?,
+    }))
+}
+
+/// The grants as lines of a list, each with the name of the one who asked.
+async fn with_askers(
+    ports: &impl Ports,
+    scope: TenantScope,
+    grants: Vec<(Grant, String)>,
+) -> laravel::Result<Vec<Waiting>> {
+    let askers: Vec<String> = grants.iter().map(|(grant, _)| grant.requested_by_sub.clone()).collect();
+    let names = ports.trail().directory(scope, &askers, &[]).await?.accounts;
+
+    Ok(grants
+        .into_iter()
+        .map(|(grant, run_id)| Waiting {
+            asker: names.get(&grant.requested_by_sub).cloned(),
+            grant,
+            run_id,
+        })
+        .collect())
+}
+
+/// A request that waits for the person to agree to it.
+#[derive(Clone, Debug)]
+pub struct Waiting {
+    pub grant: Grant,
+    /// The public id of the run it is the file of.
+    pub run_id: String,
+    /// Who asked, by the name on their account; `None` once the account is gone.
+    pub asker: Option<String>,
+}
+
+/// The requests waiting for a decision that the person may make: all of them but their own, and none
+/// at all unless they hold both the trust and the right to export.
+pub async fn awaiting(ports: &impl Ports, tenant: &Tenant, actor: &User) -> laravel::Result<Vec<Waiting>> {
+    if !(holds(ports, tenant, &actor.sub, permission::EMPLOYEES_SENSITIVE).await?
+        && holds(ports, tenant, &actor.sub, permission::ANALYTICS_EXPORT).await?)
+    {
+        return Ok(Vec::new());
+    }
+    let scope = TenantScope::of(tenant);
+    let waiting: Vec<(Grant, String)> = ports
+        .grants()
+        .waiting(scope)
+        .await?
+        .into_iter()
+        .filter(|(grant, _)| grant.requested_by_sub != actor.sub)
+        .collect();
+
+    with_askers(ports, scope, waiting).await
+}
+
 /// Writes down a request for the file of a run, and tells those who may agree to it.
 pub async fn request(ports: &impl Ports, tenant: &Tenant, actor: &User, command: RequestExport) -> Outcome<Grant> {
     let scope = TenantScope::of(tenant);
@@ -135,6 +255,9 @@ pub async fn request(ports: &impl Ports, tenant: &Tenant, actor: &User, command:
     };
     if run.kind != RunKind::Run || run.status != RunStatus::Succeeded || run.output_file.is_none() {
         return Ok(Err(ExportRefusal::NotReady));
+    }
+    if too_big(&run) {
+        return Ok(Err(ExportRefusal::TooManyRows));
     }
     // The class is the one of the version that was run, worked out again from what the code allows now.
     let version = ports
@@ -214,7 +337,10 @@ async fn ask(ports: &impl Ports, tenant: &Tenant, asker: &User, grant: &Grant) -
     let key = waiting_key(grant);
     let people = approvers(ports, tenant, &asker.sub).await?;
     for sub in &people {
-        ports.team().notify(tenant, sub, &key, &title, None).await?;
+        ports
+            .team()
+            .notify(tenant, sub, &key, &title, Some(WAITING_PAGE))
+            .await?;
     }
     if people.is_empty() {
         ports.team().stuck(tenant, &key, &title).await?;
@@ -344,7 +470,7 @@ async fn alert(ports: &impl Ports, tenant: &Tenant, actor: &User, grant: &Grant,
         let key = format!("{}:alert-{reason}", waiting_key(grant));
         for sub in ports.holders().holding(tenant, permission::AUDIT_VIEW).await? {
             if sub != actor.sub {
-                ports.team().notify(tenant, &sub, &key, title, None).await?;
+                ports.team().notify(tenant, &sub, &key, title, Some(LOG_PAGE)).await?;
             }
         }
 
@@ -358,18 +484,30 @@ async fn alert(ports: &impl Ports, tenant: &Tenant, actor: &User, grant: &Grant,
     }
 }
 
-/// The rows of the run's file, as the run made them.
-fn rows_of(bytes: &[u8]) -> Result<Vec<Vec<String>>, csv::Error> {
+/// Whether the run says it holds more rows than an export may.
+fn too_big(run: &Run) -> bool {
+    run.row_count
+        .is_some_and(|rows| usize::try_from(rows).unwrap_or(usize::MAX) > ROW_LIMIT)
+}
+
+/// The rows of the run's file, as the run made them, with the line of column names. `None` when there
+/// are more rows than an export may hold: it stops reading at the first row over, and keeps none of them.
+fn rows_of(bytes: &[u8]) -> Result<Option<Vec<Vec<String>>>, csv::Error> {
     let text = bytes.strip_prefix("\u{FEFF}".as_bytes()).unwrap_or(bytes);
     let mut reader = csv::ReaderBuilder::new()
         .has_headers(false)
         .flexible(true)
         .from_reader(text);
+    let mut rows = Vec::new();
+    for record in reader.records() {
+        // The first line names the columns: the limit is on what comes after it.
+        if rows.len() > ROW_LIMIT {
+            return Ok(None);
+        }
+        rows.push(record?.iter().map(str::to_owned).collect());
+    }
 
-    reader
-        .records()
-        .map(|record| record.map(|record| record.iter().map(str::to_owned).collect()))
-        .collect()
+    Ok(Some(rows))
 }
 
 fn made_into(format: ExportFormat, rows: &[Vec<String>], mark: &Mark) -> laravel::Result<Vec<u8>> {
@@ -421,17 +559,19 @@ pub async fn take(ports: &impl Ports, tenant: &Tenant, actor: &User, command: Ta
     let Some(path) = run.output_file.clone().filter(|_| run.status == RunStatus::Succeeded) else {
         return Ok(Err(refused(ExportRefusal::FileGone).await?));
     };
-    let rows = match ports.outputs().read(&path).await {
-        Ok(bytes) => rows_of(&bytes).map_err(|error| laravel::Error::msg(error.to_string())),
-        Err(error) => Err(error),
-    };
-    let rows = match rows {
-        Ok(rows) => rows,
-        Err(error) => {
-            laravel::report(error);
-
+    if too_big(&run) {
+        return Ok(Err(refused(ExportRefusal::TooManyRows).await?));
+    }
+    // Only a file that is not there is gone; one that is there and cannot be read is a fault of the house.
+    let bytes = match ports.outputs().read(&path).await {
+        Ok(bytes) => bytes,
+        Err(error) if error.is::<laravel::storage::NotFound>() => {
             return Ok(Err(refused(ExportRefusal::FileGone).await?));
         }
+        Err(error) => return Err(error),
+    };
+    let Some(rows) = rows_of(&bytes).map_err(|error| laravel::Error::msg(error.to_string()))? else {
+        return Ok(Err(refused(ExportRefusal::TooManyRows).await?));
     };
     let mark = Mark {
         name: actor.name.clone(),
@@ -485,7 +625,8 @@ pub async fn take(ports: &impl Ports, tenant: &Tenant, actor: &User, command: Ta
         let title = format!("Ekspor laporan sensitif diunduh oleh {}.", actor.name);
         alert(ports, tenant, actor, &grant, "downloaded", &title).await;
     }
-    if grant.class != Classification::Internal && after_hours(crate::shared::tenancy::zone::local(now)) {
+    let hours = ports.settings().watch(scope).await?.hours;
+    if grant.class != Classification::Internal && hours.is_after(crate::shared::tenancy::zone::local(now)) {
         let title = format!(
             "Ekspor laporan {} diunduh di luar jam kerja oleh {}.",
             class_name(grant.class),

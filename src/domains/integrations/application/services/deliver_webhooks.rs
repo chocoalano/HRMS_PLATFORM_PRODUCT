@@ -6,10 +6,14 @@ use std::time::Instant;
 use laravel::time::{Timestamp, ToSpan};
 use serde_json::json;
 
-use crate::domains::integrations::application::ports::{Call, Journal, Operators, Sender, Variables, WebhookPorts};
+use crate::domains::integrations::application::ports::{
+    Bell, Call, Journal, Operators, Sender, Variables, WebhookPorts,
+};
 use crate::domains::integrations::application::services::deliver_events::Delivered;
+use crate::domains::integrations::application::services::manage_subscriptions::stale_key;
 use crate::domains::integrations::domain::policies::{LEASE_MINUTES, check_url, signature, wait_after};
 use crate::domains::integrations::domain::repositories::{SubscriptionRepository, WebhookRepository};
+use crate::domains::integrations::domain::secret_ref::{SecretRefusal, tenant_prefix};
 use crate::domains::integrations::domain::subscription::Subscription;
 use crate::domains::integrations::domain::{
     AuditAction, AuditEntry, Outcome, PER_SUBSCRIPTION, SubscriptionRefusal, Tried, WebhookDelivery, WebhookStatus,
@@ -24,6 +28,9 @@ type Done<T> = laravel::Result<Result<T, SubscriptionRefusal>>;
 /// What a page lists of one subscription.
 const HISTORY: u64 = 200;
 const NO_SECRET: &str = "Rahasia penandatangan tidak tersedia atau terlalu pendek";
+/// The reference names a variable that is not under the tenant's prefix: written before there was one, or
+/// meant for another tenant. It says nothing of which variable.
+const STALE_REFERENCE: &str = "Rujukan rahasia tidak sesuai awalan variabel organisasi ini";
 
 /// Outbox rows up to the answer interest nobody; `None` when nobody is subscribed at all.
 pub async fn wanted_after(ports: &impl WebhookPorts, scope: TenantScope) -> laravel::Result<Option<u64>> {
@@ -71,7 +78,7 @@ pub async fn deliver_due(ports: &impl WebhookPorts, tenant: &Tenant) -> laravel:
             let Some(delivery) = ports.webhooks().claim(scope, id, now, until).await? else {
                 continue;
             };
-            let attempt = attempt(ports, scope, &current, &delivery, now).await?;
+            let attempt = attempt(ports, tenant, scope, &current, &delivery, now).await?;
             match settle(ports, tenant, &delivery, &attempt, now).await? {
                 WebhookStatus::Accepted => done.accepted += 1,
                 WebhookStatus::Failed => done.failed += 1,
@@ -97,17 +104,34 @@ struct Attempt {
 
 async fn attempt(
     ports: &impl WebhookPorts,
+    tenant: &Tenant,
     scope: TenantScope,
     subscription: &Subscription,
     delivery: &WebhookDelivery,
     now: Timestamp,
 ) -> laravel::Result<Attempt> {
+    let prefix = tenant_prefix(&tenant.sso_tenant_id);
     let variable = |name: &str| ports.variables().variable(name);
     let signing = ports.subscriptions().signing(scope, subscription.id).await?;
-    let secret = signing
+    let resolved = signing
         .as_ref()
-        .and_then(|signing| signing.current.resolve(variable).ok());
-    let (Some(signing), Some(secret)) = (signing, secret) else {
+        .map(|signing| signing.current.resolve(&prefix, variable));
+    let (Some(signing), Some(Ok(secret))) = (signing, resolved.clone()) else {
+        let stale = matches!(resolved, Some(Err(SecretRefusal::EnvName)));
+        if stale {
+            let title = format!(
+                "Rahasia langganan {} perlu diganti: variabelnya tidak berawalan milik organisasi ini.",
+                subscription.name
+            );
+            if let Err(error) = ports
+                .bell()
+                .tell_managers(tenant, &stale_key(subscription.id), &title)
+                .await
+            {
+                laravel::report(error);
+            }
+        }
+
         return Ok(Attempt {
             accepted: false,
             unanswered: true,
@@ -115,7 +139,7 @@ async fn attempt(
                 status: None,
                 latency_ms: None,
             },
-            error: NO_SECRET.to_owned(),
+            error: if stale { STALE_REFERENCE } else { NO_SECRET }.to_owned(),
         });
     };
 
@@ -129,7 +153,7 @@ async fn attempt(
             .rotated_at
             .filter(|rotated| previous_still_signs(*rotated, now))
             .and(signing.previous.as_ref())
-            .and_then(|previous| previous.resolve(variable).ok())
+            .and_then(|previous| previous.resolve(&prefix, variable).ok())
             .map(|previous| signature(&previous, &timestamp, delivery.body.as_bytes()));
         let call = Call {
             event: &delivery.event_name,

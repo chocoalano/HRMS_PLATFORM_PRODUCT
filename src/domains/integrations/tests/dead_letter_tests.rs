@@ -1139,28 +1139,28 @@ fn payload_masking_follows_the_event_catalog() {
         ),
         json!({ "claim_id": 4, "employee_id": 7, "amount": HIDDEN, "via": HIDDEN })
     );
-    // A key the catalog does not promise is hidden, even one that looks like an identifier, and so
-    // is anything nested under a key that may be shown.
+    // A key the catalog does not promise is not there at all, even one that looks like an identifier,
+    // and anything nested under a key that may be shown is withheld.
     assert_eq!(
         shown(
             "hrms.ats.requisition_opened.v1",
             json!({ "secret_id": 1, "note": "x", "status": { "name": "Sari" } })
         ),
-        json!({ "secret_id": HIDDEN, "note": HIDDEN, "status": HIDDEN })
+        json!({ "status": HIDDEN })
     );
     // An identifier that is not one plain value or a list of them is hidden.
     assert_eq!(
         shown(CREATED, json!({ "employee_id": [{ "name": "Sari" }] })),
         json!({ "employee_id": HIDDEN })
     );
-    // What the catalog does not know says only which fields it has.
+    // What the catalog does not know says nothing, not even which fields it has.
     for unknown in ["hrms.payroll.cutoff.v4", "webhook masuk"] {
         assert_eq!(
             shown(
                 unknown,
                 json!({ "id": 1, "period": "2026-12", "lines": [{ "name": "Sari" }] })
             ),
-            json!({ "id": HIDDEN, "period": HIDDEN, "lines": HIDDEN })
+            json!({})
         );
     }
     for plain in [json!("Sari"), json!([1, 2]), json!(3), Value::Null] {
@@ -1170,6 +1170,29 @@ fn payload_masking_follows_the_event_catalog() {
         mask_notice("email", "approvals", 4).value().clone(),
         json!({ "channel": "email", "kind": "approvals", "notification_id": 4 })
     );
+}
+
+#[test]
+fn no_key_the_catalog_does_not_promise_is_ever_in_what_is_shown() {
+    for entry in crate::shared::events::catalog::EVENTS {
+        let mut payload = serde_json::Map::new();
+        for key in entry.keys {
+            payload.insert((*key).to_owned(), json!(1));
+        }
+        for extra in ["secret", "signature", "token", "x-hrms-signature", "catatan_internal"] {
+            payload.insert(extra.to_owned(), json!("RAHASIA-9"));
+        }
+
+        let shown = mask(entry.name, &Value::Object(payload)).value().clone();
+
+        let keys: Vec<&String> = shown.as_object().expect("an object").keys().collect();
+        assert!(
+            keys.iter().all(|key| entry.keys.contains(&key.as_str())),
+            "{} shows {keys:?}",
+            entry.name
+        );
+        assert!(!shown.to_string().contains("RAHASIA-9"), "{}", entry.name);
+    }
 }
 
 #[laravel::test(app = create)]
@@ -1224,11 +1247,8 @@ async fn what_is_shown_of_an_item_is_masked(app: Application) {
         seen[1],
         json!({ "employee_id": 7, "employee_number": HIDDEN, "fields": HIDDEN })
     );
-    assert_eq!(seen[2], json!({ "period": HIDDEN, "total": HIDDEN, "lines": HIDDEN }));
-    assert_eq!(
-        seen[3],
-        json!({ "tenant": HIDDEN, "event": HIDDEN, "reference": HIDDEN, "reason": HIDDEN })
-    );
+    assert_eq!(seen[2], json!({}));
+    assert_eq!(seen[3], json!({}));
     assert_eq!(seen[4]["kind"], "approvals");
     assert_eq!(seen[4].as_object().unwrap().len(), 3);
 }

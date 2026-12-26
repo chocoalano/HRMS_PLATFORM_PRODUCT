@@ -478,3 +478,28 @@ fn subject(user: &User, tenant: &Tenant) -> Subject {
 async fn registrar() -> laravel::Result<Inject<Registrar<TeamRole>>> {
     laravel::resolve::<Registrar<TeamRole>>().await
 }
+
+/// The accounts of a tenant that the platform has put aside, as far as HRMS knows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AccountCounts {
+    /// Members whose account is suspended and not deleted.
+    pub suspended: u64,
+    /// Members whose account is deleted.
+    pub deleted: u64,
+}
+
+/// How many of the people who have signed in to the tenant are suspended or deleted on the platform.
+/// Those the platform no longer lists for the tenant are not counted.
+pub async fn account_counts(scope: TenantScope) -> laravel::Result<AccountCounts> {
+    let members = TenantUser::members(scope.id());
+    let suspended = User::query()
+        .filter(User::id.is_in(members.clone()) & User::suspended.eq(true) & User::deleted_at.is_null())
+        .count()
+        .await?;
+    let deleted = User::query()
+        .filter(User::id.is_in(members) & User::deleted_at.is_not_null())
+        .count()
+        .await?;
+
+    Ok(AccountCounts { suspended, deleted })
+}

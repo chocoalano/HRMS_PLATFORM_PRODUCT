@@ -14,8 +14,8 @@ use crate::domains::analytics::domain::anomaly::{
     Severity, Status, Watched,
 };
 use crate::domains::analytics::domain::events::{AuditAction, AuditEntry};
-use crate::domains::analytics::domain::export::after_hours;
 use crate::domains::analytics::domain::repositories::{AnomalyRepository, SettingsRepository};
+use crate::domains::analytics::domain::settings::WorkingHours;
 use crate::domains::analytics::domain::taxonomy::{self, Category};
 use crate::shared::auth::User;
 use crate::shared::auth::access::{self, permission};
@@ -59,6 +59,7 @@ async fn samples_of(
     tenant: &Tenant,
     rows: &[RawSample],
     until: Timestamp,
+    hours: &WorkingHours,
 ) -> laravel::Result<Vec<AccessSample>> {
     let scope = TenantScope::of(tenant);
     let people: BTreeSet<String> = rows.iter().filter_map(|row| row.actor_sub.clone()).collect();
@@ -110,7 +111,7 @@ async fn samples_of(
             kind,
             employee,
             sensitive: kind == Kind::Export && anomaly::sensitive_export(&row.action, &row.meta),
-            after_hours: after_hours(zone::local(row.at)),
+            after_hours: hours.is_after(zone::local(row.at)),
             first_export: kind == Kind::Export && firsts.get(&sub) == Some(&row.id),
             actor_shut_out,
             day_start,
@@ -156,13 +157,14 @@ async fn tell(ports: &impl Ports, tenant: &Tenant, finding: &Finding) -> laravel
 /// window again keeps nothing more.
 pub async fn scan(ports: &impl Ports, tenant: &Tenant, until: Timestamp) -> laravel::Result<Scanned> {
     let scope = TenantScope::of(tenant);
-    let thresholds = ports.settings().thresholds(scope).await?.clamped();
+    let watch = ports.settings().watch(scope).await?;
+    let thresholds = watch.thresholds;
     let from = until - LOOKBACK_HOURS.hours();
     let rows = ports
         .anomalies()
         .samples(scope, &anomaly::scanned_actions(), from, until, SAMPLE_LIMIT)
         .await?;
-    let samples = samples_of(ports, tenant, &rows, until).await?;
+    let samples = samples_of(ports, tenant, &rows, until, &watch.hours).await?;
     let hits = anomaly::detect(&samples, &thresholds);
 
     let kept = laravel::db::transaction(async |_| {

@@ -61,6 +61,11 @@ const guide = {
     />
 
     <Notice v-if="refused()" tone="danger" class="mb-6">{{ refused() }}</Notice>
+    <Notice tone="info" class="mb-6">
+        Semua yang gagal, dari akuntansi dan empat sumber lain, juga terkumpul di
+        <Link :href="integrationsRoutes.deadLetters" class="underline">Antrean gagal</Link>
+        untuk dikirim ulang atau dibuang dengan alasan.
+    </Notice>
     <Notice v-if="!configured" tone="info" class="mb-6">
         Belum ada titik akuntansi.
         <Link :href="integrationsRoutes.accounting" class="underline">Atur titik akuntansi</Link>

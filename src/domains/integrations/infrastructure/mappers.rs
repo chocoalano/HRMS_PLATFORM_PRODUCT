@@ -1,6 +1,9 @@
 //! Rows to what the domain works with.
 
 use super::records;
+use crate::domains::integrations::domain::incident::{
+    Incident, IncidentKind, IncidentStatus, Reference, ReferenceKind, Severity,
+};
 use crate::domains::integrations::domain::secret_ref::SecretRef;
 use crate::domains::integrations::domain::subscription::Subscription;
 use crate::domains::integrations::domain::{Delivery, Endpoint, ReaderSettings};
@@ -149,6 +152,35 @@ impl From<records::ReconciliationRunRow> for Run {
             redelivered_at: row.redelivered_at,
             redelivered_by: row.redelivered_by,
             created_at: row.created_at,
+        }
+    }
+}
+
+impl From<records::SupportIncidentRow> for Incident {
+    fn from(row: records::SupportIncidentRow) -> Self {
+        let reference = row
+            .reference_kind
+            .as_deref()
+            .and_then(ReferenceKind::parse)
+            .zip(row.reference)
+            .map(|(kind, id)| Reference { kind, id });
+
+        Self {
+            id: row.id,
+            kind: IncidentKind::parse(&row.kind).unwrap_or(IncidentKind::Manual),
+            severity: Severity::parse(&row.severity).unwrap_or(Severity::S4),
+            title: row.title,
+            reference,
+            status: IncidentStatus::parse(&row.status).unwrap_or(IncidentStatus::Open),
+            opened_by_sub: row.opened_by_sub,
+            opened_at: row.opened_at,
+            responded_at: row.responded_at,
+            responded_by_sub: row.responded_by_sub,
+            mitigated_at: row.mitigated_at,
+            mitigation: row.mitigation,
+            resolved_at: row.resolved_at,
+            resolved_by_sub: row.resolved_by_sub,
+            resolution: row.resolution,
         }
     }
 }

@@ -60,6 +60,9 @@ pub async fn resolve_bearer_workspace(request: Request, next: Next) -> laravel::
     };
 
     match serve(identity, request, next).await {
+        Err(error) if error.status().as_u16() == 503 && tenancy::is_busy(&error) => {
+            Ok(api_error(503, "tenant_busy", tenancy::BUSY))
+        }
         Err(error) if error.status().as_u16() == 503 => Ok(api_error(
             503,
             "tenant_not_ready",

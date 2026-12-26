@@ -410,8 +410,8 @@ impl From<&Delivery> for DeliveryState {
                 DeliveryStatus::Pending => "pending",
                 DeliveryStatus::Accepted => "accepted",
                 DeliveryStatus::Failed => "failed",
-                // The page has no word for a discarded one until K19: to it, it is called off.
-                DeliveryStatus::Cancelled | DeliveryStatus::Discarded => "cancelled",
+                DeliveryStatus::Cancelled => "cancelled",
+                DeliveryStatus::Discarded => "discarded",
             },
             attempts: delivery.attempts,
             resends: delivery.resends,

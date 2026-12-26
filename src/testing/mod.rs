@@ -102,6 +102,12 @@ pub fn configure_with_tenants(tenant_ids: &[&str]) -> ApplicationBuilder {
         .with_env("HRMS_FILES_BACKUP_PATH", backup_folder().to_string_lossy().into_owned())
         .with_env("TENANCY_SHARED_PASSWORD", SHARED_PASSWORD)
         .with_env("TENANCY_POOL_MAX", "2")
+        // With `TENANCY_POOL_MAX` this keeps the 50 pools the tests had, which parallel tests need: each
+        // tenant a test makes is a pool, and one that is idle is dropped to make room.
+        .with_env("TENANCY_CONNECTION_BUDGET", "100")
+        // Eight tests at once on a busy machine can take longer than the 10 seconds a person would wait
+        // to open a tenant's connection, and a test fails for that, not for what it checks.
+        .with_env("TENANCY_ACQUIRE_TIMEOUT", "30")
         // Dropped with the application, which drops what was provisioned.
         .with_services(move |app| {
             if let Some(databases) = databases.lock().ok().and_then(|mut slot| slot.take()) {

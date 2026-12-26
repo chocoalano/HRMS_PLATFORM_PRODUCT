@@ -7,7 +7,9 @@
 //! meaning, is a new name (`.v2`), and the `.v1` is published as long as the transition lasts, which
 //! is written on its entry. No payload carries free text (a reason, a note, a body): what a person
 //! wrote stays in the record and the audit trail. The one exception, `reason` of
-//! `hrms.payroll.cutoff_reopened.v1`, was published before the catalog and is named below.
+//! `hrms.payroll.cutoff_reopened.v1`, was published before the catalog and is named below; its `.v2`
+//! has none, and the `.v1` is `deprecated`: a subscription of everything, or of its domain, is not sent
+//! it while the `.v2` exists, and only a subscription that names it still is.
 
 use serde_json::Value;
 
@@ -38,6 +40,9 @@ pub struct Entry {
     pub class: Class,
     /// Every key a payload of this event may carry.
     pub keys: &'static [&'static str],
+    /// Set while a newer version replaces this one and both are published: what is to be done, and
+    /// when it ends. Every entry that has it has a newer version in the catalog.
+    pub deprecated: Option<&'static str>,
 }
 
 const fn event(name: &'static str, class: Class, keys: &'static [&'static str], description: &'static str) -> Entry {
@@ -46,6 +51,15 @@ const fn event(name: &'static str, class: Class, keys: &'static [&'static str], 
         description,
         class,
         keys,
+        deprecated: None,
+    }
+}
+
+/// The same entry, marked as one that a newer version replaces.
+const fn deprecated(entry: Entry, note: &'static str) -> Entry {
+    Entry {
+        deprecated: Some(note),
+        ..entry
     }
 }
 
@@ -68,8 +82,8 @@ pub const FREE_TEXT_KEYS: &[&str] = &[
     "text",
 ];
 
-/// A free-text key that was already published before the catalog, and stays until its event has a
-/// `.v2`: the owner decides when.
+/// A free-text key that was already published before the catalog, and stays until the event that has
+/// it is no longer published. Only a `deprecated` entry may be one.
 pub const FREE_TEXT_EXCEPTIONS: &[(&str, &str)] = &[("hrms.payroll.cutoff_reopened.v1", "reason")];
 
 /// Versioned names that are not events of the outbox: the contracts of exports, the versions of
@@ -96,6 +110,24 @@ pub const LABELS: &[&str] = &[
 
 pub fn find(name: &str) -> Option<&'static Entry> {
     EVENTS.iter().find(|entry| entry.name == name)
+}
+
+/// Whether a newer version of the event is published and this one is marked as replaced by it. A
+/// pattern that does not name it leaves it out.
+pub fn superseded(name: &str) -> bool {
+    let Some((stem, digits)) = name.rsplit_once(".v") else {
+        return false;
+    };
+    let Ok(version) = digits.parse::<u32>() else {
+        return false;
+    };
+
+    find(name).is_some_and(|entry| entry.deprecated.is_some())
+        && EVENTS.iter().any(|other| {
+            other.name.rsplit_once(".v").is_some_and(|(other_stem, other_digits)| {
+                other_stem == stem && other_digits.parse::<u32>().is_ok_and(|newer| newer > version)
+            })
+        })
 }
 
 /// The keys of `payload` that the event does not promise. An event that is not in the catalog
@@ -702,11 +734,20 @@ pub const EVENTS: &[Entry] = &[
         &["period", "version", "rule_version", "total", "employees", "lines"],
         "Periode payroll dikunci dan snapshot final dibuat.",
     ),
+    deprecated(
+        event(
+            "hrms.payroll.cutoff_reopened.v1",
+            Class::Financial,
+            &["period", "from_state", "from_version", "to_version", "reason"],
+            "Periode payroll dibuka kembali. reason adalah pengecualian tertulis atas aturan tanpa teks bebas (lihat catatan katalog).",
+        ),
+        "Usang: diganti hrms.payroll.cutoff_reopened.v2 (tanpa reason). Pola luas tidak lagi mengirimnya; hanya langganan yang menyebut namanya. Dihentikan bila tidak ada lagi langganan tersurat ke .v1.",
+    ),
     event(
-        "hrms.payroll.cutoff_reopened.v1",
+        "hrms.payroll.cutoff_reopened.v2",
         Class::Financial,
-        &["period", "from_state", "from_version", "to_version", "reason"],
-        "Periode payroll dibuka kembali. reason adalah pengecualian tertulis atas aturan tanpa teks bebas (lihat catatan katalog).",
+        &["period", "from_state", "from_version", "to_version"],
+        "Periode payroll dibuka kembali; tanpa alasan tertulis (teks bebas tidak ikut keluar).",
     ),
     event(
         "hrms.payroll.deduction_reconciled.v1",

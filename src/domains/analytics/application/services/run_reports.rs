@@ -19,7 +19,7 @@ use crate::domains::analytics::domain::repositories::{
 };
 use crate::domains::analytics::domain::run::{
     EffectiveScope, Label, NewRun, Outcome, PREVIEW_ROWS, PURPOSE_LENGTH, Run, RunKind, RunParams, RunPeriod,
-    RunRefusal, RunStatus, Table, between, label_of, shape,
+    RunRefusal, RunStatus, STUCK_AFTER_MINUTES, Table, between, label_of, shape,
 };
 use crate::domains::analytics::domain::{AuditAction, AuditEntry};
 use crate::shared::auth::User;
@@ -173,7 +173,7 @@ async fn make(
     for filter in spec.filters.iter().chain(&params.filters).filter_map(feed_filter) {
         query = query.with(filter);
     }
-    let read = match read_dataset::read(ports, scope, scoped, allowed.spec, &query).await? {
+    let read = match read_dataset::read_unbounded(ports, scope, scoped, allowed.spec, &query).await? {
         Ok(read) => read,
         Err(refusal) => return Ok(Err(refusal.into())),
     };
@@ -182,6 +182,10 @@ async fn make(
     let snapshot = snapshots(&read.rows);
     let read_rows = read.rows.len();
     let rows = between(&narrowing, read.rows);
+    // The last narrowing there is: what is over now is refused before anything is shaped or written.
+    if rows.len() > allowed.spec.max_rows {
+        return Ok(Err(RunRefusal::TooManyRows));
+    }
     let threshold = ports.settings().get(scope).await?.privacy_threshold;
     let table = shape(spec, &rows, threshold);
 
@@ -530,6 +534,90 @@ pub async fn show(
     Ok(run
         .filter(|run| run.requested_by_sub == actor.sub)
         .ok_or(RunRefusal::NotFound))
+}
+
+/// How many of the person's runs of one report are listed.
+pub const HISTORY: u32 = 20;
+
+/// The runs of a report that the person asked for, the newest first. A report they may not open has
+/// none to list.
+pub async fn history(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    actor: &User,
+    report_id: &str,
+) -> laravel::Result<Result<Vec<Run>, RunRefusal>> {
+    let Ok(report) = manage_reports::open(ports, tenant, actor, report_id).await? else {
+        return Ok(Err(RunRefusal::NotFound));
+    };
+    let runs = ports
+        .runs()
+        .of_asker(TenantScope::of(tenant), report.definition.id, &actor.sub, HISTORY)
+        .await?;
+
+    Ok(Ok(runs))
+}
+
+/// A run that is the person's own, with the report at the version it ran. Someone else's, and another
+/// tenant's, are not there.
+pub async fn open(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    actor: &User,
+    run_id: &str,
+) -> laravel::Result<Result<(Run, Report), RunRefusal>> {
+    let scope = TenantScope::of(tenant);
+    let found = ports.runs().by_public_id(scope, run_id).await?;
+    let Some(run) = found.filter(|run| run.requested_by_sub == actor.sub) else {
+        return Ok(Err(RunRefusal::NotFound));
+    };
+    let report = ports
+        .definitions()
+        .find_by_definition(scope, run.definition_id, run.report_version)
+        .await?;
+
+    Ok(report.map(|report| (run, report)).ok_or(RunRefusal::NotFound))
+}
+
+/// Gives up the runs whose job is gone: queued or running, and not moved for `STUCK_AFTER_MINUTES`. Run it
+/// as often as you like; what it gives up it writes down as failed, with a line in the trail.
+pub async fn sweep_stuck(ports: &impl Ports, tenant: &Tenant) -> laravel::Result<u64> {
+    let scope = TenantScope::of(tenant);
+    let before = laravel::now().timestamp() - STUCK_AFTER_MINUTES.minutes();
+    let mut swept = 0;
+
+    for stale in ports.runs().stale(scope, before).await? {
+        let actor = ports.accounts().user(&stale.requested_by_sub).await?;
+        // Held, and looked at again: a job that took it up in the meantime keeps it.
+        let given_up = laravel::db::transaction(async |_| {
+            let Some(run) = ports.runs().hold_stale(scope, stale.id, before).await? else {
+                return Ok(false);
+            };
+            let report = ports
+                .definitions()
+                .find_by_definition(scope, run.definition_id, run.report_version)
+                .await?;
+            let report_id = report.map(|report| report.definition.public_id).unwrap_or_default();
+            conclude(
+                ports,
+                tenant,
+                actor.as_ref(),
+                &run,
+                &report_id,
+                failed(&RunRefusal::TimedOut, None),
+            )
+            .await?;
+
+            Ok(true)
+        })
+        .await?;
+        if given_up {
+            tracing::warn!(run = %stale.public_id, "a run that did not move was given up");
+            swept += 1;
+        }
+    }
+
+    Ok(swept)
 }
 
 /// Removes the files whose time is up, and marks their runs expired. The runs stay, and so does what

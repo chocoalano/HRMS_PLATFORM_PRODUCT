@@ -119,7 +119,7 @@ fn is_internal(host: &Host<&str>) -> bool {
 /// Whether the address is one the public internet may hold: not loopback, private, link-local
 /// (which includes the cloud metadata address), shared, reserved or documentation space.
 pub fn is_public(address: IpAddr) -> bool {
-    const NOT_PUBLIC: [&str; 22] = [
+    const NOT_PUBLIC: [&str; 26] = [
         "0.0.0.0/8",
         "10.0.0.0/8",
         "100.64.0.0/10",
@@ -128,14 +128,18 @@ pub fn is_public(address: IpAddr) -> bool {
         "172.16.0.0/12",
         "192.0.0.0/24",
         "192.0.2.0/24",
+        "192.88.99.0/24",
         "192.168.0.0/16",
         "198.18.0.0/15",
         "198.51.100.0/24",
         "203.0.113.0/24",
         "224.0.0.0/3",
-        "::/128",
-        "::1/128",
+        "::/96",
+        "::ffff:0:0:0/96",
         "64:ff9b::/96",
+        "64:ff9b:1::/48",
+        "2001::/32",
+        "fec0::/10",
         "100::/64",
         "2001:db8::/32",
         "fc00::/7",

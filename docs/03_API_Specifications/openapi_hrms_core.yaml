@@ -18,6 +18,13 @@ info:
         sent again makes the file again. SSO access tokens are opaque; HRMS would validate them with the
         platform's userinfo endpoint (audience, subject, tenant claims), then check
         local operational permission.
+        The runtime also serves the report runs (POST and GET /reports/{report}/runs), the
+        export gate of a run (POST and PUT /reports/{report}/runs/{run}/exports and GET of its file)
+        and the inbound webhook (POST /integrations/webhooks/{provider}); the events HRMS publishes
+        are listed, with the v1 envelope, under x-hrms-integration-contract.
+        src/testing/api_contract_tests.rs checks that every route of src/routes/api.rs is a path and
+        method written here. It does not check the other way round, nor parameter names, statuses or
+        schemas: those were matched by hand. An operation marked `x-routed: false` is a draft nothing serves.
         Tenant and company scope are derived server-side; request fields cannot
         broaden scope. This contract is traced to Q1-Q100 in the PRD.
     contact:
@@ -43,7 +50,6 @@ tags:
     - name: Payroll Bridge
     - name: Earned Wage
     - name: Receipts
-    - name: Reports
     - name: Analytics
     - name: Integrations
 
@@ -132,7 +138,7 @@ paths:
                 '401': { $ref: '#/components/responses/Unauthorized' }
                 '403': { $ref: '#/components/responses/Forbidden' }
 
-    /employees/{employee_id}:
+    /employees/{employee}:
         parameters:
             - $ref: '#/components/parameters/EmployeeId'
         get:
@@ -256,7 +262,7 @@ paths:
                         application/vnd.openxmlformats-officedocument.spreadsheetml.sheet: {}
                 '403': { $ref: '#/components/responses/Forbidden' }
 
-    /employees/{employee_id}/app-access:
+    /employees/{employee}/app-access:
         parameters:
             - $ref: '#/components/parameters/EmployeeId'
         post:
@@ -283,7 +289,7 @@ paths:
                 '403': { $ref: '#/components/responses/Forbidden' }
                 '429': { $ref: '#/components/responses/RateLimited' }
 
-    /employees/{employee_id}/app-access/revoke:
+    /employees/{employee}/app-access/revoke:
         parameters:
             - $ref: '#/components/parameters/EmployeeId'
         post:
@@ -307,7 +313,7 @@ paths:
                 '403': { $ref: '#/components/responses/Forbidden' }
                 '429': { $ref: '#/components/responses/RateLimited' }
 
-    /employees/{employee_id}/employment-changes:
+    /employees/{employee}/employment-changes:
         parameters:
             - $ref: '#/components/parameters/EmployeeId'
         post:
@@ -1112,13 +1118,13 @@ paths:
                 '401': { $ref: '#/components/responses/Unauthorized' }
                 '429': { $ref: '#/components/responses/RateLimited' }
 
-    /notifications/{id}/read:
+    /notifications/{notification}/read:
         put:
             tags: [Notifications]
             summary: Mark one notification as read
             operationId: readNotification
             parameters:
-                - $ref: '#/components/parameters/Id'
+                - { name: notification, in: path, required: true, schema: { type: integer } }
                 - $ref: '#/components/parameters/IdempotencyKey'
             responses:
                 '200': { description: Marked }
@@ -1989,9 +1995,13 @@ paths:
             tags: [Payroll Bridge]
             summary: Lock approved HRMS payroll variables
             description: >-
-                Locks a versioned snapshot of attendance, overtime, unpaid leave,
-                reimbursement, cash-advance deduction, and prorated changes. Reopen
-                requires explicit permission and a compensating audit event.
+                NOT ROUTED: nothing in src/routes/api.rs answers this path; the lock is done
+                from the web application (payroll cutoff pages). It stays here as the
+                first-draft target contract and is not served. Locks a versioned snapshot of
+                attendance, overtime, unpaid leave, reimbursement, cash-advance deduction, and
+                prorated changes. Reopen requires explicit permission and a compensating audit
+                event.
+            x-routed: false
             operationId: lockPayrollCutoff
             parameters:
                 - name: cutoff_period
@@ -2007,31 +2017,6 @@ paths:
                         application/json:
                             schema: { $ref: '#/components/schemas/AsyncJobResponse' }
                 '409': { $ref: '#/components/responses/Conflict' }
-                '403': { $ref: '#/components/responses/Forbidden' }
-
-    /reports/{report_id}/runs:
-        post:
-            tags: [Reports]
-            summary: Run a certified or approved custom report
-            operationId: runReport
-            parameters:
-                - name: report_id
-                  in: path
-                  required: true
-                  schema: { type: string, format: uuid }
-                - $ref: '#/components/parameters/IdempotencyKey'
-                - $ref: '#/components/parameters/CorrelationId'
-            requestBody:
-                required: true
-                content:
-                    application/json:
-                        schema: { $ref: '#/components/schemas/ReportRunRequest' }
-            responses:
-                '202':
-                    description: Report queued
-                    content:
-                        application/json:
-                            schema: { $ref: '#/components/schemas/AsyncJobResponse' }
                 '403': { $ref: '#/components/responses/Forbidden' }
 
     /integrations/webhooks/{provider}:
@@ -2123,7 +2108,10 @@ paths:
                 no file). The body can only narrow: it has no place for a tenant, a branch, or a
                 view, and a filter on a branch the caller was not given leaves no rows. A report
                 whose figures are money or the law is refused with 422 until their metrics are
-                certified; an operational report runs and is labelled `uncertified`. The same
+                certified; an operational report runs and is labelled `uncertified`. A run is never
+                cut short: when what is left after every filter is more than 100,000 rows it ends
+                `failed` with a fixed sentence ("Hasilnya lebih dari 100.000 baris: persempit
+                filter atau periode.", `error` of the run), and no file is made. The same
                 Idempotency-Key answers the same 202 and makes no second run.
             operationId: createReportRun
             parameters:
@@ -2167,6 +2155,7 @@ paths:
                 '404': { $ref: '#/components/responses/NotFound' }
                 '422': { $ref: '#/components/responses/ValidationError' }
                 '429': { $ref: '#/components/responses/RateLimited' }
+                '503': { description: 'Job not queued (`not_queued`); the run is written down as `failed`' }
 
     /reports/{report}/runs/{run}:
         parameters:
@@ -2222,7 +2211,9 @@ paths:
                 purpose, and an approval only when the tenant turned that on; `sensitive` needs
                 `analytics.export`, a purpose, and the approval of someone else who holds
                 `employees.sensitive` and `analytics.export`. The grant lasts 24 hours from approval
-                and gives the file once. The answer carries no row of the report.
+                and gives the file once. The answer carries no row of the report. A file of more
+                than 100,000 rows is not exported, in any format: 422 `too_many_rows`, with the same
+                fixed sentence as a run, and no grant is written.
             operationId: createReportExport
             parameters:
                 - $ref: '#/components/parameters/IdempotencyKey'
@@ -2251,7 +2242,8 @@ paths:
                 '401': { $ref: '#/components/responses/Unauthorized' }
                 '403': { $ref: '#/components/responses/Forbidden' }
                 '404': { $ref: '#/components/responses/NotFound' }
-                '422': { $ref: '#/components/responses/ValidationError' }
+                '409': { description: The run is not `succeeded`, or its file is no longer kept (`run_not_ready`) }
+                '422': { description: 'Validation failed, or the file holds more than 100,000 rows (`too_many_rows`)' }
                 '429': { $ref: '#/components/responses/RateLimited' }
 
     /reports/{report}/runs/{run}/exports/{export}:
@@ -2337,7 +2329,8 @@ paths:
                     description: The file
                     content:
                         text/csv: { schema: { type: string, format: binary } }
-                        application/vnd.openxmlformats-officedocument.spreadsheetml.sheet: { schema: { type: string, format: binary } }
+                        application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+                            { schema: { type: string, format: binary } }
                         application/pdf: { schema: { type: string, format: binary } }
                 '401': { $ref: '#/components/responses/Unauthorized' }
                 '403': { description: Not approved or rejected, taken back, the asker's account or right is gone }
@@ -2369,7 +2362,7 @@ components:
             required: true
             schema: { type: integer }
         EmployeeId:
-            name: employee_id
+            name: employee
             in: path
             required: true
             schema: { type: integer }
@@ -3158,14 +3151,6 @@ components:
                         status: { type: string, enum: [pending] }
                 correlation_id: { type: string, format: uuid }
 
-        ReportRunRequest:
-            type: object
-            required: [purpose]
-            properties:
-                purpose: { type: string }
-                filters: { type: object, additionalProperties: true }
-                format: { type: string, enum: [CSV, XLSX, PDF] }
-
         AsyncJobResponse:
             type: object
             required: [job_id, status, correlation_id]
@@ -3260,7 +3245,8 @@ x-hrms-integration-contract:
         attempts: 6
         after_the_last_attempt: the delivery is `failed` and can be sent again by someone with integrations.manage
         address: https; http only to localhost outside production; internal network addresses refused in production, also after DNS resolution
-        secret: at least 24 characters; kept sealed, or read from a process variable starting with HRMS_INTEGRATION_
+        secret: at least 24 characters; kept sealed, or read from a process variable whose name starts with HRMS_INTEGRATION_<TENANT_TOKEN>_, the token being the tenant's platform id in capitals without hyphens (a variable of another tenant is refused, when it is saved and when it is sent)
+        deprecated_events: 'an event that a newer version replaces (hrms.payroll.cutoff_reopened.v1, replaced by .v2 which has no free text) is not sent to `*` or `hrms.<domain>.*`; only to a pattern that names it, until it is stopped'
         patterns: ['*', an event name of the list below, 'hrms.<domain>.*']
         delivery: at least once; order is not promised between events
     # What SSO-AUTH really sends: signed security event tokens (RFC 8935) to
@@ -3346,6 +3332,7 @@ x-hrms-integration-contract:
         - hrms.payroll.cutoff_exported.v1
         - hrms.payroll.cutoff_locked.v1
         - hrms.payroll.cutoff_reopened.v1
+        - hrms.payroll.cutoff_reopened.v2
         - hrms.payroll.deduction_reconciled.v1
         - hrms.performance.action_item_saved.v1
         - hrms.performance.checkin_recorded.v1

@@ -8,7 +8,7 @@ use laravel::time::Timestamp;
 use super::mappers;
 use super::records::AnalyticsReportRun as Row;
 use crate::domains::analytics::domain::repositories::RunRepository;
-use crate::domains::analytics::domain::run::{NewRun, Outcome, Run, RunStatus};
+use crate::domains::analytics::domain::run::{NewRun, Outcome, Run, RunKind, RunStatus};
 use crate::shared::tenancy::TenantScope;
 
 pub struct PostgresRunRepository;
@@ -20,6 +20,14 @@ async fn fetch(scope: TenantScope, id: u64) -> laravel::Result<Run> {
         .await?
         .and_then(mappers::run)
         .ok_or_else(|| laravel::Error::msg("the run that was just written is not there"))
+}
+
+/// The states of a run that has not ended.
+fn waiting() -> Vec<String> {
+    vec![
+        RunStatus::Queued.as_str().to_owned(),
+        RunStatus::Running.as_str().to_owned(),
+    ]
 }
 
 impl RunRepository for PostgresRunRepository {
@@ -65,6 +73,28 @@ impl RunRepository for PostgresRunRepository {
             .await?;
 
         Ok(row.and_then(mappers::run))
+    }
+
+    async fn of_asker(
+        &self,
+        scope: TenantScope,
+        definition_id: u64,
+        sub: &str,
+        limit: u32,
+    ) -> laravel::Result<Vec<Run>> {
+        let rows = Row::query()
+            .filter(
+                Row::tenant_id.eq(scope.id())
+                    & Row::definition_id.eq(definition_id)
+                    & Row::requested_by_sub.eq(sub.to_owned())
+                    & Row::kind.eq(RunKind::Run.as_str().to_owned()),
+            )
+            .order_by(Row::id.desc())
+            .limit(u64::from(limit))
+            .get()
+            .await?;
+
+        Ok(rows.into_iter().filter_map(mappers::run).collect())
     }
 
     async fn claim(&self, scope: TenantScope, public_id: &str) -> laravel::Result<Option<Run>> {
@@ -116,6 +146,28 @@ impl RunRepository for PostgresRunRepository {
             .await?;
 
         Ok(rows.into_iter().filter_map(mappers::run).collect())
+    }
+
+    async fn stale(&self, scope: TenantScope, before: Timestamp) -> laravel::Result<Vec<Run>> {
+        let rows = Row::query()
+            .filter(Row::tenant_id.eq(scope.id()) & Row::status.is_in(waiting()) & Row::updated_at.le(before))
+            .order_by(Row::id.asc())
+            .get()
+            .await?;
+
+        Ok(rows.into_iter().filter_map(mappers::run).collect())
+    }
+
+    async fn hold_stale(&self, scope: TenantScope, run_id: u64, before: Timestamp) -> laravel::Result<Option<Run>> {
+        let held = Row::query()
+            .filter(Row::tenant_id.eq(scope.id()) & Row::id.eq(run_id))
+            .lock_for_update()
+            .first()
+            .await?;
+
+        Ok(held
+            .filter(|row| waiting().contains(&row.status) && row.updated_at <= before)
+            .and_then(mappers::run))
     }
 
     async fn expire(&self, scope: TenantScope, run_id: u64) -> laravel::Result<()> {

@@ -23,6 +23,7 @@ mod application {
         pub mod device_push;
         pub mod import_machine_log;
         pub mod kiosk_punch;
+        pub mod machine_activity;
         pub mod machine_punches;
         pub mod manage_calendar;
         pub mod manage_faces;
@@ -143,9 +144,9 @@ use crate::domains::organization::OrganizationPorts;
 pub use application::commands::{AtKiosk, ClockCommand, CorrectionCommand, Evidence, FillRoster, MachineSettings};
 pub use application::ports::{Directory, Journal, KioskCodes, KioskDirectory, Outreach, Ports, PrivateFiles, TimeOff};
 pub use application::services::{
-    device_push, import_machine_log, kiosk_punch, machine_punches, manage_calendar, manage_faces, manage_kiosks,
-    manage_roster, manage_shifts, manage_sites, purge_old, record_punch, report_attendance, review_requests,
-    share_figures, swap_shifts,
+    device_push, import_machine_log, kiosk_punch, machine_activity, machine_punches, manage_calendar, manage_faces,
+    manage_kiosks, manage_roster, manage_shifts, manage_sites, purge_old, record_punch, report_attendance,
+    review_requests, share_figures, swap_shifts,
 };
 pub use domain::repositories::{
     CalendarRepository, CorrectionRepository, FaceRepository, KioskRepository, MachineRepository, PunchRepository,

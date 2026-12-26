@@ -1,6 +1,8 @@
 //! Matching what HRMS sent a subscriber with what the subscriber says it received, by event id, and
 //! what a run of that records. Nothing here reads a database or a file.
 
+use std::collections::BTreeSet;
+
 use laravel::time::Timestamp;
 
 /// The most event ids a list may hold, and the most events a window may cover.
@@ -23,7 +25,7 @@ pub struct Window {
 impl Window {
     /// `None` when the window ends where it starts or before.
     pub fn new(from: Timestamp, to: Timestamp) -> Option<Self> {
-        todo!("K15 window")
+        (from < to).then_some(Self { from, to })
     }
 }
 
@@ -44,7 +46,9 @@ impl Kind {
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        [Self::Internal, Self::List].into_iter().find(|kind| kind.as_str() == value)
+        [Self::Internal, Self::List]
+            .into_iter()
+            .find(|kind| kind.as_str() == value)
     }
 }
 
@@ -63,13 +67,29 @@ pub struct Outcome {
 
 /// An id as it is compared: without the spaces around it, in lower case.
 pub fn normalize(raw: &str) -> String {
-    todo!("K15 normalize")
+    raw.trim().to_lowercase()
 }
 
 /// What `published` and `received` have in common, and what only one of them has. Spaces and letter
 /// case make no difference, and an id the receiver lists twice is one id that is also a duplicate.
 pub fn compare(published: &[String], received: &[String]) -> Outcome {
-    todo!("K15 compare")
+    let published: BTreeSet<String> = published.iter().map(|id| normalize(id)).collect();
+    let mut received_once = BTreeSet::new();
+    let mut duplicates = BTreeSet::new();
+    for id in received.iter().map(|id| normalize(id)) {
+        if !received_once.contains(&id) {
+            received_once.insert(id);
+        } else {
+            duplicates.insert(id);
+        }
+    }
+
+    Outcome {
+        both: published.intersection(&received_once).cloned().collect(),
+        missing: published.difference(&received_once).cloned().collect(),
+        unknown: received_once.difference(&published).cloned().collect(),
+        duplicates: duplicates.into_iter().collect(),
+    }
 }
 
 /// One row of a list as it was read.
@@ -101,13 +121,69 @@ pub enum ListRefusal {
     TooLarge,
     Empty,
     TooMany,
-    Rows { total: usize, shown: Vec<BadRow> },
+    Rows {
+        total: usize,
+        shown: Vec<BadRow>,
+    },
 }
 
 /// The ids of a list, normalized and in the order of the file. The first row is a header unless it
 /// is itself an id.
 pub fn parse_ids(rows: &[ListRow]) -> Result<Vec<String>, ListRefusal> {
-    todo!("K15 parse_ids")
+    let Some(first) = rows.first() else {
+        return Err(ListRefusal::Empty);
+    };
+    let header = first.cells.first().is_none_or(|cell| !is_uuid(&normalize(cell)));
+    let data = if header { &rows[1..] } else { rows };
+    if data.is_empty() {
+        return Err(ListRefusal::Empty);
+    }
+    if data.len() > MAX_IDS {
+        return Err(ListRefusal::TooMany);
+    }
+
+    let mut ids = Vec::with_capacity(data.len());
+    let mut shown = Vec::new();
+    let mut total = 0;
+    for row in data {
+        let id = normalize(row.cells.first().map_or("", String::as_str));
+        let problem = if !is_uuid(&id) {
+            Some(Problem::NotUuid)
+        } else if row.cells.iter().skip(1).any(|cell| !cell.trim().is_empty()) {
+            Some(Problem::ExtraColumns)
+        } else {
+            None
+        };
+        match problem {
+            Some(problem) => {
+                total += 1;
+                if shown.len() < REPORTED_ROWS {
+                    shown.push(BadRow {
+                        row: row.number,
+                        problem,
+                    });
+                }
+            }
+            None => ids.push(id),
+        }
+    }
+    if total > 0 {
+        return Err(ListRefusal::Rows { total, shown });
+    }
+
+    Ok(ids)
+}
+
+/// A UUID in its plain form: 36 characters, hyphens after the 8th, 13th, 18th and 23rd.
+fn is_uuid(text: &str) -> bool {
+    text.len() == 36
+        && text.bytes().enumerate().all(|(at, byte)| {
+            if matches!(at, 8 | 13 | 18 | 23) {
+                byte == b'-'
+            } else {
+                byte.is_ascii_hexdigit()
+            }
+        })
 }
 
 /// What a run found, to be written down.
@@ -159,7 +235,7 @@ pub struct Run {
 
 /// What sending the missing events again did, one count for each thing that can become of one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Redelivery {
+pub struct Resent {
     /// There was no delivery: one was made.
     pub created: u32,
     /// The delivery was taken or failed: it is due again.

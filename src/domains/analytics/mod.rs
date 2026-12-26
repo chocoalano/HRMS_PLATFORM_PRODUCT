@@ -21,6 +21,7 @@ mod application {
 
     pub mod services {
         pub mod audit_privileges;
+        pub mod build_dashboard;
         pub mod compute_metrics;
         pub mod derive_audience;
         pub mod export_reports;
@@ -41,6 +42,7 @@ mod domain {
     pub mod anomaly;
     pub mod audience;
     pub mod certification;
+    pub mod dashboard;
     pub mod dataset;
     pub mod datasets;
     pub mod errors;
@@ -64,18 +66,19 @@ mod domain {
     pub use certification::{
         CertState, Certification, Standing, effective_state, is_official, may_certify, may_export, standing,
     };
+    pub use dashboard::Persona;
     pub use dataset::{
         ATS_PIPELINE, ATS_REQUISITIONS, ATTENDANCE_MONTHLY, Condition, DatasetSpec, EMPLOYEES_MOVEMENTS,
         EMPLOYEES_ROSTER, Feed, FeedQuery, FieldKind, FieldSpec, Filter, LEAVE_BALANCES, LEAVE_REQUESTS,
         LMS_ENROLLMENTS, OVERTIME_MONTHLY, PAYROLL_PEOPLE, PAYROLL_PERIODS, PERFORMANCE_GOALS, PERFORMANCE_RESULTS,
-        PERFORMANCE_REVIEWS, Period, Row, Value, dataset, datasets,
+        PERFORMANCE_REVIEWS, Period, ROW_LIMIT, Row, TOO_MANY_ROWS, Value, dataset, datasets,
     };
     pub use datasets::{Allowlist, allowlist, allowlists};
     pub use errors::AnalyticsRefusal;
     pub use events::{AuditAction, AuditEntry};
     pub use export::{
         DOWNLOADS, ExportFormat, ExportRefusal, Gate, Grant, GrantState, HOURS_TO_DOWNLOAD, Holds, NewGrant, Verdict,
-        after_hours, gate,
+        gate,
     };
     pub use fields::{Classification, Field, highest};
     pub use lineage::Lineage;
@@ -92,9 +95,9 @@ mod domain {
     };
     pub use run::{
         EffectiveScope, Label, NewRun, Outcome, PREVIEW_ROWS, Run, RunKind, RunParams, RunPeriod, RunRefusal,
-        RunStatus, Table, between, label_of, shape,
+        RunStatus, STUCK_AFTER_MINUTES, Table, between, label_of, shape,
     };
-    pub use settings::Settings;
+    pub use settings::{AccessWatch, Settings, WorkingHours};
 }
 
 mod infrastructure {
@@ -151,7 +154,7 @@ pub use application::commands::{
 pub use application::jobs::{RunReportJob, ScanTenantJob};
 pub use application::ports::{Accounts, Audiences, Feeds, Holders, Journal, Outputs, Ports, Scoped, Team, Viewers};
 pub use application::services::compute_metrics::{
-    BranchFigure, BranchReading, Figure, FunnelStage, Reading, Slice, Variance,
+    BranchFigure, BranchReading, DepartmentReading, Figure, FunnelStage, Reader, Reading, Slice, Variance,
 };
 pub use application::services::export_reports::Taken;
 pub use application::services::manage_catalog::Entry;
@@ -160,9 +163,10 @@ pub use application::services::run_reports::Previewed;
 pub use application::services::scan_access::Scanned;
 pub use application::services::{audit_privileges, scan_access};
 pub use application::services::{
-    compute_metrics, derive_audience, export_reports, govern_audit, manage_catalog, manage_reports, manage_settings,
-    read_dataset, read_export_log, read_trail, run_reports,
+    build_dashboard, compute_metrics, derive_audience, export_reports, govern_audit, manage_catalog, manage_reports,
+    manage_settings, read_dataset, read_export_log, read_trail, run_reports,
 };
+pub use domain::Persona;
 pub use domain::anomaly::{
     AccessSample, AnomalyRefusal, Finding, Hit, Privilege, PrivilegeReport, Route, Rule, Severity,
     Status as FindingStatus, Thresholds,
@@ -172,8 +176,8 @@ pub use domain::export_log::{
     TrailRow,
 };
 pub use domain::governance::{
-    AuditRefusal, Correction, CorrectionKind, Disposable, DisposableReport, Hold, HoldScope, MIN_RETENTION_YEARS,
-    NewCorrection, NewHold, Release, Retention,
+    AuditRefusal, Correction, CorrectionKind, Disposable, DisposableReport, Hold, HoldScope, MAX_RETENTION_YEARS,
+    MIN_RETENTION_YEARS, NewCorrection, NewHold, Release, Retention,
 };
 pub use domain::repositories::AnomalyRepository;
 pub use domain::repositories::{AuditReader, GovernanceRepository};
@@ -187,13 +191,14 @@ pub use domain::trail::{
     TrailRefusal, Viewer, mask,
 };
 pub use domain::{
-    ATS_PIPELINE, ATS_REQUISITIONS, ATTENDANCE_MONTHLY, Aggregate, AnalyticsRefusal, Audience, AuditAction, AuditEntry,
-    Cell, CertState, Certification, CertificationRepository, Condition, DatasetSpec, EMPLOYEES_MOVEMENTS,
-    EMPLOYEES_ROSTER, Feed, FeedQuery, FieldKind, FieldSpec, Filter, Freshness, LEAVE_BALANCES, LEAVE_REQUESTS,
-    LMS_ENROLLMENTS, Lineage, MetricClass, MetricDefinition, MetricKey, OVERTIME_MONTHLY, OwnerRole, PAYROLL_PEOPLE,
-    PAYROLL_PERIODS, PERFORMANCE_GOALS, PERFORMANCE_RESULTS, PERFORMANCE_REVIEWS, Period, Reach, Row, Sensitivity,
-    Settings, SettingsRepository, Shown, Standing, Value, audience_of, catalog, dataset, datasets, definition,
-    effective_state, is_official, may_certify, may_export, standing, suppress,
+    ATS_PIPELINE, ATS_REQUISITIONS, ATTENDANCE_MONTHLY, AccessWatch, Aggregate, AnalyticsRefusal, Audience,
+    AuditAction, AuditEntry, Cell, CertState, Certification, CertificationRepository, Condition, DatasetSpec,
+    EMPLOYEES_MOVEMENTS, EMPLOYEES_ROSTER, Feed, FeedQuery, FieldKind, FieldSpec, Filter, Freshness, LEAVE_BALANCES,
+    LEAVE_REQUESTS, LMS_ENROLLMENTS, Lineage, MetricClass, MetricDefinition, MetricKey, OVERTIME_MONTHLY, OwnerRole,
+    PAYROLL_PEOPLE, PAYROLL_PERIODS, PERFORMANCE_GOALS, PERFORMANCE_RESULTS, PERFORMANCE_REVIEWS, Period, ROW_LIMIT,
+    Reach, Row, Sensitivity, Settings, SettingsRepository, Shown, Standing, TOO_MANY_ROWS, Value, WorkingHours,
+    audience_of, catalog, dataset, datasets, definition, effective_state, is_official, may_certify, may_export,
+    standing, suppress,
 };
 pub use domain::{
     AggregateFn, Aggregation, Allowlist, Checked, Classification, Definition, Direction, Field, NewReport, Operand,
@@ -202,11 +207,11 @@ pub use domain::{
 };
 pub use domain::{
     DOWNLOADS, ExportFormat, ExportRefusal, Gate, Grant, GrantRepository, GrantState, HOURS_TO_DOWNLOAD, Holds,
-    NewGrant, Verdict, after_hours, gate,
+    NewGrant, Verdict, gate,
 };
 pub use domain::{
     EffectiveScope, Label, NewRun, Outcome, PREVIEW_ROWS, Run, RunKind, RunParams, RunPeriod, RunRefusal,
-    RunRepository, RunStatus, Table, between, label_of, shape,
+    RunRepository, RunStatus, STUCK_AFTER_MINUTES, Table, between, label_of, shape,
 };
 
 /// The ports the use cases work through: the tenant's database and the platform's permissions.
@@ -340,12 +345,16 @@ mod tests {
     mod attendance_metric_tests;
     mod audience_tests;
     mod catalog_tests;
+    mod dashboard_card_tests;
     mod dashboard_tests;
     mod dataset_isolation_tests;
     mod export_log_tests;
     mod export_tests;
     mod feed_tests;
     mod governance_tests;
+    mod http_audit_tests;
+    mod http_dashboard_tests;
+    mod http_tests;
     mod leave_metric_tests;
     mod lms_metric_tests;
     mod metric_tests;
@@ -357,6 +366,7 @@ mod tests {
     mod repository_tests;
     mod run_tests;
     mod service_tests;
+    mod settings_tests;
     mod taxonomy_tests;
     mod trail_tests;
 }

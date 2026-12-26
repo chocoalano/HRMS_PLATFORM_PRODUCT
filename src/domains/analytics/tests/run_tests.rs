@@ -9,7 +9,7 @@ use laravel::model::{create, update};
 use laravel::queue;
 use laravel::storage;
 use laravel::testing::prelude::*;
-use laravel::time::Timestamp;
+use laravel::time::{Timestamp, ToSpan};
 use serde_json::json;
 use sso_sas::testing::FakePlatform;
 
@@ -34,10 +34,10 @@ use crate::domains::analytics::infrastructure::tenant_journal::TenantJournal;
 use crate::domains::analytics::infrastructure::viewers::ReaderViewers;
 use crate::domains::analytics::{
     AggregateFn, Aggregation, CertState, Certification, CertificationRepository as _, Classification, Direction, Feed,
-    FeedQuery, NewReport, NewRun, Operand, Order, Previewed, Report, ReportFilter, ReportRefusal,
+    FeedQuery, NewReport, NewRun, Operand, Order, Period, Previewed, Report, ReportFilter, ReportRefusal,
     ReportRepository as _, ReportSpec, Row, Run, RunKind, RunParams, RunPeriod, RunRefusal, RunReport, RunReportJob,
     RunRepository as _, RunStatus, SaveReport, Settings, SettingsRepository as _, Table, Value, allowlist, between,
-    catalog, check_filters, manage_reports, ports, run_reports, shape,
+    catalog, check_filters, dataset, manage_reports, ports, read_dataset, run_reports, shape,
 };
 use crate::shared::audit::AuditEvent;
 use crate::shared::auth::User;
@@ -196,7 +196,7 @@ async fn previewed(world: &World, sub: &str, report: &Report, params: RunParams)
 
 /// The ports with the two things a test must be able to break or to make up: where the rows come from
 /// and where the file goes.
-struct Wired {
+pub(super) struct Wired {
     certifications: PostgresCertificationRepository,
     settings: PostgresSettingsRepository,
     reports: PostgresReportRepository,
@@ -217,15 +217,20 @@ struct Wired {
 
 /// Rows made up for some datasets, a failure for all, or the real ones.
 #[derive(Default)]
-struct Feeding {
-    canned: Vec<(&'static str, Vec<Row>)>,
-    fails: Option<&'static str>,
+pub(super) struct Feeding {
+    pub(super) canned: Vec<(&'static str, Vec<Row>)>,
+    pub(super) fails: Option<&'static str>,
+    /// The datasets whose reading breaks, while the others are read as they are.
+    pub(super) fails_on: Vec<&'static str>,
 }
 
 impl Feeds for Feeding {
     async fn rows(&self, scope: TenantScope, dataset: &str, query: &FeedQuery) -> laravel::Result<Feed> {
         if let Some(message) = self.fails {
             return Err(laravel::Error::msg(message));
+        }
+        if self.fails_on.contains(&dataset) {
+            return Err(laravel::Error::msg("the source of this dataset is down"));
         }
         match self.canned.iter().find(|(name, _)| *name == dataset) {
             Some((_, rows)) => Ok(Feed {
@@ -238,7 +243,7 @@ impl Feeds for Feeding {
 }
 
 #[derive(Default)]
-struct Keeping {
+pub(super) struct Keeping {
     fails: AtomicBool,
 }
 
@@ -343,7 +348,7 @@ impl Ports for Wired {
     }
 }
 
-fn wired(feeds: Feeding) -> Wired {
+pub(super) fn wired(feeds: Feeding) -> Wired {
     Wired {
         certifications: PostgresCertificationRepository,
         settings: PostgresSettingsRepository,
@@ -1129,7 +1134,7 @@ async fn lineage_records_dataset_metric_versions_as_of_and_payroll_snapshot(app:
     ]);
     let ports = wired(Feeding {
         canned: vec![("payroll.period_figures", vec![period])],
-        fails: None,
+        ..Feeding::default()
     });
     let actor = user("sub-sari").await;
     let _queued = queue::fake();
@@ -1316,8 +1321,8 @@ async fn error_path_isolation(app: Application) {
     let actor = user("sub-sari").await;
     let leak = "relation hrms.employees of tenant sentosa row S-1 payroll.person_figures";
     let broken = wired(Feeding {
-        canned: Vec::new(),
         fails: Some(leak),
+        ..Feeding::default()
     });
 
     let run = in_tenant("maju-jaya", async || {
@@ -1570,7 +1575,7 @@ fn address(report: &Report) -> String {
 }
 
 /// Does what the queue worker does with the job the call queued.
-async fn work(queued: &queue::QueueFake) {
+pub(super) async fn work(queued: &queue::QueueFake) {
     let carried: Arc<Mutex<Vec<RunReportJob>>> = Arc::default();
     let seen = carried.clone();
     queued.assert_pushed_where::<RunReportJob>(move |job| {
@@ -1766,3 +1771,337 @@ async fn api_hides_other_peoples_runs_and_needs_the_view(app: Application) {
 
 #[allow(dead_code)]
 fn _kept(_: &User) {}
+
+// A run whose job is gone.
+
+const JOBS: &str = include_str!("../application/jobs.rs");
+
+#[laravel::test(app = create)]
+async fn a_run_that_outlived_its_job_is_given_up_and_no_other_is(app: Application) {
+    let _disk = storage::fake("local").unwrap();
+    let platform = platform();
+    let _fake = platform.serve();
+    let world = world(&app, &platform).await;
+    let report = saved(&world, "sub-sari", roster()).await;
+    let _queued = queue::fake();
+    let waits = enqueue(&world, "sub-sari", &report, december()).await.unwrap();
+    let begun = enqueue(&world, "sub-sari", &report, december()).await.unwrap();
+    // A job took the second and died: it is running, and nothing will finish it.
+    let taken = in_tenant("maju-jaya", async || {
+        ports()
+            .runs()
+            .claim(TenantScope::of(&world.tenant), &begun.public_id)
+            .await
+            .unwrap()
+    })
+    .await;
+    assert!(taken.is_some());
+    let done = enqueue(&world, "sub-sari", &report, december()).await.unwrap();
+    execute(&world, &done, "sub-sari").await;
+    let sweep = || async {
+        in_tenant("maju-jaya", async || {
+            run_reports::sweep_stuck(&ports(), &world.tenant).await.unwrap()
+        })
+        .await
+    };
+
+    app.travel(19.minutes());
+    assert_eq!(sweep().await, 0);
+    assert_eq!(row_of(&waits).await.status, RunStatus::Queued);
+    assert_eq!(row_of(&begun).await.status, RunStatus::Running);
+
+    app.travel(2.minutes());
+    let written = audited().await.len();
+    assert_eq!(sweep().await, 2);
+    for run in [&waits, &begun] {
+        let gone = row_of(run).await;
+        assert_eq!(gone.status, RunStatus::Failed);
+        assert_eq!(gone.error.as_deref(), Some(RunRefusal::TimedOut.message().as_str()));
+        assert!(gone.finished_at.is_some());
+        assert!(gone.output_file.is_none());
+    }
+    assert_eq!(row_of(&done).await.status, RunStatus::Succeeded);
+    assert!(row_of(&done).await.output_file.is_some());
+    assert_eq!(audited().await.len(), written + 2);
+    // Nothing is left to give up, and the one who had it queued is told no more than a fixed sentence.
+    assert_eq!(sweep().await, 0);
+    assert!(!RunRefusal::TimedOut.message().contains("sub-sari"));
+
+    // The job that comes late finds a run that is not queued, and makes no file.
+    execute(&world, &waits, "sub-sari").await;
+    let late = row_of(&waits).await;
+    assert_eq!(late.status, RunStatus::Failed);
+    assert!(late.output_file.is_none());
+}
+
+#[laravel::test(app = create)]
+async fn a_run_that_moved_after_it_was_listed_is_not_given_up(app: Application) {
+    let _disk = storage::fake("local").unwrap();
+    let platform = platform();
+    let _fake = platform.serve();
+    let world = world(&app, &platform).await;
+    let report = saved(&world, "sub-sari", roster()).await;
+    let _queued = queue::fake();
+    let run = enqueue(&world, "sub-sari", &report, december()).await.unwrap();
+    app.travel(21.minutes());
+    let scope = TenantScope::of(&world.tenant);
+    let before = laravel::now().timestamp() - 20.minutes();
+
+    let listed = in_tenant("maju-jaya", async || ports().runs().stale(scope, before).await.unwrap()).await;
+    assert_eq!(listed.len(), 1);
+    // A job takes it between the listing and the giving up.
+    in_tenant("maju-jaya", async || {
+        ports().runs().claim(scope, &run.public_id).await.unwrap().unwrap();
+    })
+    .await;
+
+    let held = in_tenant("maju-jaya", async || {
+        ports().runs().hold_stale(scope, run.id, before).await.unwrap()
+    })
+    .await;
+    assert!(held.is_none());
+    assert_eq!(row_of(&run).await.status, RunStatus::Running);
+}
+
+#[laravel::test(app = create)]
+async fn sweeping_is_on_the_schedule_and_waits_twice_what_a_job_may_take(app: Application) {
+    // The time is twice the timeout the job is given, and the job says what that is.
+    assert!(JOBS.contains(r#"#[job(name = "analytics:run-report", tries = 1, timeout = 600.seconds())]"#));
+    assert_eq!(crate::domains::analytics::STUCK_AFTER_MINUTES, 2 * 600 / 60);
+
+    let listed = app.command("schedule:list").await;
+    listed
+        .assert_successful()
+        .assert_output_contains("analytics:sweep-runs");
+    let line = listed
+        .output()
+        .lines()
+        .find(|line| line.contains("analytics:sweep-runs"))
+        .expect("a line for the sweep");
+    assert!(line.contains("*/5"), "{line}");
+}
+
+#[laravel::test(app = create)]
+async fn the_sweep_command_gives_up_the_stuck_runs_of_every_tenant(app: Application) {
+    let _disk = storage::fake("local").unwrap();
+    let platform = platform();
+    let _fake = platform.serve();
+    let world = world(&app, &platform).await;
+    let report = saved(&world, "sub-sari", roster()).await;
+    let _queued = queue::fake();
+    let run = enqueue(&world, "sub-sari", &report, december()).await.unwrap();
+    app.travel(21.minutes());
+
+    app.command("analytics:sweep-runs")
+        .await
+        .assert_successful()
+        .assert_output_contains("1 run yang macet dihentikan");
+
+    assert_eq!(row_of(&run).await.status, RunStatus::Failed);
+}
+
+// The most rows one run, one preview and one export may hold.
+
+/// `count` rows of leave balances, as a feed would give them: the smallest dataset that a report may list.
+pub(super) fn balances(count: usize) -> Vec<Row> {
+    (0..count)
+        .map(|n| {
+            Row::new([
+                ("employee_id", Value::Int(i64::try_from(n).unwrap())),
+                ("number", Value::Text("E".into())),
+                ("name", Value::Text("N".into())),
+                ("department", Value::Null),
+                ("branch_id", Value::Null),
+                ("branch", Value::Null),
+                ("leave_type", Value::Text("tahunan".into())),
+                ("balance_halves", Value::Int(1)),
+                ("expired_halves", Value::Int(0)),
+            ])
+        })
+        .collect()
+}
+
+fn leave_report() -> ReportSpec {
+    spec("leave.balances", &["number", "balance_halves"])
+}
+
+fn feeding(rows: usize) -> Wired {
+    wired(Feeding {
+        canned: vec![("leave.balances", balances(rows))],
+        ..Feeding::default()
+    })
+}
+
+#[test]
+fn the_limit_is_one_number_and_the_sentence_says_it_in_words() {
+    use crate::domains::analytics::{AnalyticsRefusal, ROW_LIMIT, TOO_MANY_ROWS};
+
+    assert_eq!(ROW_LIMIT, 100_000);
+    assert_eq!(
+        TOO_MANY_ROWS,
+        "Hasilnya lebih dari 100.000 baris: persempit filter atau periode."
+    );
+    assert!(TOO_MANY_ROWS.contains("100.000"));
+    // Every refusal that speaks of it speaks the same sentence, and every dataset holds the same number.
+    assert_eq!(AnalyticsRefusal::TooManyRows.message(), TOO_MANY_ROWS);
+    assert_eq!(RunRefusal::TooManyRows.message(), TOO_MANY_ROWS);
+    assert_eq!(
+        crate::domains::analytics::ExportRefusal::TooManyRows.message(),
+        TOO_MANY_ROWS
+    );
+    for each in crate::domains::analytics::datasets() {
+        assert_eq!(each.max_rows, ROW_LIMIT, "{}", each.key);
+    }
+    // It does not say what is refused, nor of whom.
+    for word in ["leave", "employees", "payroll", "dataset", "E-"] {
+        assert!(!TOO_MANY_ROWS.to_lowercase().contains(word), "{word}");
+    }
+}
+
+#[laravel::test(app = create)]
+async fn a_preview_of_the_limit_is_shown_and_one_row_more_is_refused(app: Application) {
+    use crate::domains::analytics::{ROW_LIMIT, TOO_MANY_ROWS};
+
+    let platform = platform();
+    let _fake = platform.serve();
+    let world = world(&app, &platform).await;
+    let report = saved(&world, "sub-sari", leave_report()).await;
+    let actor = user("sub-sari").await;
+
+    let exactly = feeding(ROW_LIMIT);
+    let shown = in_tenant("maju-jaya", async || {
+        run_reports::preview(&exactly, &world.tenant, &actor, asking(&report, december()))
+            .await
+            .unwrap()
+    })
+    .await
+    .expect("a preview of exactly the limit");
+    assert_eq!(shown.total, ROW_LIMIT);
+    assert_eq!(shown.run.row_count, Some(100_000));
+    drop(exactly);
+
+    let over = feeding(ROW_LIMIT + 1);
+    let refused = in_tenant("maju-jaya", async || {
+        run_reports::preview(&over, &world.tenant, &actor, asking(&report, december()))
+            .await
+            .unwrap()
+    })
+    .await
+    .expect_err("one row over the limit");
+    assert_eq!(refused, RunRefusal::TooManyRows);
+    assert_eq!(refused.message(), TOO_MANY_ROWS);
+}
+
+#[laravel::test(app = create)]
+async fn a_run_over_the_limit_fails_with_the_fixed_sentence_and_makes_no_file(app: Application) {
+    use crate::domains::analytics::{ROW_LIMIT, TOO_MANY_ROWS};
+
+    let _disk = storage::fake("local").unwrap();
+    let platform = platform();
+    let _fake = platform.serve();
+    let world = world(&app, &platform).await;
+    let report = saved(&world, "sub-sari", leave_report()).await;
+    let actor = user("sub-sari").await;
+    let _queued = queue::fake();
+
+    let run_with = async |rows: usize| {
+        let ports = feeding(rows);
+        let run = in_tenant("maju-jaya", async || {
+            let run = run_reports::enqueue(&ports, &world.tenant, &actor, asking(&report, december()))
+                .await
+                .unwrap()
+                .unwrap();
+            run_reports::execute(&ports, &world.tenant, &run.public_id, "sub-sari")
+                .await
+                .unwrap();
+
+            run
+        })
+        .await;
+
+        row_of(&run).await
+    };
+
+    let fits = run_with(ROW_LIMIT).await;
+    assert_eq!(fits.status, RunStatus::Succeeded);
+    assert_eq!(fits.row_count, Some(100_000));
+    assert!(fits.output_file.is_some());
+
+    let over = run_with(ROW_LIMIT + 1).await;
+    assert_eq!(over.status, RunStatus::Failed);
+    assert_eq!(over.error.as_deref(), Some(TOO_MANY_ROWS));
+    assert!(over.output_file.is_none() && over.row_count.is_none());
+}
+
+#[laravel::test(app = create)]
+async fn what_a_between_filter_leaves_is_what_counts_against_the_limit(app: Application) {
+    use crate::domains::analytics::ROW_LIMIT;
+
+    let platform = platform();
+    let _fake = platform.serve();
+    let world = world(&app, &platform).await;
+    let report = saved(&world, "sub-sari", leave_report()).await;
+    let actor = user("sub-sari").await;
+    let mut rows = balances(ROW_LIMIT + 1);
+    // All but five of them are out of the range that is asked for.
+    for (n, row) in rows.iter_mut().enumerate() {
+        if n < 5 {
+            *row = row.clone().with("balance_halves", Value::Int(10));
+        }
+    }
+    let ports = wired(Feeding {
+        canned: vec![("leave.balances", rows)],
+        ..Feeding::default()
+    });
+    let narrowed = RunParams {
+        filters: vec![ReportFilter::Between {
+            field: "balance_halves".to_owned(),
+            from: Operand::Int(5),
+            to: Operand::Int(20),
+        }],
+        ..december()
+    };
+
+    let shown = in_tenant("maju-jaya", async || {
+        run_reports::preview(&ports, &world.tenant, &actor, asking(&report, narrowed))
+            .await
+            .unwrap()
+    })
+    .await
+    .expect("narrowed below the limit");
+
+    assert_eq!(shown.total, 5);
+}
+
+#[laravel::test(app = create)]
+async fn reading_a_dataset_holds_to_the_same_limit_and_a_card_that_needs_more_says_so_alone(app: Application) {
+    use crate::domains::analytics::{AnalyticsRefusal, ROW_LIMIT};
+
+    let platform = platform();
+    let _fake = platform.serve();
+    let world = world(&app, &platform).await;
+    let actor = user("sub-sari").await;
+    let query = FeedQuery::new(Period {
+        from: day("2026-12-01"),
+        to: day("2026-12-31"),
+    });
+    let read = async |rows: usize| {
+        let ports = feeding(rows);
+        in_tenant("maju-jaya", async || {
+            read_dataset::run(
+                &ports,
+                &world.tenant,
+                &actor,
+                dataset("leave.balances").unwrap(),
+                &query,
+            )
+            .await
+            .unwrap()
+        })
+        .await
+        .map(|dataset| dataset.rows.len())
+    };
+
+    assert_eq!(read(ROW_LIMIT).await, Ok(100_000));
+    assert_eq!(read(ROW_LIMIT + 1).await, Err(AnalyticsRefusal::TooManyRows));
+}

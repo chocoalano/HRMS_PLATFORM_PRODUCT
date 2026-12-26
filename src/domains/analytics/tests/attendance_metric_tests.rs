@@ -123,6 +123,50 @@ pub(super) async fn seed_attendance(world: &World) {
     .await;
 }
 
+/// One more working day, 08:00 to 17:00 by the clock of each one's site, for all eight of the company.
+/// Those named were away: rostered, and with no punch.
+pub(super) async fn seed_day(world: &World, on: &str, away: &[u64]) {
+    let scope = TenantScope::of(&world.tenant);
+    in_tenant("maju-jaya", async || {
+        let everyone = [
+            (world.dewi, 7),
+            (world.eko, 7),
+            (world.fani, 8),
+            (world.gita, 8),
+            (world.hana, 8),
+            (world.iwan, 8),
+            (world.joko, 8),
+            (world.kiki, 8),
+        ];
+        for (who, hours) in everyone {
+            let place = SiteAssignment::query()
+                .filter(SiteAssignment::employee_id.eq(who))
+                .first()
+                .await
+                .unwrap()
+                .expect("assigned to a site")
+                .site_id;
+            create!(RosterEntry {
+                tenant_id: scope.id(),
+                employee_id: who,
+                work_date: day(on),
+                start_minute: Some(480),
+                end_minute: Some(1020),
+                break_minutes: 0,
+                tolerance_minutes: 0,
+            })
+            .await
+            .unwrap();
+            if away.contains(&who) {
+                continue;
+            }
+            punch(scope, who, place, on, Direction::In, local(on, "07:55", hours)).await;
+            punch(scope, who, place, on, Direction::Out, local(on, "17:00", hours)).await;
+        }
+    })
+    .await;
+}
+
 fn rate(figure: &crate::domains::analytics::Figure) -> f64 {
     match figure.reading {
         Reading::Rate(rate) => rate,

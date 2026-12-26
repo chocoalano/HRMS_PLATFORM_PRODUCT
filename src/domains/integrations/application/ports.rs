@@ -1,17 +1,22 @@
 //! What a use case needs from outside, and the set of ports it is handed.
 
+use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
 
+use laravel::time::Timestamp;
+
+use crate::domains::integrations::domain::health::{Sample, Seen, Watched};
 use crate::domains::integrations::domain::repositories::{
-    DeliveryRepository, EndpointRepository, InboxRepository, ReaderRepository, ReconciliationRepository,
-    SubscriptionRepository, WebhookRepository,
+    DeliveryRepository, EndpointRepository, InboxRepository, IncidentRepository, ReaderRepository,
+    ReconciliationRepository, RetentionRepository, SubscriptionRepository, WebhookRepository,
 };
 use crate::domains::integrations::domain::{
-    AuditEntry, Window, Consumed, DeadLetter, DeadLetterRefusal, Masked, Outcome, ReaderTarget, Reading, ReceiptFile, Source,
-    Target, Unread,
+    AuditEntry, Consumed, DeadLetter, DeadLetterRefusal, Masked, Outcome, ReaderTarget, Reading, ReceiptFile, Source,
+    Target, Unread, Window,
 };
 use crate::shared::auth::User;
+use crate::shared::auth::access::AccountCounts;
 use crate::shared::events::{Discard, OutboxEvent};
 use crate::shared::tenancy::{Tenant, TenantScope};
 
@@ -124,6 +129,7 @@ pub trait WebhookPorts: Send + Sync {
     type Sender: Sender;
     type Operators: Operators;
     type Variables: Variables;
+    type Bell: Bell;
 
     fn subscriptions(&self) -> &Self::Subscriptions;
     fn webhooks(&self) -> &Self::Webhooks;
@@ -131,6 +137,7 @@ pub trait WebhookPorts: Send + Sync {
     fn sender(&self) -> &Self::Sender;
     fn operators(&self) -> &Self::Operators;
     fn variables(&self) -> &Self::Variables;
+    fn bell(&self) -> &Self::Bell;
     fn strict(&self) -> bool;
 }
 
@@ -239,4 +246,94 @@ pub trait ReconciliationPorts: Send + Sync {
     fn webhooks(&self) -> &Self::Webhooks;
     fn journal(&self) -> &Self::Journal;
     fn operators(&self) -> &Self::Operators;
+}
+
+/// What the health of the connections is read from. Each answer is counts and times, never content;
+/// `since` is where the window of the rates begins.
+pub trait HealthProbes: Send + Sync {
+    /// The platform's own webhook, through the outbox.
+    fn outbox(&self, scope: TenantScope, since: Timestamp) -> impl Future<Output = laravel::Result<Sample>> + Send;
+
+    /// The subscriptions that are on.
+    fn subscriptions(
+        &self,
+        scope: TenantScope,
+        since: Timestamp,
+    ) -> impl Future<Output = laravel::Result<Vec<Watched>>> + Send;
+
+    fn accounting(&self, scope: TenantScope, since: Timestamp) -> impl Future<Output = laravel::Result<Sample>> + Send;
+
+    fn inbox(&self, scope: TenantScope, since: Timestamp) -> impl Future<Output = laravel::Result<Sample>> + Send;
+
+    /// The machines that are still in use, and when each was heard from.
+    fn machines(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<Vec<Seen>>> + Send;
+
+    /// The notices that are emailed.
+    fn email(&self, tenant: &Tenant, since: Timestamp) -> impl Future<Output = laravel::Result<Sample>> + Send;
+
+    /// The accounts of the tenant that the platform has suspended or deleted.
+    fn accounts_put_aside(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<AccountCounts>> + Send;
+}
+
+/// What the health use case works through.
+pub trait HealthPorts: Send + Sync {
+    type Probes: HealthProbes;
+    type Operators: Operators;
+
+    fn probes(&self) -> &Self::Probes;
+    fn operators(&self) -> &Self::Operators;
+}
+
+/// People's bells.
+pub trait Bell: Send + Sync {
+    /// Leaves a notice for each person who manages integrations over the whole company, once for
+    /// each `key`.
+    fn tell_managers(
+        &self,
+        tenant: &Tenant,
+        key: &str,
+        title: &str,
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// Marks what was told under `key` as dealt with.
+    fn settle(&self, tenant: &Tenant, key: &str) -> impl Future<Output = laravel::Result<()>> + Send;
+}
+
+/// The queue of failed items.
+pub trait FailedItems: Send + Sync {
+    /// How many items wait for a person, over all five sources.
+    fn total(&self, tenant: &Tenant) -> impl Future<Output = laravel::Result<u64>> + Send;
+}
+
+/// The people the platform knows.
+pub trait People: Send + Sync {
+    /// The names of those accounts that are still there, by the platform's id. One that was deleted, or
+    /// that the platform does not know, has none.
+    fn names(&self, subs: &[String]) -> impl Future<Output = laravel::Result<HashMap<String, String>>> + Send;
+}
+
+/// What the incident use cases work through.
+pub trait IncidentPorts: Send + Sync {
+    type Incidents: IncidentRepository;
+    type Journal: Journal;
+    type Operators: Operators;
+    type Bell: Bell;
+    type Failed: FailedItems;
+    type People: People;
+
+    fn incidents(&self) -> &Self::Incidents;
+    fn journal(&self) -> &Self::Journal;
+    fn operators(&self) -> &Self::Operators;
+    fn bell(&self) -> &Self::Bell;
+    fn failed(&self) -> &Self::Failed;
+    fn people(&self) -> &Self::People;
+}
+
+/// What the retention works through.
+pub trait RetentionPorts: Send + Sync {
+    type Retention: RetentionRepository;
+    type Journal: Journal;
+
+    fn retention(&self) -> &Self::Retention;
+    fn journal(&self) -> &Self::Journal;
 }

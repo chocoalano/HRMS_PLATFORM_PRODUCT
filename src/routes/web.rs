@@ -5,7 +5,12 @@ use laravel::routing::resource;
 use laravel::time::ToSpan;
 use sso_sas::Verify;
 
-use crate::domains::analytics::delivery::http::handlers::dashboards;
+use crate::domains::analytics::delivery::http::handlers::{
+    analytics_settings, anomaly_findings, audit_chains, audit_corrections, audit_legal_holds, audit_retention,
+    audit_trails, dashboards, export_logs, metric_certifications, metric_details, metric_owners, privilege_audits,
+    report_approvals, report_exports, report_previews, report_runs, report_shares, reports as analytics_reports,
+    run_files,
+};
 use crate::domains::approvals::delivery::http::handlers::{
     approval_limits, approval_reports, approval_rules, approvals as approval_inbox,
 };
@@ -47,7 +52,9 @@ use crate::domains::employees::delivery::http::handlers::{
 };
 use crate::domains::integrations::delivery::http::handlers::{
     accounting_deliveries, accounting_delivery_resends, accounting_endpoint_tests, accounting_endpoints,
-    receipt_readers,
+    dead_letter_resends, dead_letters, incident_acknowledgements, incident_mitigations, incident_resolutions,
+    incidents, integration_health, receipt_readers, reconciliation_redeliveries, reconciliations, sla_targets,
+    subscription_activations, subscription_secrets, subscriptions,
 };
 use crate::domains::leave::delivery::http::handlers::{
     time_off, time_off_admin, time_off_attachments, time_off_calendar, time_off_collective_days, time_off_decisions,
@@ -118,6 +125,38 @@ pub fn routes(route: &mut Router) {
         // Everything below works on a tenant's data, so it needs the tenant the platform allows.
         route.middleware(resolve_workspace).group(|route| {
             route.get("/dashboard", dashboards::show);
+            route.get("/analytics/metrics/{metric}", metric_details::show);
+            route.get("/analytics/catalog", metric_certifications::index);
+            route.put("/analytics/catalog/{metric}", metric_certifications::update);
+            route.put("/analytics/catalog/{metric}/owner", metric_owners::update);
+
+            route.get("/analytics/reports", analytics_reports::index);
+            route.post("/analytics/reports", analytics_reports::store);
+            route.get("/analytics/reports/{report}", analytics_reports::show);
+            route.put("/analytics/reports/{report}", analytics_reports::update);
+            route.delete("/analytics/reports/{report}", analytics_reports::destroy);
+            route.put("/analytics/reports/{report}/visibility", report_shares::update);
+            route.post("/analytics/reports/{report}/previews", report_previews::store);
+            route.post("/analytics/reports/{report}/runs", report_runs::store);
+            route.get("/analytics/approvals", report_approvals::index);
+            route.get("/analytics/settings", analytics_settings::show);
+            route.put("/analytics/settings", analytics_settings::update);
+            route.get("/analytics/runs/{run}", report_runs::show);
+            route.get("/analytics/runs/{run}/file", run_files::show);
+            route.post("/analytics/runs/{run}/exports", report_exports::store);
+            route.put("/analytics/runs/{run}/exports/{export}", report_exports::update);
+            route.get("/audit/exports", export_logs::index);
+            route.get("/audit/trail", audit_trails::index);
+            route.get("/audit/trail/chain/{correlation}", audit_chains::show);
+            route.post("/audit/trail/{event}/corrections", audit_corrections::store);
+            route.get("/audit/anomalies", anomaly_findings::index);
+            route.put("/audit/anomalies/{finding}", anomaly_findings::update);
+            route.get("/audit/privileges", privilege_audits::index);
+            route.get("/audit/retention", audit_retention::index);
+            route.put("/audit/retention/{category}", audit_retention::update);
+            route.post("/audit/retention/holds", audit_legal_holds::store);
+            route.put("/audit/retention/holds/{hold}", audit_legal_holds::update);
+
             route.get("/notifications", notifications::index);
             route.put("/notifications/{notification}", notifications::update);
             route.put("/notification-preferences", notification_preferences::update);
@@ -446,6 +485,52 @@ pub fn routes(route: &mut Router) {
                 "/integrations/deliveries/{delivery}/resend",
                 accounting_delivery_resends::store,
             );
+            route.get("/integrations/subscriptions", subscriptions::index);
+            route.post("/integrations/subscriptions", subscriptions::store);
+            route.put("/integrations/subscriptions/{subscription}", subscriptions::update);
+            route.post(
+                "/integrations/subscriptions/{subscription}/activation",
+                subscription_activations::store,
+            );
+            route.delete(
+                "/integrations/subscriptions/{subscription}/activation",
+                subscription_activations::destroy,
+            );
+            route.put(
+                "/integrations/subscriptions/{subscription}/secret",
+                subscription_secrets::update,
+            );
+            route.get("/integrations/dead-letters", dead_letters::index);
+            route.get("/integrations/dead-letters/{source}/{item}", dead_letters::show);
+            route.delete("/integrations/dead-letters/{source}/{item}", dead_letters::destroy);
+            route.post(
+                "/integrations/dead-letters/{source}/{item}/resend",
+                dead_letter_resends::store,
+            );
+            route.post("/integrations/dead-letters/{source}/resends", dead_letter_resends::bulk);
+            route.get("/integrations/reconciliation", reconciliations::index);
+            route.post("/integrations/reconciliation", reconciliations::store);
+            route.get("/integrations/reconciliation/{run}", reconciliations::show);
+            route.post(
+                "/integrations/reconciliation/{run}/redelivery",
+                reconciliation_redeliveries::store,
+            );
+            route.get("/integrations/health", integration_health::show);
+            route.get("/integrations/incidents", incidents::index);
+            route.post("/integrations/incidents", incidents::store);
+            route.post(
+                "/integrations/incidents/{incident}/acknowledgement",
+                incident_acknowledgements::store,
+            );
+            route.post(
+                "/integrations/incidents/{incident}/mitigation",
+                incident_mitigations::store,
+            );
+            route.post(
+                "/integrations/incidents/{incident}/resolution",
+                incident_resolutions::store,
+            );
+            route.put("/integrations/sla-targets/{severity}", sla_targets::update);
             route.get("/payslips", payslips::index);
             route.get("/payslips/{period}", payslips::show);
 

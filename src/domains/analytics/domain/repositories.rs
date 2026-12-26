@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 
-use super::anomaly::{Finding, Hit, RawGrant, RawSample, Status, Thresholds};
+use super::anomaly::{Finding, Hit, RawGrant, RawSample, Status};
 use super::certification::Certification;
 use super::export::{Grant, NewGrant, Verdict};
 use super::export_log::{Query, RequestRow, TrailRow};
@@ -10,7 +10,7 @@ use super::governance::{Correction, Hold, NewCorrection, NewHold, Retention};
 use super::metrics::MetricKey;
 use super::report::{NewReport, Report, ReportSpec, Visibility};
 use super::run::{NewRun, Outcome, Run};
-use super::settings::Settings;
+use super::settings::{AccessWatch, Settings};
 use super::taxonomy::Category;
 use super::trail::{Directory, Raw, RawHop, TrailFilter};
 use crate::shared::tenancy::TenantScope;
@@ -38,15 +38,11 @@ pub trait SettingsRepository: Send + Sync {
 
     fn save(&self, scope: TenantScope, settings: &Settings) -> impl Future<Output = laravel::Result<()>> + Send;
 
-    /// What the tenant set as the numbers of its anomaly rules, each within its limits; the code's where
-    /// it set none.
-    fn thresholds(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<Thresholds>> + Send;
+    /// What the tenant set for watching access: the numbers of its anomaly rules, each within its limits,
+    /// and its working day for exports; the code's where it set none.
+    fn watch(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<AccessWatch>> + Send;
 
-    fn save_thresholds(
-        &self,
-        scope: TenantScope,
-        thresholds: &Thresholds,
-    ) -> impl Future<Output = laravel::Result<()>> + Send;
+    fn save_watch(&self, scope: TenantScope, watch: &AccessWatch) -> impl Future<Output = laravel::Result<()>> + Send;
 }
 
 pub trait ReportRepository: Send + Sync {
@@ -130,6 +126,16 @@ pub trait RunRepository: Send + Sync {
         public_id: &str,
     ) -> impl Future<Output = laravel::Result<Option<Run>>> + Send;
 
+    /// The runs of the report that this person asked for (previews left out), the newest first, no more
+    /// than `limit`.
+    fn of_asker(
+        &self,
+        scope: TenantScope,
+        definition_id: u64,
+        sub: &str,
+        limit: u32,
+    ) -> impl Future<Output = laravel::Result<Vec<Run>>> + Send;
+
     /// Takes a queued run for work, with the row held until the transaction ends, and marks it
     /// running. `None` when it is not queued any more: someone has it, or it is done.
     fn claim(&self, scope: TenantScope, public_id: &str) -> impl Future<Output = laravel::Result<Option<Run>>> + Send;
@@ -151,6 +157,22 @@ pub trait RunRepository: Send + Sync {
 
     /// Marks the run expired and forgets where its file was.
     fn expire(&self, scope: TenantScope, run_id: u64) -> impl Future<Output = laravel::Result<()>> + Send;
+
+    /// The runs that are queued or running and have not moved since `before`, the oldest first.
+    fn stale(
+        &self,
+        scope: TenantScope,
+        before: laravel::time::Timestamp,
+    ) -> impl Future<Output = laravel::Result<Vec<Run>>> + Send;
+
+    /// The run, held until the transaction ends, if it is still queued or running and still has not
+    /// moved since `before`; `None` when it has been taken up or ended in the meantime.
+    fn hold_stale(
+        &self,
+        scope: TenantScope,
+        run_id: u64,
+        before: laravel::time::Timestamp,
+    ) -> impl Future<Output = laravel::Result<Option<Run>>> + Send;
 }
 
 /// The grants to take a report's file, among the requests for exports. Only the rows that are of a
@@ -160,6 +182,20 @@ pub trait GrantRepository: Send + Sync {
 
     /// The grant of this number, whoever it belongs to.
     fn find(&self, scope: TenantScope, id: u64) -> impl Future<Output = laravel::Result<Option<Grant>>> + Send;
+
+    /// The grants of one run (the tenant's own number of it), the newest first.
+    fn of_run(&self, scope: TenantScope, run_id: u64) -> impl Future<Output = laravel::Result<Vec<Grant>>> + Send;
+
+    /// The grants that wait for a decision, the oldest first, each with the public id of its run.
+    fn waiting(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<Vec<(Grant, String)>>> + Send;
+
+    /// The grants that were approved and can still be taken: not taken back, not used up, not past
+    /// their time at `now`; the oldest first, each with the public id of its run.
+    fn standing(
+        &self,
+        scope: TenantScope,
+        now: laravel::time::Timestamp,
+    ) -> impl Future<Output = laravel::Result<Vec<(Grant, String)>>> + Send;
 
     /// Writes the decision of a grant that still waits for one; `false` when it did not.
     fn decide(

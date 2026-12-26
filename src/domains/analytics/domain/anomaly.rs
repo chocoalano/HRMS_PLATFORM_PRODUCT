@@ -22,7 +22,6 @@ pub const RECENT_MINUTES: i64 = 30;
 /// The most rows of the trail one scan reads.
 pub const SAMPLE_LIMIT: u32 = 20_000;
 
-const BURST_SECONDS: i64 = 10 * 60;
 const REFUSAL_SECONDS: i64 = 60 * 60;
 const GRANT_SECONDS: i64 = 24 * 60 * 60;
 const HOUR: i64 = 60 * 60;
@@ -135,11 +134,13 @@ impl Status {
     }
 }
 
-/// The three numbers a tenant may move, within limits; the windows they are counted in are fixed.
+/// The numbers a tenant may move, within limits; the window the refusals are counted in is fixed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Thresholds {
-    /// Rows of access or export by one person within ten minutes.
+    /// Rows of access or export by one person within `burst_minutes`.
     pub burst_accesses: u32,
+    /// The minutes the rows of a burst are counted within.
+    pub burst_minutes: u32,
     /// Different employees opened by one person in a day.
     pub distinct_employees: u32,
     /// Refused attempts by one person within an hour.
@@ -147,6 +148,7 @@ pub struct Thresholds {
 }
 
 pub const BURST_LIMITS: (u32, u32) = (10, 200);
+pub const WINDOW_LIMITS: (u32, u32) = (1, 60);
 pub const EMPLOYEE_LIMITS: (u32, u32) = (10, 500);
 pub const REFUSAL_LIMITS: (u32, u32) = (2, 20);
 
@@ -154,6 +156,7 @@ impl Default for Thresholds {
     fn default() -> Self {
         Self {
             burst_accesses: 30,
+            burst_minutes: 10,
             distinct_employees: 50,
             refusals: 3,
         }
@@ -165,6 +168,7 @@ impl Thresholds {
     pub fn check(&self) -> Result<(), AnomalyRefusal> {
         let within = |value: u32, (low, high): (u32, u32)| (low..=high).contains(&value);
         if within(self.burst_accesses, BURST_LIMITS)
+            && within(self.burst_minutes, WINDOW_LIMITS)
             && within(self.distinct_employees, EMPLOYEE_LIMITS)
             && within(self.refusals, REFUSAL_LIMITS)
         {
@@ -178,6 +182,7 @@ impl Thresholds {
     pub fn clamped(self) -> Self {
         Self {
             burst_accesses: self.burst_accesses.clamp(BURST_LIMITS.0, BURST_LIMITS.1),
+            burst_minutes: self.burst_minutes.clamp(WINDOW_LIMITS.0, WINDOW_LIMITS.1),
             distinct_employees: self.distinct_employees.clamp(EMPLOYEE_LIMITS.0, EMPLOYEE_LIMITS.1),
             refusals: self.refusals.clamp(REFUSAL_LIMITS.0, REFUSAL_LIMITS.1),
         }
@@ -187,6 +192,7 @@ impl Thresholds {
     pub fn changed(&self, other: &Self) -> Vec<&'static str> {
         [
             ("anomaly_burst_accesses", self.burst_accesses != other.burst_accesses),
+            ("anomaly_burst_minutes", self.burst_minutes != other.burst_minutes),
             (
                 "anomaly_distinct_employees",
                 self.distinct_employees != other.distinct_employees,
@@ -397,7 +403,7 @@ fn hourly(samples: &[AccessSample], keep: impl Fn(&AccessSample) -> bool, rule: 
 
 /// What the rules say of a stretch of the trail: every rule, each window once, in the order they began.
 pub fn detect(samples: &[AccessSample], thresholds: &Thresholds) -> Vec<Hit> {
-    let found = burst(samples, thresholds.burst_accesses)
+    let found = burst(samples, thresholds.burst_accesses, thresholds.burst_minutes)
         .into_iter()
         .chain(scope(samples, thresholds.distinct_employees))
         .chain(after_hours_export(samples))
@@ -414,9 +420,9 @@ pub fn detect(samples: &[AccessSample], thresholds: &Thresholds) -> Vec<Hit> {
     once.into_values().collect()
 }
 
-/// 1. One person made `threshold` or more accesses or exports within ten minutes.
-pub fn burst(samples: &[AccessSample], threshold: u32) -> Vec<Hit> {
-    crowded(samples, is_look, threshold, BURST_SECONDS, Rule::Burst)
+/// 1. One person made `threshold` or more accesses or exports within `minutes`.
+pub fn burst(samples: &[AccessSample], threshold: u32, minutes: u32) -> Vec<Hit> {
+    crowded(samples, is_look, threshold, i64::from(minutes) * 60, Rule::Burst)
 }
 
 /// 2. One person opened `threshold` or more different employees in a day of the company's clocks.
@@ -614,6 +620,8 @@ pub enum AnomalyRefusal {
     AlreadyDecided,
     /// A number outside the limits of its threshold.
     BadThreshold,
+    /// Working hours that start at or after they end, or outside the day.
+    BadHours,
 }
 
 impl AnomalyRefusal {
@@ -625,7 +633,10 @@ impl AnomalyRefusal {
             Self::NoteTooLong => "Catatan penanganan terlalu panjang.",
             Self::AlreadyDecided => "Temuan ini sudah ditangani.",
             Self::BadThreshold => {
-                "Ambang harus dalam batas: lonjakan 10 sampai 200, cakupan 10 sampai 500, penolakan 2 sampai 20."
+                "Ambang harus dalam batas: lonjakan 10 sampai 200 baris dalam 1 sampai 60 menit, cakupan 10 sampai 500, penolakan 2 sampai 20."
+            }
+            Self::BadHours => {
+                "Jam kerja: mulai 0 sampai 23, selesai 1 sampai 24, dan mulai harus lebih awal dari selesai."
             }
         }
     }

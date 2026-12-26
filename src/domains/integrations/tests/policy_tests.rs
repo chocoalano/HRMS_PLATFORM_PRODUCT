@@ -98,3 +98,27 @@ fn only_public_addresses_are_public() {
         assert!(!is_public(private.parse().unwrap()), "{private}");
     }
 }
+
+/// Ranges that are set aside, or that carry an IPv4 address inside: an address of them leads where the
+/// IPv4 address inside it leads, so none is a public one.
+#[test]
+fn set_aside_and_embedding_ranges_are_not_public() {
+    for private in [
+        // IPv4-compatible: 127.0.0.1 and 10.0.0.1 written the old IPv6 way.
+        "::7f00:1",
+        "::a00:1",
+        // Translated (SIIT) and local-use NAT64 forms of the same.
+        "::ffff:0:7f00:1",
+        "64:ff9b:1::7f00:1",
+        // Teredo, the 6to4 relay anycast, and the deprecated site-local range.
+        "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+        "192.88.99.1",
+        "fec0::1",
+    ] {
+        assert!(!is_public(private.parse().unwrap()), "{private}");
+    }
+    // What lies beside them is still the internet's.
+    for public in ["2606:4700:4700::1111", "2001:4860:4860::8888", "192.88.100.1"] {
+        assert!(is_public(public.parse().unwrap()), "{public}");
+    }
+}

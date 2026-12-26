@@ -16,7 +16,8 @@ use serde_json::{Value, json};
 use sso_sas::testing::FakePlatform;
 
 use super::subscription_tests::{
-    OTHER_SECRET, SECRET, URL_A, URL_B, audits, draft, office, person, register, register_as, rotate, switch, variables,
+    OTHER_SECRET, OWN, SECRET, THEIRS, URL_A, URL_B, audits, draft, office, person, register, register_as, rotate,
+    switch, variables,
 };
 use crate::domains::integrations::application::ports::WebhookPorts;
 use crate::domains::integrations::domain::repositories::SubscriptionRepository;
@@ -329,6 +330,73 @@ async fn a_subscription_receives_only_what_happens_after_it_is_switched_on(app: 
 }
 
 #[laravel::test(app = create)]
+async fn the_old_version_of_an_event_goes_only_to_those_who_name_it(app: Application) {
+    const V1: &str = "hrms.payroll.cutoff_reopened.v1";
+    const V2: &str = "hrms.payroll.cutoff_reopened.v2";
+
+    office(&app).await;
+    let everything = register_everything().await;
+    let domain = register(URL_A, &["hrms.payroll.*"]).await;
+    let old = register(URL_B, &[V1]).await;
+    let new = register("https://penerima-c.example.test/hook", &[V2]).await;
+    let both = register("https://penerima-d.example.test/hook", &[V1, V2]).await;
+    in_tenant("maju-jaya", async || {
+        let payload = |reason: bool| {
+            let mut body = json!({ "period": "2026-12", "from_state": "locked", "from_version": 1, "to_version": 2 });
+            if reason {
+                body["reason"] = json!("Salah hitung");
+            }
+            body
+        };
+        // As the payroll leaves them: the two in one transaction.
+        laravel::db::transaction(async |_| {
+            events::publish(&tenant().await, None, V1, "payroll:2026-12", payload(true)).await?;
+            events::publish(&tenant().await, None, V2, "payroll:2026-12", payload(false)).await
+        })
+        .await
+        .unwrap();
+    })
+    .await;
+    pass_on().await;
+
+    let names = async |id: u64| -> Vec<String> {
+        deliveries(id)
+            .await
+            .into_iter()
+            .map(|delivery| delivery.event_name)
+            .collect()
+    };
+    // Everything and the whole domain get the new one only: no copy, and no text a person wrote.
+    assert_eq!(names(everything).await, [V2]);
+    assert_eq!(names(domain.id).await, [V2]);
+    for id in [everything, domain.id] {
+        for delivery in deliveries(id).await {
+            assert!(!delivery.body.contains("reason") && !delivery.body.contains("Salah hitung"));
+        }
+    }
+    // Naming the old one still gets it, with the text, until it is stopped.
+    assert_eq!(names(old.id).await, [V1]);
+    assert!(deliveries(old.id).await[0].body.contains("Salah hitung"));
+    assert_eq!(names(new.id).await, [V2]);
+    assert_eq!(names(both.id).await, [V1, V2]);
+}
+
+/// A subscription of everything, which has to be agreed to in words.
+async fn register_everything() -> u64 {
+    let mut asked = super::subscription_tests::draft(
+        "https://penerima-e.example.test/hook",
+        &["*"],
+        super::subscription_tests::SECRET,
+    );
+    asked.everything = true;
+
+    super::subscription_tests::register_as("sub-sari", false, asked)
+        .await
+        .expect("registered")
+        .id
+}
+
+#[laravel::test(app = create)]
 async fn disabled_subscription_receives_nothing(app: Application) {
     office(&app).await;
     let made = register(URL_A, &["hrms.employee.*"]).await;
@@ -614,7 +682,7 @@ async fn signature_header_and_previous_signature_during_rotation(app: Applicatio
 #[laravel::test(app = create)]
 async fn a_secret_that_cannot_be_read_sends_nothing(app: Application) {
     office(&app).await;
-    let mut from_env = draft(URL_A, &["hrms.employee.*"], "env:HRMS_INTEGRATION_ERP");
+    let mut from_env = draft(URL_A, &["hrms.employee.*"], &format!("env:{OWN}ERP"));
     from_env.name = "Dari lingkungan".to_owned();
     let made = register_as("sub-sari", false, from_env).await.expect("registered");
     let fake = receivers();
@@ -625,7 +693,7 @@ async fn a_secret_that_cannot_be_read_sends_nothing(app: Application) {
     // The variable went away, or became too short: nothing leaves, and one try is spent.
     for variables in [
         std::collections::HashMap::new(),
-        std::collections::HashMap::from([("HRMS_INTEGRATION_ERP".to_owned(), "nilai-k9x".to_owned())]),
+        std::collections::HashMap::from([(format!("{OWN}ERP"), "nilai-k9x".to_owned())]),
     ] {
         app.travel(10.minutes());
         let done = run(false, variables).await;
@@ -653,6 +721,108 @@ async fn a_secret_that_cannot_be_read_sends_nothing(app: Application) {
     let given = std::collections::HashMap::from([("APP_KEY".to_owned(), SECRET.to_owned())]);
     assert_eq!(run(false, given).await.accepted, 0);
     assert!(fake.sent().is_empty());
+}
+
+#[laravel::test(app = create)]
+async fn a_reference_that_is_not_under_the_prefix_of_the_company_sends_nothing_and_is_told_until_replaced(
+    app: Application,
+) {
+    use crate::domains::integrations::delivery::http::responses::SubscriptionView;
+    use crate::shared::notifications::InAppNotification;
+
+    const STALE: &str = "Rujukan rahasia tidak sesuai awalan variabel organisasi ini";
+
+    office(&app).await;
+    let made = register(URL_A, &["hrms.employee.*"]).await;
+    let key = format!("webhook:{}:secret", made.id);
+    let fake = receivers();
+    publish("E-001").await;
+    pass_on().await;
+    let point_at = async |name: &str| {
+        let name = name.to_owned();
+        in_tenant("maju-jaya", async || {
+            update!(IntegrationSubscription::query().filter(IntegrationSubscription::id.eq(made.id)) {
+                secret_kind: "env".to_owned(),
+                sealed_secret: None::<laravel::crypt::Encrypted<String>>,
+                env_name: Some(name),
+            })
+            .await
+            .unwrap();
+        })
+        .await;
+    };
+    let shown = async || {
+        in_tenant("maju-jaya", async || {
+            let row = IntegrationSubscription::query()
+                .filter(IntegrationSubscription::id.eq(made.id))
+                .first()
+                .await
+                .unwrap()
+                .unwrap();
+            let subscription = crate::domains::integrations::Subscription::from(row);
+            serde_json::to_value(SubscriptionView::of(&subscription, OWN)).unwrap()
+        })
+        .await
+    };
+    let bells = async || {
+        let key = key.clone();
+        in_tenant("maju-jaya", async || {
+            InAppNotification::query()
+                .filter(InAppNotification::key.eq(key))
+                .get()
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|notice| (notice.user_sub, notice.read_at.is_some()))
+                .collect::<Vec<_>>()
+        })
+        .await
+    };
+
+    // The reference of before there was a prefix, and the variable it names is set, and long enough.
+    point_at("HRMS_INTEGRATION_ERP").await;
+    assert_eq!(shown().await["secret_stale"], true);
+    app.travel(10.minutes());
+    let done = run(false, variables()).await;
+    assert_eq!((done.accepted, done.retrying), (0, 1));
+    assert!(
+        fake.sent().is_empty(),
+        "nothing is sent with a secret that is not the company's"
+    );
+    let held = deliveries(made.id).await;
+    assert_eq!(held[0].last_error.as_deref(), Some(STALE));
+    // The managers are told once, in words that name no variable.
+    assert_eq!(bells().await, vec![("sub-sari".to_owned(), false)]);
+    app.travel(10.minutes());
+    run(false, variables()).await;
+    assert_eq!(bells().await.len(), 1);
+
+    // Another company's variable, which is there to be read, is not read: the same answer.
+    point_at(&format!("{THEIRS}ERP")).await;
+    assert_eq!(shown().await["secret_stale"], true);
+    app.travel(60.minutes());
+    run(false, variables()).await;
+    assert!(fake.sent().is_empty());
+    let said = deliveries(made.id).await[0].last_error.clone().unwrap();
+    assert_eq!(said, STALE);
+    for word in ["HRMS_INTEGRATION", "B2E49D7C", OTHER_SECRET] {
+        assert!(!said.contains(word), "{said}");
+    }
+    for notice in in_tenant("maju-jaya", async || InAppNotification::all().await.unwrap()).await {
+        assert!(
+            !notice.title.contains("B2E49D7C") && !notice.title.contains("HRMS_INTEGRATION"),
+            "{}",
+            notice.title
+        );
+    }
+
+    // Replaced with a variable of the company's own, it signs again, and what was told is settled.
+    rotate(made.id, &format!("env:{OWN}ERP")).await.expect("rotated");
+    assert_eq!(shown().await["secret_stale"], false);
+    assert_eq!(bells().await, vec![("sub-sari".to_owned(), true)]);
+    app.travel(180.minutes());
+    assert_eq!(run(false, variables()).await.accepted, 1);
+    assert_eq!(fake.sent().len(), 1);
 }
 
 #[laravel::test(app = create)]

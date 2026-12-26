@@ -1,5 +1,7 @@
 //! Why a certification, an owner, a setting or a reading was not taken.
 
+use super::dataset::TOO_MANY_ROWS;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnalyticsRefusal {
     /// A key the catalog does not have.
@@ -49,7 +51,7 @@ impl AnalyticsRefusal {
             Self::UnknownDataset => "Dataset tidak dikenal.",
             Self::UnknownField => "Bidang tidak ada pada dataset ini.",
             Self::BadFilter => "Nilai filter tidak sesuai dengan jenis bidangnya.",
-            Self::TooManyRows => "Hasilnya terlalu banyak: persempit rentang atau filter.",
+            Self::TooManyRows => TOO_MANY_ROWS,
             Self::NotCertified => "Angka ini baru tampil setelah metriknya disertifikasi.",
             Self::NotComputable => "Metrik ini belum bisa dihitung: datasetnya belum diterbitkan.",
         }

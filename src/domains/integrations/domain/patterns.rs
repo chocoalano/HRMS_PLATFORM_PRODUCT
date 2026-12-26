@@ -1,7 +1,8 @@
 //! Which events a subscription asks for: every one (`*`), one by its exact name, or the actions of
-//! one domain (`hrms.<domain>.*`), which stands for exactly one more part and its version.
+//! one domain (`hrms.<domain>.*`), which stands for exactly one more part and its version. An event that a
+//! newer version replaces is left out of those two: only a pattern that names it asks for it.
 
-use crate::shared::events::catalog::{EVENTS, FREE_TEXT_EXCEPTIONS};
+use crate::shared::events::catalog::{EVENTS, FREE_TEXT_EXCEPTIONS, superseded};
 use crate::shared::events::version_of;
 
 pub const EVERYTHING: &str = "*";
@@ -10,13 +11,16 @@ pub const MAX_PATTERNS: usize = 20;
 
 pub fn matches(pattern: &str, name: &str) -> bool {
     if pattern == EVERYTHING {
-        return true;
+        return !superseded(name);
     }
     match pattern.strip_suffix(".*") {
-        Some(stem) => name
-            .strip_prefix(stem)
-            .and_then(|rest| rest.strip_prefix('.'))
-            .is_some_and(|rest| rest.split('.').count() == 2 && version_of(name).is_some()),
+        Some(stem) => {
+            !superseded(name)
+                && name
+                    .strip_prefix(stem)
+                    .and_then(|rest| rest.strip_prefix('.'))
+                    .is_some_and(|rest| rest.split('.').count() == 2 && version_of(name).is_some())
+        }
         None => pattern == name,
     }
 }

@@ -2,7 +2,7 @@
 
 use laravel::time::Timestamp;
 
-use super::secret_ref::SecretRef;
+use super::secret_ref::{SecretRef, env_name_ok};
 
 /// Subscriptions one tenant may have: what one run has to try stays bounded.
 pub const MAX_SUBSCRIPTIONS: u64 = 20;
@@ -26,6 +26,17 @@ pub struct Subscription {
     pub receives_after: u64,
     pub rotated_at: Option<Timestamp>,
     pub created_at: Timestamp,
+}
+
+impl Subscription {
+    /// Whether it names a variable that is not under `prefix`, the tenant's own: a reference from
+    /// before the prefix, which cannot sign any more and has to be replaced.
+    pub fn secret_stale(&self, prefix: &str) -> bool {
+        self.secret_reference
+            .as_deref()
+            .and_then(|reference| reference.strip_prefix("env:"))
+            .is_some_and(|name| !env_name_ok(name, prefix))
+    }
 }
 
 #[derive(Clone, Debug)]

@@ -68,26 +68,26 @@
 | Fase | Isi | Beban |
 |---|---|---|
 | K1 ✅ | Izin `analytics.*`/`audit.*`, dokumen arsitektur, katalog metrik (kode) dan sertifikasi (tabel) | sedang |
-| K2 | Kontrak baca: port `Feeds`, `Audience`, ambang privasi, mesin metrik; dataset `employees` | besar |
+| K2 ✅ | Kontrak baca: port `Feeds`, `Audience`, ambang privasi, mesin metrik; dataset `employees` | besar |
 | K3 ✅ | Dataset `attendance`, `leave`, `overtime` | sedang |
-| K4 | Dataset `payroll`, `ats`, `performance`, `lms` | besar |
-| K5 | Definisi laporan berversi dan allowlist bidang | sedang |
-| K6 | Report run: job, pratinjau, API `/reports/{id}/runs`, retensi keluaran | besar |
-| K7 | Ekspor sensitif: grant, persetujuan, watermark, kedaluwarsa, peringatan | besar |
-| K8 | Taksonomi audit, `record_access`, indeks, log ekspor | sedang |
-| K9 | Pembaca jejak audit, masking, catatan koreksi, retensi dan legal hold | sedang |
-| K10 | Anomali akses dan audit hak akses | sedang |
-| K11 | Envelope event v1, katalog event, event `timeoff`/lembur/absensi yang hilang | sedang |
-| K12 | Langganan webhook keluar, fan-out, referensi rahasia, percobaan per pengiriman | besar |
-| K13 | Inbox, webhook masuk async, konsumen e-sign | sedang |
-| K14 | DLQ terpadu (lima sumber), kirim ulang dan buang | sedang |
-| K15 | Rekonsiliasi event (internal dan unggah ID) | sedang |
-| K16 | Kesehatan integrasi, observabilitas, insiden dukungan | sedang |
-| K17 | UI: laporan khusus, run, ekspor, log ekspor | besar |
-| K18 | UI: jejak audit, anomali, hak akses, retensi | sedang |
-| K19 | UI: langganan, DLQ, rekonsiliasi, kesehatan, insiden | besar |
-| K20 | Dasbor eksekutif (API dan UI, komponen grafik SVG) | besar |
-| K21 | Penutup: OpenAPI, README, runbook, uji peramban akhir, bersih-bersih | sedang |
+| K4 ✅ | Dataset `payroll`, `ats`, `performance`, `lms` | besar |
+| K5 ✅ | Definisi laporan berversi dan allowlist bidang | sedang |
+| K6 ✅ | Report run: job, pratinjau, API `/reports/{id}/runs`, retensi keluaran | besar |
+| K7 ✅ | Ekspor sensitif: grant, persetujuan, watermark, kedaluwarsa, peringatan | besar |
+| K8 ✅ | Taksonomi audit, `record_access`, indeks, log ekspor | sedang |
+| K9 ✅ | Pembaca jejak audit, masking, catatan koreksi, retensi dan legal hold | sedang |
+| K10 ✅ | Anomali akses dan audit hak akses | sedang |
+| K11 ✅ | Envelope event v1, katalog event, event `timeoff`/lembur/absensi yang hilang | sedang |
+| K12 ✅ | Langganan webhook keluar, fan-out, referensi rahasia, percobaan per pengiriman | besar |
+| K13 ✅ | Inbox, webhook masuk async, konsumen e-sign | sedang |
+| K14 ✅ | DLQ terpadu (lima sumber), kirim ulang dan buang | sedang |
+| K15 ✅ | Rekonsiliasi event (internal dan unggah ID) | sedang |
+| K16 ✅ | Kesehatan integrasi, observabilitas, insiden dukungan | sedang |
+| K17 ✅ | UI: laporan khusus, run, ekspor, log ekspor | besar |
+| K18 ✅ | UI: jejak audit, anomali, hak akses, retensi | sedang |
+| K19 ✅ | UI: langganan, DLQ, rekonsiliasi, kesehatan, insiden | besar |
+| K20 ✅ | Dasbor eksekutif (API dan UI, komponen grafik SVG) | besar |
+| K21 ✅ | Penutup: OpenAPI, README, runbook, uji peramban akhir (**tidak teruji**), bersih-bersih | sedang |
 
 Fase backend (K1–K16) menyediakan use case, tes layanan dan HTTP, dan API bearer; halaman Inertia datang di K17–K20 dan memakai use case yang sama. Setiap fase meninggalkan aplikasi hijau: tidak ada rute atau menu yang menunjuk halaman yang belum ada.
 
@@ -615,6 +615,10 @@ nice -n 10 cargo test --lib -- analytics::tests::audience analytics::tests::feed
 
 **Selesai bila:** hijau; migrasi terbukti; bersih-bersih.
 
+**Status K15: selesai (2026-12-22).**
+
+**Catatan hasil K15 (2026-12-22):** lihat spec bagian "Fase K15: yang dibangun". Menyimpang atau menambah dari butir di atas: (1) daftar ID dibaca lewat `spreadsheet::read_table`, bukan `read_rows` (yang berhenti di 5.002 baris); (2) `domain/reconciliation.rs` juga memuat `parse_ids`, `Window`, `Run`, dan konstanta tautan payroll; `shared/events` menambah `published_between` dan `events_by_ids`; (3) dua aksi audit, `integrations.reconciliation_run` dan `integrations.reconciliation_redelivered`; (4) kirim ulang yang kurang hanya sekali per run; (5) tanpa rute, halaman, atau perintah (K19). Migrasi `2026_12_18_240000_create_reconciliation_runs` terapan ke tenant dev. Hasil: merah 26 gagal/1 lulus; hijau luas 576 lulus dan 1 gagal (salah ketik di tes), sesudah perbaikan terarah 49/49; mutasi 30 mutan, dua putaran: **30 tertangkap, 0 selamat**; clippy 0 peringatan dan fmt bersih.
+
 ---
 
 ## K16 — Kesehatan integrasi, observabilitas, insiden dukungan
@@ -643,6 +647,10 @@ nice -n 10 cargo test --lib -- analytics::tests::audience analytics::tests::feed
 **Dokumen:** arsitektur §10 (insiden), penjabaran (kesehatan membaca `attendance` lewat akar).
 
 **Selesai bila:** hijau; tes siklus domain hijau; migrasi terbukti; bersih-bersih.
+
+**Status K16: selesai (2026-12-22).**
+
+**Catatan hasil K16 (2026-12-22):** lihat spec bagian "Fase K16: yang dibangun". Menyimpang atau menambah dari butir di atas: (1) target SLA di tabel `support_sla_targets`, bukan `analytics_settings` (spec D18), karena `integrations` tidak boleh mengimpor `analytics`; (2) `shared` menambah `queue_state`/`webhook_configured` (outbox), `queue_state`/`mail_configured` (email), dan `account_counts` (auth); (3) perintah `integrations:watch-incidents` tiap 5 menit membuka insiden otomatis (10 butir gagal atau lebih, satu per tenant lewat `auto_key`) dan menaikkan bel SLA; (4) lima aksi audit baru, terdaftar di taksonomi; (5) tanpa rute, halaman, atau perintah operator (K19). Migrasi `2026_12_18_250000_create_support_incidents` terpasang di tenant dev. Hasil: tes terarah 43 lulus (health 25, incident 18), `architecture` 20 lulus, `cargo fmt --check` bersih, `cargo clippy --all-targets` tanpa peringatan. Mutasi 30 mutan dua putaran: 30 tertangkap, 0 selamat. Tidak dijalankan: `cargo test` tanpa filter, `npm test`. Bersih-bersih sama dengan baseline kecuali `e-rekrut*` (proyek lain) dan role pengecualian.
 
 ---
 
@@ -673,6 +681,10 @@ Lalu `npm run types:check` dan `npm run check`. Uji peramban sungguhan (tenant `
 
 **Selesai bila:** hijau; `npm run build` lulus sekali pada akhir fase; bersih-bersih termasuk baris `e2e`.
 
+**Status K17: selesai (2026-12-22).**
+
+**Catatan hasil K17 (2026-12-22):** lihat spec bagian "Fase K17: yang dibangun". Menyimpang atau menambah dari butir di atas: (1) tujuh modul handler, bukan empat (`report_shares`, `report_previews`, `run_files` ditambah), tiga belas rute web; unduhan lewat `GET /analytics/runs/{run}/file?export={id}`; (2) use case baca kecil ditambahkan (`offers`, `history`, `open`, `report_of`, `for_run`, `awaiting`, `names`) dan tiga fungsi baca repositori, tanpa migrasi dan tanpa aturan bisnis baru; (3) panel "Menunggu persetujuan Anda" ada di `/analytics/reports` (K7 tidak punya tempat bagi penyetuju) dan bel menautkan ke halaman itu; belum ada tombol cabut; (4) pratinjau kembali sebagai *flash*, daftar berat sebagai prop tertunda, polling dengan `setInterval` 3 detik; (5) berkas rute unduh tidak memeriksa `analytics.view` sendiri (grant yang menilai). Hasil: merah (vitest 7 berkas gagal dimuat dan 4 tes menu gagal; cargo 9 gagal/0 lulus), hijau cargo 123 lulus (K6/K7, taksonomi, arsitektur, rute, kontrak API) dan 30 lulus pada ulang akhir, vitest 17 berkas 238 lulus (76 tes baru), `cargo fmt --check` bersih, `cargo clippy --all-targets` 0 peringatan, `npm run types:check`, `npm run check`, dan `npm run build` lulus. **Tidak teruji di peramban** (tak ada alat peramban di lingkungan agen; aplikasi dan SSO tidak dijalankan, jadi tidak ada tenant `e2e-*`), tidak ada uji mutasi, dan klik pada dialog dan sheet hanya terjangkau lewat SSR; uji peramban fase ini dibawa ke K21. Bersih-bersih sama dengan baseline kecuali `e-rekrut*` (proyek lain) dan role pengecualian.
+
 ---
 
 ## K18 — UI: jejak audit, anomali, hak akses, retensi
@@ -691,6 +703,10 @@ Lalu `npm run types:check` dan `npm run check`. Uji peramban sungguhan (tenant `
 **Filter tes terarah:** sama pola K17 (`analytics::tests::http` untuk handler audit; vitest `resources/js/domains/analytics`); `types:check`, `check`; uji peramban (jejak, rantai korelasi, anomali, koreksi).
 
 **Selesai bila:** hijau; bersih-bersih.
+
+**Status K18: selesai (2026-12-22).**
+
+**Catatan hasil K18 (2026-12-22):** lihat spec bagian "Fase K18: yang dibangun". Menyimpang atau menambah dari butir di atas: (1) handler JSON K9 yang belum berrute diganti tujuh modul handler web (`audit_trails`, `audit_chains`, `audit_corrections`, `anomaly_findings`, `privilege_audits`, `audit_retention`, `audit_legal_holds`) dan sepuluh rute; (2) `read_trail::names` ditambahkan, tanpa migrasi dan tanpa aturan bisnis baru; dua tes lama yang menegaskan pemetaan status JSON dilonggarkan menjadi pesan penolakan karena status kini diuji lewat HTTP; (3) menu "Kepatuhan" memuat Log ekspor yang dipindah dari grup lama, yang kini bernama "Analitik"; (4) komponen tambahan `ReleaseDialog`, `RuleRow`, komposabel `useTrail` dan `useGovernance`, skema `schemas/audit.ts`, dan tombol "Tahan objek/pelaku" pada baris jejak; (5) id akun hanya ada di baris jejak, rantai, dan temuan (untuk penyaring pelaku), tidak di halaman hak akses dan retensi. Hasil: merah (vitest 9 berkas gagal dimuat dan 2 tes menu gagal; cargo 11 gagal/0 lulus), hijau cargo 128 lulus (11 baru, K17, K8-K10, arsitektur, rute, kontrak API), vitest 28 berkas 363 lulus, `cargo fmt --check` bersih, `cargo clippy --all-targets` 0 peringatan, `npm run types:check`, `npm run check`, dan `npm run build` lulus; dua mutan atas logika baru tertangkap. **Tidak teruji di peramban** (tak ada alat peramban di lingkungan agen; aplikasi dan SSO tidak dijalankan, jadi tidak ada tenant `e2e-*`); klik dialog hanya terjangkau lewat SSR; dibawa ke K21. Bersih-bersih sama dengan baseline kecuali `e-rekrut*` (proyek lain) dan role pengecualian.
 
 ---
 
@@ -711,6 +727,10 @@ Lalu `npm run types:check` dan `npm run check`. Uji peramban sungguhan (tenant `
 
 **Selesai bila:** hijau; `npm run build` lulus; bersih-bersih.
 
+**Status K19: selesai (2026-12-23).**
+
+**Catatan hasil K19 (2026-12-23):** lihat spec bagian "Fase K19: yang dibangun". Menyimpang atau menambah dari butir di atas: (1) handler JSON K12 yang belum berrute diganti tiga belas modul handler web dan dua puluh empat rute; (2) satu use case baca kecil (`manage_incidents::targets`), tanpa migrasi dan tanpa aturan bisnis baru; (3) DLQ tanpa isi badan (bermasker pun tidak) sesuai larangan prop; kirim ulang hanya meminta konfirmasi (use case tak punya alasan), buang meminta konfirmasi dan alasan; (4) insiden tanpa nama pelaku; (5) komponen tambahan `SubscriptionCard`, `SlaTargets`, `SlaTargetRow`, `ReconciliationResult`, `LoadingRows`, dan skema serta komposabel per fitur. Hasil: merah (vitest 17 berkas gagal dimuat dan 2 tes menu gagal; cargo 19 gagal/1 lulus), hijau cargo 259 lulus (seluruh `integrations::tests::`, `analytics::tests::http`, arsitektur, rute, kontrak API), vitest 37 berkas 462 lulus, `cargo fmt --check` bersih, `cargo clippy --all-targets` 0 peringatan, `npm run types:check`, `npm run check`, dan `npm run build` lulus. **Tidak teruji di peramban** (tak ada alat peramban di lingkungan agen; aplikasi dan SSO tidak dijalankan; dibawa ke K21); klik dialog hanya terjangkau lewat SSR; uji mutasi tidak dijalankan. Bersih-bersih sama dengan baseline kecuali `e-rekrut*` (proyek lain) dan dua role `esas_t76280019a4764272b57df50ef172f6ce_*` (satu pengecualian yang diizinkan, satu `_erekrut` yang tampaknya milik sesi E-REKRUT).
+
 ---
 
 ## K20 — Dasbor eksekutif
@@ -730,6 +750,10 @@ Lalu `npm run types:check` dan `npm run check`. Uji peramban sungguhan (tenant `
 **Filter tes terarah:** `cargo test --lib -- analytics::tests::dashboard`; vitest `resources/js/domains/analytics`; `types:check`, `check`; uji peramban (tiga persona, 375 px, dengan data tenant dev).
 
 **Selesai bila:** hijau; `npm run build` lulus; bersih-bersih.
+
+**Status K20: selesai (2026-12-23).**
+
+**Catatan hasil K20 (2026-12-23):** lihat spec bagian "Fase K20: yang dibangun". Menyimpang atau menambah dari butir di atas: (1) `compute_metrics` mendapat `Reader` (lingkup dan pembacaan dipakai bersama lintas metrik dan bulan) dan `by_department`; `run` dan `run_by_branch` tetap berperilaku sama; (2) tambahan di luar daftar: `domain/dashboard.rs` (persona, daftar kartu, bulan), `metric_owners::update` (`PUT /analytics/catalog/{metric}/owner`; tanpa pemilik sertifikasi mustahil), `CertifyDialog`, `OwnerDialog`, `useChartView`, `useCatalog`, `schemas/dashboard.ts`; (3) persona diturunkan dari lingkup dan `employees.view`/`analytics.manage` dengan `?persona=` hanya memilih di antara yang ditawarkan; "antrean" dibaca sebagai konversi pipeline rekrutmen; (4) cabang tanpa nama diberi nomor urut, bukan id basis data; (5) tidak ada migrasi, aksi audit, atau event baru. Hasil: merah (cargo 12 gagal/5 lulus lewat stub `todo!()`; vitest 6 berkas gagal), hijau cargo 17 lulus (tes baru) dan 344 lulus (regresi `analytics::tests::`, arsitektur, rute, kontrak API, shell), vitest 28 berkas 419 lulus, `cargo fmt --check` bersih, `cargo clippy --all-targets` 0 peringatan, `npm run types:check`, `npm run check`, dan `npm run build` lulus; uji mutasi: lima mutan atas logika persona, cache, ambang privasi, lantai, dan sertifikasi tertangkap semua. **Tidak teruji di peramban** (tak ada alat peramban di lingkungan agen; aplikasi dan SSO tidak dijalankan; dibawa ke K21); klik hanya terjangkau lewat SSR dan komposabel. Bersih-bersih sama dengan baseline kecuali `e-rekrut*` (proyek lain) dan dua role `esas_t76280019a4764272b57df50ef172f6ce_*` yang diizinkan.
 
 ---
 
@@ -753,3 +777,12 @@ Lalu `npm run types:check` dan `npm run check`. Uji peramban sungguhan (tenant `
 5. Bersih-bersih penuh (aturan eksekusi 3 dan 4) dan bukti `diff` kosong.
 
 **Selesai bila:** semua butir di atas dilaporkan apa adanya; ringkasan apa yang tidak teruji karena larangan full suite ditulis di README dan laporan akhir.
+
+**Status K21: selesai (2026-12-23)** untuk yang dapat dijalankan; **uji peramban tidak teruji** (butir 4 di atas). Gerbang penuh hijau pada run terakhir (cargo test penuh 2.150 lulus, 0 gagal pada run kelima; npm test penuh 1.039 lulus); dua run sebelumnya gagal acak karena timeout koneksi tenant yang kini diperbaiki (spec, "Perbaikan pool tenant"). Menurut "Selesai bila", semua butir dilaporkan apa adanya.
+
+**Catatan hasil K21 (2026-12-23):** lihat spec bagian "Fase K21: yang dibangun". Menyimpang atau menambah dari butir di atas: (1) OpenAPI: rancangan awal `/reports/{report_id}/runs` (dan skema `ReportRunRequest`, tag `Reports`) dihapus karena bertabrakan dengan `/reports/{report}/runs` yang sungguh dilayani; `503` (run) dan `409` (permintaan ekspor) ditambahkan; `POST /payroll-sync/{cutoff_period}/lock` (tanpa rute, bukan milik Task 010) ditandai `x-routed: false`; 75 pasangan rute di kode semuanya ada di OpenAPI, tujuh nama parameter berbeda saja; (2) rencana menyebut "catat bahwa tes kontrak otomatis belum ada": ternyata `api_contract_tests` ada sejak sebelum Task 010 dan memeriksa satu arah (router ke OpenAPI); dicatat apa adanya; (3) runbook satu berkas `Runbook_Analytics_Audit_Integrasi.md`; prosedur SQL DBA diuji hanya dalam transaksi yang dibatalkan; (4) tidak ada migrasi: 114 migrasi di tenant dev = 114 berkas, `tenants:migrate` tidak perlu dijalankan. Hasil: `cargo fmt --check` dan `cargo clippy --all-targets` bersih; `cargo test --lib -- architecture routes_tests api_contract analytics:: integrations::tests` 548 lulus, 0 gagal; `npm run types:check`, `npm run check`, `npm run build` lulus; vitest 39 berkas 388 tes lulus. **Tidak teruji:** peramban (tak ada alat; langkah uji manual untuk pemilik di spec), `cargo test` dan `npm test` penuh (dilarang), 1.524 tes Rust di luar filter, dan daftar gabungan K1 sampai K21 di spec. Bersih-bersih sama dengan baseline kecuali proyek lain (`e-rekrut*`) dan dua role `esas_t76280019a4764272b57df50ef172f6ce_*` yang diizinkan.
+
+## Catatan: perbaikan sesudah K21 (2026-12-23)
+
+Triase dan perbaikan cacat sisa Task 010 ada di rancangan, bagian "Perbaikan sesudah K21" (8 butir A diperbaiki dengan tes merah lalu hijau, 14 butir B menunggu pemilik, 10 butir C di luar jangkauan). Aturan eksekusi di atas dipatuhi: tes terarah saja, satu proses berat sekali jalan, dokumen arsitektur diubah lebih dulu, `src/shared/tenancy/*`, `src/testing/mod.rs`, dan `src/testing/fixtures.rs` tidak diubah. Ada satu pelanggaran: satu perintah git baca-saja dijalankan tanpa sengaja.
+

@@ -2,6 +2,7 @@
 //! again later and, when it keeps failing, waits for someone in HR.
 
 use laravel::cache;
+use laravel::config::Section;
 use laravel::console::{Console, command};
 use laravel::db;
 use laravel::mail::{self, Address, Mailable};
@@ -370,4 +371,63 @@ async fn email_now(console: &mut Console) -> laravel::Result<()> {
 #[schedule::tasks]
 fn schedule(schedule: &mut Schedule) {
     schedule.command("notifications:email").every_minute();
+}
+
+/// Which mailer the application sends with. Left at `log`, nothing leaves the application.
+#[derive(Clone, Section)]
+struct Mailer {
+    #[env("MAIL_MAILER", default = "log")]
+    name: String,
+}
+
+/// Whether a mailer named so delivers anywhere: `log` and `array` only keep what they are given.
+pub fn mailer_delivers(name: &str) -> bool {
+    !matches!(name.trim().to_ascii_lowercase().as_str(), "" | "log" | "array")
+}
+
+/// Whether the application is set up to deliver email.
+pub fn mail_configured() -> bool {
+    mailer_delivers(&laravel::config().section::<Mailer>().name)
+}
+
+/// How the email deliveries stand: what waits, and what happened in a window. Only counts and times.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QueueState {
+    /// When the oldest delivery that waits was made.
+    pub oldest_waiting_at: Option<Timestamp>,
+    /// Sent since the window began.
+    pub sent: u64,
+    /// Given up on, or failed and waiting for another try, since the window began.
+    pub failed: u64,
+    pub last_sent_at: Option<Timestamp>,
+}
+
+/// The state of the tenant's email deliveries, with the window beginning at `since`.
+pub async fn queue_state(tenant: &Tenant, since: Timestamp) -> laravel::Result<QueueState> {
+    let mine = Delivery::tenant_id.eq(tenant.id) & Delivery::channel.eq("email");
+    let oldest = Delivery::query()
+        .filter(mine.clone() & Delivery::status.eq("queued"))
+        .order_by(Delivery::created_at.asc())
+        .first()
+        .await?;
+    let sent = Delivery::query()
+        .filter(mine.clone() & Delivery::status.eq("sent") & Delivery::sent_at.ge(since))
+        .count()
+        .await?;
+    // A delivery that failed and waits for its next try is `queued` with attempts counted.
+    let tried_in_vain = (Delivery::status.eq("failed") | (Delivery::status.eq("queued") & Delivery::attempts.gt(0)))
+        & Delivery::updated_at.ge(since);
+    let failed = Delivery::query().filter(mine.clone() & tried_in_vain).count().await?;
+    let last = Delivery::query()
+        .filter(mine & Delivery::status.eq("sent"))
+        .order_by(Delivery::sent_at.desc())
+        .first()
+        .await?;
+
+    Ok(QueueState {
+        oldest_waiting_at: oldest.map(|delivery| delivery.created_at),
+        sent,
+        failed,
+        last_sent_at: last.and_then(|delivery| delivery.sent_at),
+    })
 }

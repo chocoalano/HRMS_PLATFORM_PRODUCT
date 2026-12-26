@@ -66,7 +66,8 @@ Daftar lengkap ada di `.env.example` tiap aplikasi. Di produksi, yang berikut ha
 |---|---|
 | `TENANCY_DB_HOST`, `TENANCY_DB_PORT` | Server database tenant. |
 | `TENANCY_DB_SSLMODE` | `verify-full`. |
-| `TENANCY_POOL_MAX`, `TENANCY_POOL_LIMIT` | Periksa anggaran koneksi dengan `tenants:connections` di platform. |
+| `TENANCY_POOL_MAX`, `TENANCY_POOL_LIMIT`, `TENANCY_CONNECTION_BUDGET` | Anggaran koneksi satu proses: `TENANCY_CONNECTION_BUDGET` (bawaan 60) membatasi jumlah pool yang dipertahankan menjadi anggaran dibagi `TENANCY_POOL_MAX` (bawaan 3, jadi 20 pool). Jumlah semua proses (web, antrean, penjadwal) dan semua aplikasi harus di bawah `max_connections` server; periksa dengan `tenants:connections` di platform. |
+| `TENANCY_ACQUIRE_TIMEOUT` | Detik menunggu koneksi tenant (termasuk membukanya) sebelum dijawab 503 (bawaan 10). Server yang sibuk dicoba sekali lagi setelah 250 md dan pool tidak dibuang; jawabannya 503 "Server sedang sibuk" (API: `tenant_busy`), berbeda dari "Organisasi sedang disiapkan" (`tenant_not_ready`). |
 | `SSO_SAS_URL`, `SSO_SAS_CLIENT_ID`, `SSO_SAS_CLIENT_SECRET`, `SSO_SAS_HOME`, `SSO_SAS_LOGOUT_REDIRECT` | Dari pendaftaran client (bagian 4). |
 | `HRMS_FILES_BACKUP_PATH` | Cadangan berkas, di volume lain. |
 | `HRMS_WEBHOOK_URL`, `HRMS_WEBHOOK_SECRET` | Hanya bila ada sistem lain yang menerima kejadian. |

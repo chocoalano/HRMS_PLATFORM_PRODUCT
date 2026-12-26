@@ -20,6 +20,7 @@ const explanations: Record<number, [string, string]> = {
     403: ['Anda tidak punya akses', 'Halaman ini memerlukan izin yang belum Anda miliki di organisasi ini.'],
     404: ['Halaman tidak ditemukan', 'Alamatnya salah, atau data yang Anda cari sudah tidak ada.'],
     409: ['Organisasi aktif sudah berganti', 'Halaman ini dibuka untuk organisasi lain. Muat ulang, lalu coba lagi.'],
+    410: ['Sudah tidak tersedia', 'Berkas ini sudah diunduh, kedaluwarsa, atau dihapus. Ajukan lagi bila masih perlu.'],
     419: ['Halaman kedaluwarsa', 'Muat ulang halaman, lalu coba lagi.'],
     422: ['Data tidak dapat diproses', 'Periksa kembali isian Anda, lalu coba lagi.'],
     429: ['Terlalu banyak permintaan', 'Tunggu sebentar sebelum mencoba lagi.'],

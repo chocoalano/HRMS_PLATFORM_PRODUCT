@@ -535,6 +535,10 @@ const LABELS: &[(&str, &str)] = &[
     ("integrations.endpoint_saved", "Titik tujuan integrasi disimpan"),
     ("integrations.endpoint_tested", "Titik tujuan integrasi diuji"),
     ("integrations.inbox_dead", "Webhook masuk gagal diproses"),
+    ("integrations.incident_acknowledged", "Insiden integrasi ditanggapi"),
+    ("integrations.incident_mitigated", "Dampak insiden integrasi ditahan"),
+    ("integrations.incident_opened", "Insiden integrasi dibuka"),
+    ("integrations.incident_resolved", "Insiden integrasi dipulihkan"),
     ("integrations.reader_saved", "Pembaca integrasi disimpan"),
     ("integrations.receipt_sent", "Tanda terima integrasi dikirim"),
     (
@@ -542,6 +546,14 @@ const LABELS: &[(&str, &str)] = &[
         "Event yang kurang di penerima dikirim ulang",
     ),
     ("integrations.reconciliation_run", "Rekonsiliasi event dijalankan"),
+    (
+        "integrations.retention_purged",
+        "Catatan integrasi yang sudah lewat masa simpan dibuang",
+    ),
+    (
+        "integrations.sla_targets_set",
+        "Target layanan insiden integrasi diatur",
+    ),
     ("integrations.subscription_activated", "Langganan webhook diaktifkan"),
     (
         "integrations.subscription_deactivated",
@@ -860,6 +872,10 @@ const META_KEYS: &[(&str, &[&str])] = &[
         &["event", "item", "reference", "source"],
     ),
     ("integrations.inbox_dead", &["attempts", "consumer", "event_id"]),
+    ("integrations.incident_acknowledged", &["severity"]),
+    ("integrations.incident_mitigated", &["severity"]),
+    ("integrations.incident_opened", &["automatic", "kind", "severity"]),
+    ("integrations.incident_resolved", &["severity"]),
     (
         "integrations.reconciliation_redelivered",
         &["created", "requeued", "skipped", "subscription", "waiting"],
@@ -880,6 +896,20 @@ const META_KEYS: &[(&str, &[&str])] = &[
             "to",
             "unknown",
         ],
+    ),
+    (
+        "integrations.retention_purged",
+        &[
+            "dead_letter_actions",
+            "inbox_events",
+            "reconciliation_runs",
+            "resolved_incidents",
+            "webhook_deliveries",
+        ],
+    ),
+    (
+        "integrations.sla_targets_set",
+        &["respond_minutes", "restore_minutes", "severity"],
     ),
     ("integrations.subscription_activated", &["subscription"]),
     ("integrations.subscription_deactivated", &["subscription"]),

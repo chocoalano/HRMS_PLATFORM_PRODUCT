@@ -1,13 +1,19 @@
 /** What the integration schemas say about a delivery and a secret. */
 import { describe, expect, it } from 'vite-plus/test';
 
-import { deliveryLabels, randomSecret, readerSummary, SECRET_MIN, testSummary } from '../schemas/labels';
+import { deliveryLabels, deliveryTones, randomSecret, readerSummary, SECRET_MIN, testSummary } from '../schemas/labels';
 
 describe('a delivery', () => {
     it('is named for every state, and taken is not acknowledged', () => {
-        expect(Object.keys(deliveryLabels)).toEqual(['pending', 'accepted', 'failed', 'cancelled']);
+        expect(Object.keys(deliveryLabels)).toEqual(['pending', 'accepted', 'failed', 'cancelled', 'discarded']);
         expect(deliveryLabels.accepted).toBe('Diterima penerima');
         expect(deliveryLabels.accepted).not.toMatch(/diakui/i);
+    });
+
+    it('says a delivery set aside by a person is discarded, not called off', () => {
+        expect(deliveryLabels.discarded).toBe('Dibuang');
+        expect(deliveryLabels.cancelled).toBe('Dibatalkan');
+        expect(Object.keys(deliveryTones)).toEqual(Object.keys(deliveryLabels));
     });
 });
 

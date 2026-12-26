@@ -13,6 +13,7 @@
 
 use std::fmt;
 use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use laravel::config::Section;
 use laravel::config::app::Environment;
@@ -26,10 +27,13 @@ use crate::shared::tenancy::{Tenant, TenantScope, zone};
 pub use crate::shared::database::CENTRAL;
 
 const NOT_READY: &str = "Organisasi sedang disiapkan. Coba lagi sebentar.";
+pub const BUSY: &str = "Server sedang sibuk. Coba lagi sebentar.";
 const MISMATCH: &str = "tenant identity mismatch";
+/// How long a connection that was busy, not broken, is left alone before the one second try.
+const BUSY_RETRY_AFTER: Duration = Duration::from_millis(250);
 /// The newest file in `database/tenant/`, which a database must have recorded to be served. A test
 /// holds this to the folder.
-pub const NEWEST_MIGRATION: &str = "2026_12_18_230000_create_dead_letter_actions";
+pub const NEWEST_MIGRATION: &str = "2026_12_23_100000_add_access_watch_hours";
 
 /// How to reach tenant databases. Only the database and the role differ between tenants.
 #[derive(Clone, Section)]
@@ -56,6 +60,15 @@ pub struct Tenancy {
     /// is never dropped, so for a while there can be more.
     #[env("TENANCY_POOL_LIMIT", default = 50)]
     pub pool_limit: usize,
+    /// Seconds work waits for one of a tenant's connections, which includes opening it, before it
+    /// is answered with `503`.
+    #[env("TENANCY_ACQUIRE_TIMEOUT", default = 10)]
+    pub acquire_timeout: i64,
+    /// Connections this process keeps open to tenant databases, idle ones included. It caps
+    /// `pool_limit`, so that the pools kept never hold more than the server can give: the
+    /// processes of all applications together have to stay below its `max_connections`.
+    #[env("TENANCY_CONNECTION_BUDGET", default = 60)]
+    pub connection_budget: u32,
 }
 
 impl Tenancy {
@@ -80,11 +93,38 @@ impl Tenancy {
                 .bytes()
                 .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'));
 
-        if usable {
+        if !usable {
+            return Err(TenancyError::WeakSharedPassword);
+        }
+
+        self.check_pools()
+    }
+
+    /// Refuses pool settings that would leave no tenant able to work, or the budget unable to hold
+    /// even one pool.
+    fn check_pools(&self) -> Result<(), TenancyError> {
+        let fits = self.pool_max >= 1
+            && self.pool_limit >= 1
+            && (1..=120).contains(&self.acquire_timeout)
+            && self.connection_budget >= self.pool_max;
+
+        if fits {
             Ok(())
         } else {
-            Err(TenancyError::WeakSharedPassword)
+            Err(TenancyError::BadPools {
+                pool_max: self.pool_max,
+                pool_limit: self.pool_limit,
+                acquire_timeout: self.acquire_timeout,
+                connection_budget: self.connection_budget,
+            })
         }
+    }
+
+    /// How many tenant pools may stay open: the limit, held to what the budget can pay for.
+    pub fn pools_kept(&self) -> usize {
+        let affordable = usize::try_from(self.connection_budget / self.pool_max.max(1)).unwrap_or(usize::MAX);
+
+        self.pool_limit.min(affordable).max(1)
     }
 }
 
@@ -104,6 +144,17 @@ impl fmt::Debug for Tenancy {
 pub enum TenancyError {
     #[error("`TENANCY_SHARED_PASSWORD` needs 24 or more letters, digits, `-` or `_`")]
     WeakSharedPassword,
+    #[error(
+        "`TENANCY_POOL_MAX` ({pool_max}) and `TENANCY_POOL_LIMIT` ({pool_limit}) need 1 or more, \
+         `TENANCY_ACQUIRE_TIMEOUT` ({acquire_timeout}) 1 to 120 seconds, and `TENANCY_CONNECTION_BUDGET` \
+         ({connection_budget}) at least `TENANCY_POOL_MAX`"
+    )]
+    BadPools {
+        pool_max: u32,
+        pool_limit: usize,
+        acquire_timeout: i64,
+        connection_budget: u32,
+    },
     #[error("in production `TENANCY_DB_SSLMODE` has to be `verify-full`, not `{0}`")]
     WeakTransport(String),
     #[error("this needs a tenant's database, and no tenant is in scope")]
@@ -204,8 +255,16 @@ fn pools() -> MutexGuard<'static, Vec<Pool>> {
     POOLS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// One use of a tenant's pool, by the pool's connection name.
-struct Lease(String);
+/// One use of a tenant's pool, by the pool's connection name. While it is held the pool is not
+/// dropped to make room for another tenant's.
+pub struct Lease(String);
+
+impl Lease {
+    /// The name of the pool's connection.
+    pub fn name(&self) -> &str {
+        &self.0
+    }
+}
 
 impl Drop for Lease {
     fn drop(&mut self) {
@@ -215,10 +274,12 @@ impl Drop for Lease {
     }
 }
 
-/// The named connection to a tenant's database, registered on first use. [`run`] is the way to use
-/// it, and keeps it registered; it is public for tests that look into a tenant's database.
-pub fn connection(context: &TenantContext) -> laravel::Result<String> {
-    Ok(lease(context)?.0.clone())
+/// The named connection to a tenant's database, registered on first use, for as long as the
+/// returned [`Lease`] is held. [`run`] is the way to use it; this is public for tests that look into
+/// a tenant's database, which hold the lease for as long as they use the name: without it another
+/// tenant's work may drop the pool in between.
+pub fn connection(context: &TenantContext) -> laravel::Result<Lease> {
+    lease(context)
 }
 
 /// Registers the tenant's pool if need be and counts one more use of it, in one step, so that it
@@ -314,11 +375,11 @@ fn lease(context: &TenantContext) -> laravel::Result<Lease> {
             ConnectionConfig::new(url)
                 .max_connections(settings.pool_max)
                 .idle_timeout(settings.pool_idle_timeout.seconds())
-                .acquire_timeout(5.seconds())
+                .acquire_timeout(settings.acquire_timeout.seconds())
                 .initialize(AssertSqlSafe(guard)),
         );
     }
-    drop_idle(&mut pools, &manager.connection_names(), settings.pool_limit.max(1));
+    drop_idle(&mut pools, &manager.connection_names(), settings.pools_kept());
 
     Ok(Lease(name))
 }
@@ -339,25 +400,80 @@ fn drop_idle(pools: &mut Vec<Pool>, open: &[String], limit: usize) {
     });
 }
 
-/// Makes sure the tenant's database answers before any work is done for it.
-async fn verify(connection: &str, context: &TenantContext) -> laravel::Result<()> {
-    let Err(error) = db::connection(connection)?.query("SELECT 1").statement().await else {
-        return Ok(());
-    };
+/// Why a tenant's database did not answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Failure {
+    /// It says it is another tenant's.
+    Mismatch,
+    /// The server has no connection to give now, or none came in time. The database and the pool
+    /// are as they were.
+    Busy,
+    /// It is missing, behind on migrations, or can't be reached.
+    NotReady,
+}
 
-    // The next attempt starts over with new connections.
-    db::manager().purge(connection);
-    if format!("{error:?}").contains(MISMATCH) {
-        tracing::error!(
-            tenant_id = context.tenant_id,
-            database = context.database,
-            "security: the database says it is not this tenant's"
-        );
-    } else {
-        tracing::warn!(tenant_id = context.tenant_id, "tenant database not ready: {error}");
+impl Failure {
+    /// Tells them apart by what the error says; the framework wraps the driver's error without
+    /// a type to match.
+    pub fn of(error: &str) -> Self {
+        let busy = ["PoolTimedOut", "too many clients", "remaining connection slots"]
+            .iter()
+            .any(|sign| error.contains(sign));
+
+        if error.contains(MISMATCH) {
+            Self::Mismatch
+        } else if busy {
+            Self::Busy
+        } else {
+            Self::NotReady
+        }
     }
+}
 
-    Err(laravel::abort_with(503, NOT_READY))
+/// Whether `error` is the answer for a database the server had no connection for.
+pub fn is_busy(error: &laravel::Error) -> bool {
+    error.to_string().contains(BUSY)
+}
+
+/// Makes sure the tenant's database answers before any work is done for it. A busy server is tried
+/// once more after a moment and the pool is left alone: starting it over would only open more
+/// connections where there are too few. Any other failure starts over with new connections.
+async fn verify(connection: &str, context: &TenantContext) -> laravel::Result<()> {
+    let mut retried = false;
+
+    loop {
+        let Err(error) = db::connection(connection)?.query("SELECT 1").statement().await else {
+            return Ok(());
+        };
+
+        match Failure::of(&format!("{error:?}")) {
+            Failure::Busy if !retried => {
+                retried = true;
+                tokio::time::sleep(BUSY_RETRY_AFTER).await;
+            }
+            Failure::Busy => {
+                tracing::warn!(tenant_id = context.tenant_id, "tenant database busy: {error}");
+
+                return Err(laravel::abort_with(503, BUSY));
+            }
+            Failure::Mismatch => {
+                db::manager().purge(connection);
+                tracing::error!(
+                    tenant_id = context.tenant_id,
+                    database = context.database,
+                    "security: the database says it is not this tenant's"
+                );
+
+                return Err(laravel::abort_with(503, NOT_READY));
+            }
+            Failure::NotReady => {
+                db::manager().purge(connection);
+                tracing::warn!(tenant_id = context.tenant_id, "tenant database not ready: {error}");
+
+                return Err(laravel::abort_with(503, NOT_READY));
+            }
+        }
+    }
 }
 
 fn identifier(name: String) -> Result<String, TenancyError> {

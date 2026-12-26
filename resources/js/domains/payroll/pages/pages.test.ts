@@ -75,6 +75,11 @@ describe('what is open against a period', () => {
         expect(deliveryStateLabels.accepted).toBe('Diterima penerima');
         expect(deliveryStateLabels.accepted).not.toMatch(/diakui/i);
     });
+
+    it('says a hand-over set aside by a person is discarded, and one called off is called off', () => {
+        expect(deliveryStateLabels.discarded).toBe('Dibuang');
+        expect(deliveryStateLabels.cancelled).toBe('Dibatalkan');
+    });
 });
 
 describe('why settling an exception was refused', () => {

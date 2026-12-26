@@ -19,7 +19,9 @@ use crate::shared::tenancy::{Tenant, TenantScope};
 
 pub const EXPORTED: &str = "hrms.payroll.cutoff_exported.v1";
 pub const ACKNOWLEDGED: &str = "hrms.payroll.cutoff_acknowledged.v1";
+/// Deprecated: published beside `REOPENED_V2` until nobody names it any more.
 pub const REOPENED: &str = "hrms.payroll.cutoff_reopened.v1";
+pub const REOPENED_V2: &str = "hrms.payroll.cutoff_reopened.v2";
 pub const DEDUCTION_RECONCILED: &str = "hrms.payroll.deduction_reconciled.v1";
 
 type Done<T> = laravel::Result<Result<T, PayrollRefusal>>;
@@ -695,16 +697,23 @@ pub async fn reopen(ports: &impl Ports, tenant: &Tenant, actor: &User, month: &s
             }),
         };
         ports.journal().audit(tenant, actor, entry).await?;
+        // Both in this transaction: the old one carries what the new one does not.
         let payload = json!({
             "period": month,
             "from_state": was.as_str(),
             "from_version": from_version,
             "to_version": cutoff.version,
-            "reason": reason,
         });
+        let mut with_reason = payload.clone();
+        with_reason["reason"] = json!(reason);
+        let subject = format!("payroll:{month}");
         ports
             .journal()
-            .publish(tenant, actor, REOPENED, &format!("payroll:{month}"), payload)
+            .publish(tenant, actor, REOPENED, &subject, with_reason)
+            .await?;
+        ports
+            .journal()
+            .publish(tenant, actor, REOPENED_V2, &subject, payload)
             .await?;
 
         Ok(Ok(cutoff))

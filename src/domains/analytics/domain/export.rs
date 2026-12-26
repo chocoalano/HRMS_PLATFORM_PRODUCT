@@ -4,17 +4,14 @@
 //! says of itself.
 
 use laravel::time::Timestamp;
-use laravel::time::civil::{DateTime, Weekday};
 
+use super::dataset::TOO_MANY_ROWS;
 use super::fields::Classification;
 
 /// How long an approval lets the file be taken.
 pub const HOURS_TO_DOWNLOAD: i64 = 24;
 /// How many times a grant gives the file.
 pub const DOWNLOADS: u32 = 1;
-/// The company's working day, by its own clocks: from this hour on, and until the next.
-pub const WORK_FROM_HOUR: i8 = 7;
-pub const WORK_UNTIL_HOUR: i8 = 19;
 
 /// What the file is made into.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -210,13 +207,6 @@ pub struct NewGrant {
     pub watermark: String,
 }
 
-/// Whether the clocks of the company say it is outside the working day, or a day of rest.
-pub fn after_hours(local: DateTime) -> bool {
-    let rest = matches!(local.weekday(), Weekday::Saturday | Weekday::Sunday);
-
-    rest || !(WORK_FROM_HOUR..WORK_UNTIL_HOUR).contains(&local.hour())
-}
-
 /// Why an export was not asked for, decided, or given. What the person reads is a fixed sentence.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportRefusal {
@@ -248,6 +238,8 @@ pub enum ExportRefusal {
     PermissionLost,
     /// The file of the run is gone.
     FileGone,
+    /// The run holds more rows than an export may.
+    TooManyRows,
 }
 
 impl ExportRefusal {
@@ -271,6 +263,7 @@ impl ExportRefusal {
             Self::AccountVoid => "account_void",
             Self::PermissionLost => "permission_lost",
             Self::FileGone => "file_gone",
+            Self::TooManyRows => "too_many_rows",
         }
     }
 
@@ -293,6 +286,7 @@ impl ExportRefusal {
             Self::AccountVoid => "Akun pengaju tidak aktif, jadi izin unduh tidak berlaku.",
             Self::PermissionLost => "Anda tidak lagi berhak mengekspor laporan ini.",
             Self::FileGone => "Berkas run sudah dibersihkan. Jalankan laporannya lagi.",
+            Self::TooManyRows => TOO_MANY_ROWS,
         }
     }
 }

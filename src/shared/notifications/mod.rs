@@ -9,8 +9,8 @@ pub mod settings;
 pub mod templates;
 
 pub use email::{
-    Failed, FailedDelivery, NotificationEmail, Stats, discard_delivery, failed, failed_deliveries, failed_delivery,
-    retry, retry_delivery, send_waiting, stats,
+    Failed, FailedDelivery, NotificationEmail, QueueState, Stats, discard_delivery, failed, failed_deliveries,
+    failed_delivery, mail_configured, mailer_delivers, queue_state, retry, retry_delivery, send_waiting, stats,
 };
 pub use record::{Delivery, InAppNotification};
 

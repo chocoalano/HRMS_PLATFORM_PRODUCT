@@ -213,12 +213,12 @@ async fn an_evicted_or_reopened_pool_still_reaches_only_its_own_tenant(_app: App
     }
 
     // A pool that reconnects checks the identity again, as after a restore.
-    let connection = tenancy::connection(&TenantContext::of(&sentosa.sso_tenant_id)?)?;
+    let lease = tenancy::connection(&TenantContext::of(&sentosa.sso_tenant_id)?)?;
     as_administrator(
         "sentosa",
         "UPDATE tenancy.tenant_identity SET tenant_id = gen_random_uuid();",
     );
-    laravel::db::manager().purge(&connection);
+    laravel::db::manager().purge(lease.name());
 
     assert!(tenancy::run(&sentosa, async || Ok(())).await.is_err());
 
@@ -594,6 +594,72 @@ fn reached_over(sslmode: &str) -> Tenancy {
         pool_max: 3,
         pool_idle_timeout: 60,
         pool_limit: 50,
+        acquire_timeout: 10,
+        connection_budget: 60,
+    }
+}
+
+#[test]
+fn what_the_database_said_tells_a_busy_server_from_a_database_that_is_not_ready() {
+    let busy = [
+        "couldn't acquire a connection to database `tenant:x`: PoolTimedOut",
+        "error returned from database: sorry, too many clients already",
+        "remaining connection slots are reserved for roles with the SUPERUSER attribute",
+    ];
+    for said in busy {
+        assert_eq!(tenancy::Failure::of(said), tenancy::Failure::Busy, "{said}");
+    }
+
+    assert_eq!(
+        tenancy::Failure::of("error returned from database: tenant schema is not ready"),
+        tenancy::Failure::NotReady
+    );
+    assert_eq!(
+        tenancy::Failure::of("connection refused (os error 61)"),
+        tenancy::Failure::NotReady
+    );
+    // Being another tenant's outranks a busy word in the same message.
+    assert_eq!(
+        tenancy::Failure::of("tenant identity mismatch; PoolTimedOut"),
+        tenancy::Failure::Mismatch
+    );
+}
+
+#[test]
+fn the_pools_kept_never_hold_more_connections_than_the_budget() {
+    let kept = |pool_max, pool_limit, connection_budget| {
+        Tenancy {
+            pool_max,
+            pool_limit,
+            connection_budget,
+            ..reached_over("verify-full")
+        }
+        .pools_kept()
+    };
+
+    assert_eq!(kept(3, 50, 60), 20, "the budget caps the limit");
+    assert_eq!(kept(3, 5, 60), 5, "a smaller limit stays");
+    assert_eq!(kept(3, 50, 3), 1, "one pool is always kept");
+    assert!(kept(4, 50, 100) * 4 <= 100);
+}
+
+#[test]
+fn pool_settings_that_leave_no_tenant_able_to_work_are_refused() {
+    let with = |change: fn(&mut Tenancy)| {
+        let mut settings = reached_over("verify-full");
+        change(&mut settings);
+        settings.check()
+    };
+
+    assert!(with(|_| {}).is_ok());
+    for refused in [
+        with(|settings| settings.pool_max = 0),
+        with(|settings| settings.pool_limit = 0),
+        with(|settings| settings.acquire_timeout = 0),
+        with(|settings| settings.acquire_timeout = 121),
+        with(|settings| settings.connection_budget = 2),
+    ] {
+        assert!(matches!(refused, Err(TenancyError::BadPools { .. })), "{refused:?}");
     }
 }
 

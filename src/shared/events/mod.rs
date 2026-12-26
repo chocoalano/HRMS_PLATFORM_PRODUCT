@@ -18,7 +18,10 @@ pub use dead_letters::{
 };
 pub use envelope::{Envelope, SPEC_VERSION, version_of};
 pub use fanout::{Fanned, Fanout};
-pub use outbox::{OutboxEvent, by_correlation, events_by_ids, latest_id, publish, published_between};
+pub use outbox::{
+    OutboxEvent, QueueState, by_correlation, events_by_ids, latest_id, publish, published_between, queue_state,
+    webhook_configured,
+};
 pub use relay::{Delivered, Webhook, WebhookError, relay, retry_failed};
 pub use signature::{hmac_hex, same_signature};
 

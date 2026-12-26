@@ -101,6 +101,7 @@ describe('error pages', () => {
         [403, 'Anda tidak punya akses'],
         [404, 'Halaman tidak ditemukan'],
         [409, 'Organisasi aktif sudah berganti'],
+        [410, 'Sudah tidak tersedia'],
         [419, 'Halaman kedaluwarsa'],
         [429, 'Terlalu banyak permintaan'],
         [500, 'Terjadi kesalahan di sistem'],

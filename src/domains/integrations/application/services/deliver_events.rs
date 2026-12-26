@@ -2,6 +2,8 @@
 //! made in the transaction of the change it tells of, sent by the scheduler, tried again after
 //! 1, 5, 30, 120 and 720 minutes, set aside after the sixth failure, and sent again by a person.
 
+use std::time::Instant;
+
 use laravel::time::{Timestamp, ToSpan};
 use serde_json::json;
 
@@ -84,6 +86,7 @@ pub async fn deliver_due(ports: &impl Ports, tenant: &Tenant) -> laravel::Result
         let Some(delivery) = ports.deliveries().claim(scope, id, now, until).await? else {
             continue;
         };
+        let started = Instant::now();
         let outcome = match ports.endpoints().target(scope, true).await? {
             None => Outcome::NoEndpoint,
             Some(target) => {
@@ -105,7 +108,12 @@ pub async fn deliver_due(ports: &impl Ports, tenant: &Tenant) -> laravel::Result
                     .await
             }
         };
-        match settle(ports, tenant, &delivery, outcome, now).await? {
+        // Nothing was waited for when nothing was called.
+        let called = !matches!(outcome, Outcome::NoEndpoint | Outcome::Forbidden);
+        let latency_ms = called
+            .then(|| i32::try_from(started.elapsed().as_millis()).ok())
+            .flatten();
+        match settle(ports, tenant, &delivery, outcome, latency_ms, now).await? {
             DeliveryStatus::Accepted => done.accepted += 1,
             DeliveryStatus::Failed => done.failed += 1,
             DeliveryStatus::Pending | DeliveryStatus::Cancelled | DeliveryStatus::Discarded => done.retrying += 1,
@@ -121,6 +129,7 @@ async fn settle(
     tenant: &Tenant,
     delivery: &Delivery,
     outcome: Outcome,
+    latency_ms: Option<i32>,
     now: Timestamp,
 ) -> laravel::Result<DeliveryStatus> {
     let scope = TenantScope::of(tenant);
@@ -131,7 +140,7 @@ async fn settle(
             // Written even over a delivery called off meanwhile: the receiver does have it.
             ports
                 .deliveries()
-                .accepted(scope, delivery.id, now, i32::from(code))
+                .accepted(scope, delivery.id, now, i32::from(code), latency_ms)
                 .await?;
             ports.outcomes().accepted(tenant, key).await?;
 
@@ -142,7 +151,14 @@ async fn settle(
             Some(minutes) => {
                 let waiting = ports
                     .deliveries()
-                    .retry_at(scope, delivery.id, now + minutes.minutes(), outcome.status(), &error)
+                    .retry_at(
+                        scope,
+                        delivery.id,
+                        now + minutes.minutes(),
+                        outcome.status(),
+                        latency_ms,
+                        &error,
+                    )
                     .await?;
 
                 Ok(if waiting {
@@ -154,7 +170,7 @@ async fn settle(
             None => {
                 let given_up = ports
                     .deliveries()
-                    .give_up(scope, delivery.id, now, outcome.status(), &error)
+                    .give_up(scope, delivery.id, now, outcome.status(), latency_ms, &error)
                     .await?;
                 // Called off while it was out: there is nothing to tell of and nothing to send again.
                 if !given_up {

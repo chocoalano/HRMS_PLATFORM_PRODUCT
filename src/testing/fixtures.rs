@@ -22,9 +22,13 @@ pub fn configure(platform: &FakePlatform) -> ApplicationBuilder {
 /// rows. Requests the test sends start on the central database whatever this says.
 pub async fn in_tenant<T>(slug: &str, work: impl AsyncFnOnce() -> T) -> T {
     let context = crate::shared::tenancy::TenantContext::of(tenant_id(slug)).expect("a test tenant");
-    let connection = crate::shared::tenancy::connection(&context).expect("its database is configured");
+    let lease = crate::shared::tenancy::connection(&context).expect("its database is configured");
 
-    laravel::db::using_connection(connection, Box::pin(under_its_zone(Some(tenant_id(slug)), work))).await
+    laravel::db::using_connection(
+        lease.name().to_owned(),
+        Box::pin(under_its_zone(Some(tenant_id(slug)), work)),
+    )
+    .await
 }
 
 /// Runs `work` as `tenancy::run` does: by the time zone the tenant chose, or the product's.
@@ -51,11 +55,15 @@ pub async fn in_tenant_of<T>(tenant_id: u64, work: impl AsyncFnOnce() -> T) -> T
         .await
         .expect("a local tenant");
     let context = crate::shared::tenancy::TenantContext::of(&tenant.sso_tenant_id).expect("a platform tenant");
-    let connection = crate::shared::tenancy::connection(&context).expect("its database is configured");
+    let lease = crate::shared::tenancy::connection(&context).expect("its database is configured");
 
     let sso_tenant_id = tenant.sso_tenant_id.clone();
 
-    laravel::db::using_connection(connection, Box::pin(under_its_zone(Some(&sso_tenant_id), work))).await
+    laravel::db::using_connection(
+        lease.name().to_owned(),
+        Box::pin(under_its_zone(Some(&sso_tenant_id), work)),
+    )
+    .await
 }
 
 /// What `query` finds in each test tenant's database in turn, as one list, so that "nothing was

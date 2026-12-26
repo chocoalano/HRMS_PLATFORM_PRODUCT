@@ -128,12 +128,20 @@ impl DeliveryRepository for PostgresDeliveryRepository {
         }))
     }
 
-    async fn accepted(&self, scope: TenantScope, id: u64, now: Timestamp, status: i32) -> laravel::Result<()> {
+    async fn accepted(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        now: Timestamp,
+        status: i32,
+        latency_ms: Option<i32>,
+    ) -> laravel::Result<()> {
         update!(Row::query().filter(mine(scope, id)) {
             status: DeliveryStatus::Accepted,
             accepted_at: Some(now),
             next_attempt_at: None::<Timestamp>,
             last_status: Some(status),
+            last_latency_ms: latency_ms,
             last_error: None::<String>,
             failed_at: None::<Timestamp>,
         })
@@ -148,12 +156,14 @@ impl DeliveryRepository for PostgresDeliveryRepository {
         id: u64,
         at: Timestamp,
         status: Option<i32>,
+        latency_ms: Option<i32>,
         error: &str,
     ) -> laravel::Result<bool> {
         let waiting = mine(scope, id) & Row::status.eq(DeliveryStatus::Pending);
         let written = update!(Row::query().filter(waiting) {
             next_attempt_at: Some(at),
             last_status: status,
+            last_latency_ms: latency_ms,
             last_error: Some(error.to_owned()),
         })
         .await?;
@@ -167,6 +177,7 @@ impl DeliveryRepository for PostgresDeliveryRepository {
         id: u64,
         now: Timestamp,
         status: Option<i32>,
+        latency_ms: Option<i32>,
         error: &str,
     ) -> laravel::Result<bool> {
         let waiting = mine(scope, id) & Row::status.eq(DeliveryStatus::Pending);
@@ -175,6 +186,7 @@ impl DeliveryRepository for PostgresDeliveryRepository {
             next_attempt_at: None::<Timestamp>,
             failed_at: Some(now),
             last_status: status,
+            last_latency_ms: latency_ms,
             last_error: Some(error.to_owned()),
         })
         .await?;

@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { Link, usePage } from '@inertiajs/vue3';
+import { Link, router, usePage } from '@inertiajs/vue3';
 import {
     CalendarPlusIcon,
+    ChartNoAxesColumnIcon,
     ClockPlusIcon,
+    ListChecksIcon,
     PencilIcon,
     ShieldCheckIcon,
     TimerIcon,
@@ -10,20 +12,28 @@ import {
     UserRoundIcon,
     UsersIcon,
 } from '@lucide/vue';
-import { computed, type Component } from 'vue';
+import { computed, ref, watch, type Component } from 'vue';
 
 import { attendanceRoutes } from '@/domains/attendance';
 import { EmployeeStats, employeeRoutes } from '@/domains/employees';
 import { leaveRoutes } from '@/domains/leave';
 import { overtimeRoutes } from '@/domains/overtime';
+import Notice from '@/shared/components/feedback/Notice.vue';
 import PageHeader from '@/shared/components/layout/PageHeader.vue';
 import { Button } from '@/shared/components/ui/button';
 import { Card } from '@/shared/components/ui/card';
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/shared/components/ui/empty';
+import { Tabs, TabsList, TabsTrigger } from '@/shared/components/ui/tabs';
 import { useWorkspace } from '@/shared/composables/useWorkspace';
 import type { Permission } from '@/shared/types';
 import type { StatusCounts } from '@/domains/employees';
+import { analyticsRoutes } from '../api/routes';
 import GetStarted from '../components/GetStarted.vue';
-import type { Step } from '../types';
+import LoadingRows from '../components/LoadingRows.vue';
+import MetricCard from '../components/MetricCard.vue';
+import { spanText } from '../schemas/dashboard';
+import { audienceLabels, personaHints, personaLabels } from '../schemas/labels';
+import type { Board, Card as MetricCardData, Persona, Step } from '../types';
 
 const props = defineProps<{
     tenant: { name: string; slug: string | null };
@@ -31,6 +41,10 @@ const props = defineProps<{
     counts: StatusCounts | null;
     /** Where the person stands in getting started. */
     start: Step[];
+    /** Who the figures are for; `null` for someone who may not look at analytics, and not sent at all by an older server. */
+    board?: Board | null;
+    /** Not there until the server has read them. */
+    cards?: MetricCardData[];
 }>();
 
 type Shortcut = {
@@ -91,6 +105,19 @@ const greeting = computed(() => {
     return name ? `Selamat ${time}, ${name}` : `Selamat ${time}`;
 });
 
+const persona = ref<Persona>(props.board?.persona ?? 'hr');
+
+watch(persona, (value) => {
+    if (value !== props.board?.persona) {
+        router.get(analyticsRoutes.dashboard, { persona: value }, { preserveScroll: true, preserveState: true });
+    }
+});
+
+const failed = computed(() => (props.cards ?? []).filter((card) => card.state === 'failed').length);
+const everyOneFailed = computed(
+    () => props.cards !== undefined && props.cards.length > 0 && failed.value === props.cards.length,
+);
+
 const starting = computed(() => props.start.some((step) => !step.optional && !step.done));
 
 const guide = computed(() => ({
@@ -103,6 +130,15 @@ const guide = computed(() => ({
         },
         { target: 'aksi', title: 'Ajukan', text: 'Jalan pintas untuk pengajuan Anda sendiri.' },
         { target: 'angka', title: 'Jumlah karyawan', text: 'Dihitung dari data karyawan saat ini, menurut status.' },
+        ...(props.board
+            ? [
+                  {
+                      target: 'metrik',
+                      title: 'Angka organisasi',
+                      text: 'Kartu metrik: angka bulan ini, perbandingan dengan bulan lalu, tren dua belas bulan, dan status sertifikasinya.',
+                  },
+              ]
+            : []),
         { target: 'pintasan', title: 'Pintasan', text: 'Langsung ke pekerjaan yang boleh Anda lakukan.' },
         {
             target: 'menu',
@@ -115,6 +151,11 @@ const guide = computed(() => ({
             ? ['Selesaikan daftar Mulai di sini lebih dulu; daftarnya hilang bila yang wajib sudah beres.']
             : []),
         'Lihat jumlah karyawan menurut status, bila Anda boleh melihat data karyawan.',
+        ...(props.board
+            ? [
+                  'Baca kartu Angka organisasi. Label "Belum tersertifikasi" berarti klien belum menyetujui rumusnya; pilih Lihat perincian untuk melihat dari mana angkanya.',
+              ]
+            : []),
         'Pilih salah satu kotak Pintasan untuk langsung ke pekerjaan yang Anda perlukan.',
         'Semua modul juga ada di menu samping; ganti organisasi dari nama organisasi di atas menu.',
     ],
@@ -146,6 +187,65 @@ const guide = computed(() => ({
     </section>
 
     <EmployeeStats data-tour="angka" v-if="counts" :counts="counts" class="mb-6" />
+
+    <section
+        v-if="board !== undefined"
+        data-tour="metrik"
+        aria-labelledby="angka-organisasi"
+        class="mb-6 flex flex-col gap-4"
+    >
+        <div class="flex flex-wrap items-center justify-between gap-2">
+            <h2 id="angka-organisasi" class="text-base font-medium">Angka organisasi</h2>
+            <div class="flex flex-wrap items-center gap-2">
+                <div v-if="board && board.offered.length > 1" data-tour="persona">
+                    <Tabs v-model="persona">
+                        <TabsList aria-label="Tampilan angka">
+                            <TabsTrigger v-for="one in board.offered" :key="one" :value="one">
+                                {{ personaLabels[one] }}
+                            </TabsTrigger>
+                        </TabsList>
+                    </Tabs>
+                </div>
+                <Button v-if="board" as-child variant="outline" size="sm">
+                    <Link :href="analyticsRoutes.catalog">
+                        <ListChecksIcon aria-hidden="true" />
+                        Katalog metrik
+                    </Link>
+                </Button>
+            </div>
+        </div>
+
+        <Notice v-if="board === null" tone="info">
+            Anda belum punya izin melihat angka analitik. Minta pengelola akses memberi izin melihat analytics.
+        </Notice>
+        <template v-else-if="board">
+            <p v-if="board.persona" class="text-sm text-muted-foreground">
+                {{ personaHints[board.persona] }} Dihitung dari {{ audienceLabels[board.audience] ?? board.audience }},
+                {{ spanText(board.period) }}.
+            </p>
+            <LoadingRows v-if="cards === undefined" label="Memuat angka organisasi" :rows="3" />
+            <Empty v-else-if="cards.length === 0">
+                <EmptyHeader>
+                    <EmptyMedia variant="icon"><ChartNoAxesColumnIcon /></EmptyMedia>
+                    <EmptyTitle>Belum ada angka untuk tampilan Anda</EmptyTitle>
+                    <EmptyDescription>
+                        Tampilan Anda hanya mencakup data Anda sendiri, atau angkanya belum bisa dibuka: metrik payroll
+                        dan legal baru tampil setelah disertifikasi.
+                    </EmptyDescription>
+                </EmptyHeader>
+            </Empty>
+            <template v-else>
+                <Notice v-if="everyOneFailed" tone="danger" title="Angka gagal dimuat">
+                    Semua metrik gagal dibaca. Muat ulang halaman; bila tetap gagal, hubungi admin.
+                </Notice>
+                <ul class="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
+                    <li v-for="card in cards" :key="card.metric">
+                        <MetricCard :card="card" />
+                    </li>
+                </ul>
+            </template>
+        </template>
+    </section>
 
     <section data-tour="pintasan" aria-labelledby="pintasan">
         <h2 id="pintasan" class="mb-3 text-base font-medium">Pintasan</h2>

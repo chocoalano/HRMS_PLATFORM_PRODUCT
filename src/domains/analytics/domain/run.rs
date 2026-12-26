@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::audience::Audience;
 use super::certification::{Certification, is_official};
-use super::dataset::{Row, Value};
+use super::dataset::{Row, TOO_MANY_ROWS, Value};
 use super::errors::AnalyticsRefusal;
 use super::metrics::{MetricClass, catalog};
 use super::report::{AggregateFn, Aggregation, Direction, Operand, ReportFilter, ReportRefusal, ReportSpec};
@@ -189,7 +189,14 @@ pub enum RunRefusal {
     NotQueued,
     /// Something broke; the log of the run's correlation id says what.
     Broken,
+    /// The job that had it is gone: it ran out of time, or it never began.
+    TimedOut,
 }
+
+/// How long a run may stay `queued` or `running` without moving before it is given up, in minutes: twice
+/// the `timeout` of the job (600 seconds). The worker cancels a job at its next `await` after that time,
+/// and work that holds the processor can pass it once more.
+pub const STUCK_AFTER_MINUTES: i64 = 20;
 
 impl RunRefusal {
     pub fn message(&self) -> String {
@@ -202,10 +209,14 @@ impl RunRefusal {
             Self::BadFilter(name) => format!("Filter `{name}` tidak dapat dipakai pada laporan ini."),
             Self::PurposeTooLong => format!("Keperluan paling banyak {PURPOSE_LENGTH} karakter."),
             Self::BeyondScope => "Laporan ini di luar lingkup tampilan Anda.".to_owned(),
-            Self::TooManyRows => "Hasilnya terlalu banyak: persempit periode atau filter.".to_owned(),
+            Self::TooManyRows => TOO_MANY_ROWS.to_owned(),
             Self::Report(refusal) => format!("Susunan laporan tidak lagi sah. {}", refusal.message()),
             Self::NotQueued => "Run belum dapat diantre. Coba lagi.".to_owned(),
             Self::Broken => "Laporan gagal dijalankan. Sebutkan ID run ini kepada admin.".to_owned(),
+            Self::TimedOut => {
+                "Run tidak selesai dalam batas waktu dan dihentikan. Jalankan lagi; bila terulang, persempit periode atau filter."
+                    .to_owned()
+            }
         }
     }
 }

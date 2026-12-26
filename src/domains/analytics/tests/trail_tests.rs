@@ -718,11 +718,7 @@ async fn viewer_without_audit_view_gets_403(app: Application) {
     }
     // Whoever holds it reads.
     assert!(find(AUDITOR, TrailFilter::default()).await.is_ok());
-    // The refusal reaches a client as 403, and says what it is in Indonesian.
-    assert_eq!(
-        crate::domains::analytics::delivery::http::responses::trail_status(TrailRefusal::NotAllowed),
-        (403, "forbidden")
-    );
+    // The refusal says what it is in Indonesian; the page answers it with 403 (`http_audit_tests`).
     assert!(TrailRefusal::NotAllowed.message().contains("jejak audit"));
 }
 

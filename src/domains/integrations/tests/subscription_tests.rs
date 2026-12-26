@@ -34,8 +34,20 @@ pub const FROM_ENV: &str = "rahasia-dari-lingkungan-00000001";
 pub const URL_A: &str = "https://penerima-a.example.test/hook";
 pub const URL_B: &str = "https://penerima-b.example.test/hook";
 
+/// What the variables of the company in these tests begin with: the platform's id of `maju-jaya`,
+/// `6f1c2a52-8d0e-4c1b-9a57-3e0d1b7a4c11`, in capitals and without the hyphens.
+pub const OWN: &str = "HRMS_INTEGRATION_6F1C2A528D0E4C1B9A573E0D1B7A4C11_";
+/// The same for `sentosa`, `b2e49d7c-51f3-4a86-8c2d-70a1f5e9d322`.
+pub const THEIRS: &str = "HRMS_INTEGRATION_B2E49D7C51F34A868C2D70A1F5E9D322_";
+
+/// The variables the process has: one for this company, and one of another company that is just as set.
 pub fn variables() -> HashMap<String, String> {
-    HashMap::from([("HRMS_INTEGRATION_ERP".to_owned(), FROM_ENV.to_owned())])
+    HashMap::from([
+        (format!("{OWN}ERP"), FROM_ENV.to_owned()),
+        (format!("{THEIRS}ERP"), OTHER_SECRET.to_owned()),
+        // How it was named before there was a prefix per company.
+        ("HRMS_INTEGRATION_ERP".to_owned(), FROM_ENV.to_owned()),
+    ])
 }
 
 /// Monday 14 December 2026, a company with Sari who manages the integrations and Budi who does not.
@@ -177,6 +189,25 @@ fn pattern_matching() {
     assert!(!matches("", created));
 }
 
+#[test]
+fn an_event_that_a_newer_version_replaces_is_left_out_of_the_wide_patterns() {
+    let old = "hrms.payroll.cutoff_reopened.v1";
+    let new = "hrms.payroll.cutoff_reopened.v2";
+    // Nothing replaces the others, so they still match as they did.
+    assert!(matches("*", "hrms.payroll.cutoff_locked.v1"));
+    assert!(matches("hrms.payroll.*", "hrms.payroll.cutoff_locked.v1"));
+    // The old one is sent only to a pattern that says its name.
+    assert!(!matches("*", old));
+    assert!(!matches("hrms.payroll.*", old));
+    assert!(matches(old, old));
+    assert!(matches("*", new));
+    assert!(matches("hrms.payroll.*", new));
+    assert!(matches(new, new));
+    // A pattern that names it is still a pattern of the catalog.
+    assert_eq!(tidy(&owned(&[old])), Some(owned(&[old])));
+    assert_eq!(tidy(&owned(&["hrms.payroll.*"])), Some(owned(&["hrms.payroll.*"])));
+}
+
 fn owned(patterns: &[&str]) -> Vec<String> {
     patterns.iter().map(|pattern| (*pattern).to_owned()).collect()
 }
@@ -216,7 +247,12 @@ fn only_patterns_that_ask_for_an_event_are_kept() {
 fn what_patterns_send_away_is_named() {
     let all = coverage(&owned(&["*"]));
     assert_eq!(all.classes, vec!["financial", "operational", "personal"]);
-    assert_eq!(all.free_text, vec!["hrms.payroll.cutoff_reopened.v1"]);
+    // Everything and the whole domain no longer carry the old event with its text; naming it does.
+    assert!(all.free_text.is_empty());
+    assert_eq!(
+        coverage(&owned(&["hrms.payroll.cutoff_reopened.v1"])).free_text,
+        vec!["hrms.payroll.cutoff_reopened.v1"]
+    );
     assert_eq!(
         coverage(&owned(&["hrms.employee.*"])),
         Coverage {
@@ -224,62 +260,128 @@ fn what_patterns_send_away_is_named() {
             free_text: Vec::new(),
         }
     );
+    assert!(coverage(&owned(&["hrms.payroll.*"])).free_text.is_empty());
+}
+
+#[test]
+fn the_prefix_of_a_company_is_made_of_its_platform_id() {
+    use crate::domains::integrations::tenant_prefix;
+
+    assert_eq!(tenant_prefix("6f1c2a52-8d0e-4c1b-9a57-3e0d1b7a4c11"), OWN);
+    assert_eq!(tenant_prefix("6F1C2A52-8D0E-4C1B-9A57-3E0D1B7A4C11"), OWN);
+    assert_eq!(tenant_prefix("b2e49d7c-51f3-4a86-8c2d-70a1f5e9d322"), THEIRS);
+    // Capitals, digits and underscores only, one length, and nothing of a name or a slug.
+    for prefix in [OWN, THEIRS] {
+        assert_eq!(prefix.len(), "HRMS_INTEGRATION_".len() + 32 + 1);
+        assert!(
+            prefix
+                .bytes()
+                .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+        );
+    }
+    // Two ids that differ only where a hyphen was turned into an underscore, or the other way, are two prefixes.
+    assert_ne!(
+        tenant_prefix("00000000-0000-4000-8000-00000000000a"),
+        tenant_prefix("00000000-0000-4000-8000-00000000000b")
+    );
+    // What is not a platform id has no prefix, and so no variable.
+    for wrong in [
+        "",
+        "maju-jaya",
+        "6f1c2a528d0e4c1b9a573e0d1b7a4c11",
+        "6f1c2a52_8d0e_4c1b_9a57_3e0d1b7a4c11",
+        "zzzzzzzz-8d0e-4c1b-9a57-3e0d1b7a4c11",
+    ] {
+        assert_eq!(tenant_prefix(wrong), "", "{wrong}");
+    }
     assert_eq!(
-        coverage(&owned(&["hrms.payroll.*"])).free_text,
-        vec!["hrms.payroll.cutoff_reopened.v1"]
+        SecretRef::parse("env:HRMS_INTEGRATION__ERP", ""),
+        Err(SecretRefusal::EnvName)
     );
 }
 
 #[test]
-fn env_secret_must_start_with_the_integration_prefix() {
+fn env_secret_must_start_with_the_prefix_of_the_company() {
+    let mine = |name: &str| format!("env:{OWN}{name}");
     for name in [
-        "env:APP_KEY",
-        "env:HRMS_WEBHOOK_SECRET",
-        "env:HRMS_INTEGRATION_",
-        "env:HRMS_INTEGRATION_erp",
-        "env:HRMS_INTEGRATION_ERP=x",
-        "env:HRMS_INTEGRATION_ERP APP_KEY",
-        "env: HRMS_INTEGRATION_ERP",
-        "env:",
+        "env:APP_KEY".to_owned(),
+        "env:HRMS_WEBHOOK_SECRET".to_owned(),
+        // The old shape, with no company in it, and the shape of another company.
+        "env:HRMS_INTEGRATION_ERP".to_owned(),
+        format!("env:{THEIRS}ERP"),
+        format!("env:{THEIRS}"),
+        "env:HRMS_INTEGRATION_".to_owned(),
+        // Its own, and not well formed.
+        format!("env:{OWN}"),
+        mine("erp"),
+        mine("ERP=x"),
+        mine("ERP APP_KEY"),
+        format!("env: {OWN}ERP"),
+        // The token alone, or the prefix cut short, is not the prefix.
+        format!("env:{}ERP", OWN.trim_end_matches('_')),
+        format!("env:{}ERP", &OWN[..OWN.len() - 3]),
+        "env:".to_owned(),
     ] {
-        assert_eq!(SecretRef::parse(name), Err(SecretRefusal::EnvName), "{name}");
+        assert_eq!(SecretRef::parse(&name, OWN), Err(SecretRefusal::EnvName), "{name}");
     }
     assert_eq!(
-        SecretRef::parse(" env:HRMS_INTEGRATION_ERP "),
-        Ok(SecretRef::Env("HRMS_INTEGRATION_ERP".to_owned()))
+        SecretRef::parse(&format!(" {} ", mine("ERP")), OWN),
+        Ok(SecretRef::Env(format!("{OWN}ERP")))
     );
-    let long = format!("env:HRMS_INTEGRATION_{}", "A".repeat(100));
-    assert_eq!(SecretRef::parse(&long), Err(SecretRefusal::EnvName));
+    assert!(SecretRef::parse(&mine("ERP_2026"), OWN).is_ok());
+    // The same text is the other company's, and not ours, the other way round.
+    assert_eq!(
+        SecretRef::parse(&format!("env:{THEIRS}ERP"), THEIRS),
+        Ok(SecretRef::Env(format!("{THEIRS}ERP")))
+    );
+    assert_eq!(SecretRef::parse(&mine("ERP"), THEIRS), Err(SecretRefusal::EnvName));
+    let long = format!("env:{OWN}{}", "A".repeat(100));
+    assert_eq!(SecretRef::parse(&long, OWN), Err(SecretRefusal::EnvName));
 
     let value = |text: &'static str| move |_: &str| Some(text.to_owned());
-    let named = SecretRef::Env("HRMS_INTEGRATION_ERP".to_owned());
-    assert_eq!(named.resolve(|_| None), Err(SecretRefusal::EnvMissing));
+    let named = SecretRef::Env(format!("{OWN}ERP"));
+    assert_eq!(named.resolve(OWN, |_| None), Err(SecretRefusal::EnvMissing));
     assert_eq!(
-        named.resolve(value("12345678901234567890123")),
+        named.resolve(OWN, value("12345678901234567890123")),
         Err(SecretRefusal::Weak)
     );
     assert_eq!(
-        named.resolve(value(" 123456789012345678901234 ")),
+        named.resolve(OWN, value(" 123456789012345678901234 ")),
         Ok("123456789012345678901234".to_owned())
     );
-    // A row that names something else is not read, however it got there.
-    for name in ["APP_KEY", "HRMS_INTEGRATION_"] {
-        let other = SecretRef::Env(name.to_owned());
-        assert_eq!(other.resolve(value(SECRET)), Err(SecretRefusal::EnvName), "{name}");
+    // A row that names something else is not read, however it got there, and the process is not even asked.
+    for name in [
+        "APP_KEY".to_owned(),
+        "HRMS_INTEGRATION_".to_owned(),
+        "HRMS_INTEGRATION_ERP".to_owned(),
+        format!("{THEIRS}ERP"),
+        OWN.to_owned(),
+    ] {
+        let other = SecretRef::Env(name.clone());
+        let asked = std::cell::Cell::new(false);
+        let found = other.resolve(OWN, |_| {
+            asked.set(true);
+            Some(SECRET.to_owned())
+        });
+        assert_eq!(found, Err(SecretRefusal::EnvName), "{name}");
+        assert!(!asked.get(), "{name} was read");
     }
 }
 
 #[test]
 fn a_sealed_secret_has_24_characters_or_more() {
-    assert_eq!(SecretRef::parse(&"a".repeat(23)), Err(SecretRefusal::Weak));
-    assert_eq!(SecretRef::parse(""), Err(SecretRefusal::Weak));
+    assert_eq!(SecretRef::parse(&"a".repeat(23), OWN), Err(SecretRefusal::Weak));
+    assert_eq!(SecretRef::parse("", OWN), Err(SecretRefusal::Weak));
     let padded = format!("  {}  ", "a".repeat(24));
-    assert_eq!(SecretRef::parse(&padded), Ok(SecretRef::Sealed("a".repeat(24))));
-    assert!(SecretRef::parse(&"a".repeat(200)).is_ok());
-    assert_eq!(SecretRef::parse(&"a".repeat(201)), Err(SecretRefusal::Weak));
-    assert_eq!(SecretRef::Sealed("a".repeat(30)).resolve(|_| None), Ok("a".repeat(30)));
+    assert_eq!(SecretRef::parse(&padded, OWN), Ok(SecretRef::Sealed("a".repeat(24))));
+    assert!(SecretRef::parse(&"a".repeat(200), OWN).is_ok());
+    assert_eq!(SecretRef::parse(&"a".repeat(201), OWN), Err(SecretRefusal::Weak));
     assert_eq!(
-        SecretRef::Sealed("a".repeat(23)).resolve(|_| None),
+        SecretRef::Sealed("a".repeat(30)).resolve(OWN, |_| None),
+        Ok("a".repeat(30))
+    );
+    assert_eq!(
+        SecretRef::Sealed("a".repeat(23)).resolve(OWN, |_| None),
         Err(SecretRefusal::Weak)
     );
 }
@@ -306,11 +408,14 @@ async fn a_variable_is_checked_when_it_is_saved(app: Application) {
     office(&app).await;
 
     for (secret, refusal) in [
-        ("env:APP_KEY", SecretRefusal::EnvName),
-        ("env:HRMS_INTEGRATION_KOSONG", SecretRefusal::EnvMissing),
-        ("pendek", SecretRefusal::Weak),
+        ("env:APP_KEY".to_owned(), SecretRefusal::EnvName),
+        (format!("env:{OWN}KOSONG"), SecretRefusal::EnvMissing),
+        // Another company's variable, which is set and long enough, and the old name, which is too.
+        (format!("env:{THEIRS}ERP"), SecretRefusal::EnvName),
+        ("env:HRMS_INTEGRATION_ERP".to_owned(), SecretRefusal::EnvName),
+        ("pendek".to_owned(), SecretRefusal::Weak),
     ] {
-        let refused = register_as("sub-sari", false, draft(URL_A, &["hrms.employee.*"], secret)).await;
+        let refused = register_as("sub-sari", false, draft(URL_A, &["hrms.employee.*"], &secret)).await;
         assert_eq!(
             refused.unwrap_err(),
             SubscriptionRefusal::BadSecret(refusal),
@@ -322,12 +427,12 @@ async fn a_variable_is_checked_when_it_is_saved(app: Application) {
     let made = register_as(
         "sub-sari",
         false,
-        draft(URL_A, &["hrms.employee.*"], "env:HRMS_INTEGRATION_ERP"),
+        draft(URL_A, &["hrms.employee.*"], &format!("env:{OWN}ERP")),
     )
     .await
     .expect("registered");
     assert_eq!(made.secret_kind, "env");
-    assert_eq!(made.secret_reference.as_deref(), Some("env:HRMS_INTEGRATION_ERP"));
+    assert_eq!(made.secret_reference, Some(format!("env:{OWN}ERP")));
 }
 
 #[laravel::test(app = create)]
@@ -339,7 +444,7 @@ async fn a_sealed_secret_is_never_read_back_to_a_page(app: Application) {
 
     assert_eq!((made.secret_kind.as_str(), &made.secret_reference), ("sealed", &None));
     for subscription in listed().await {
-        let page = serde_json::to_string(&SubscriptionView::from(&subscription)).unwrap();
+        let page = serde_json::to_string(&SubscriptionView::of(&subscription, OWN)).unwrap();
         let shown = format!("{page} {subscription:?}");
         assert!(!shown.contains(SECRET) && !shown.contains(OTHER_SECRET), "{shown}");
     }
@@ -538,8 +643,8 @@ async fn every_change_is_audited_without_secret_or_address_path(app: Application
     switch(made.id, false).await.expect("still off");
     assert!(switch(made.id, true).await.expect("on").active);
     switch(made.id, true).await.expect("still on");
-    let rotated = rotate(made.id, "env:HRMS_INTEGRATION_ERP").await.expect("rotated");
-    assert_eq!(rotated.secret_reference.as_deref(), Some("env:HRMS_INTEGRATION_ERP"));
+    let rotated = rotate(made.id, &format!("env:{OWN}ERP")).await.expect("rotated");
+    assert_eq!(rotated.secret_reference, Some(format!("env:{OWN}ERP")));
     assert!(rotated.rotated_at.is_some());
     let weak = rotate(made.id, "pendek").await;
     assert_eq!(weak.unwrap_err(), SubscriptionRefusal::BadSecret(SecretRefusal::Weak));

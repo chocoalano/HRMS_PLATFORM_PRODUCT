@@ -64,7 +64,13 @@ const fn field(name: &'static str, kind: FieldKind, class: Sensitivity, nullable
     }
 }
 
-pub const DEFAULT_MAX_ROWS: usize = 50_000;
+/// The most rows one reading of a dataset, one run of a report and one export may hold. More is refused,
+/// never cut short: a report that drops rows without saying so is not what it says it is. This is the
+/// only place the number is written; `TOO_MANY_ROWS` says it in words and a test keeps them together.
+pub const ROW_LIMIT: usize = 100_000;
+
+/// What a person is told when a result is over `ROW_LIMIT`. It names no dataset, no field and no row.
+pub const TOO_MANY_ROWS: &str = "Hasilnya lebih dari 100.000 baris: persempit filter atau periode.";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DatasetSpec {
@@ -157,7 +163,7 @@ pub const EMPLOYEES_ROSTER: DatasetSpec = DatasetSpec {
     grain: "satu baris per karyawan",
     fields: &ROSTER_FIELDS,
     floor: Audience::Own,
-    max_rows: DEFAULT_MAX_ROWS,
+    max_rows: ROW_LIMIT,
 };
 
 /// The changes of employment that took effect in the period.
@@ -166,7 +172,7 @@ pub const EMPLOYEES_MOVEMENTS: DatasetSpec = DatasetSpec {
     grain: "satu baris per perubahan kepegawaian yang berlaku",
     fields: &MOVEMENT_FIELDS,
     floor: Audience::Own,
-    max_rows: DEFAULT_MAX_ROWS,
+    max_rows: ROW_LIMIT,
 };
 
 /// Who a row is of, and where they work: the start of every dataset that has a person as its grain.
@@ -223,7 +229,7 @@ pub const ATTENDANCE_MONTHLY: DatasetSpec = DatasetSpec {
     grain: "satu baris per karyawan per bulan",
     fields: &ATTENDANCE_FIELDS,
     floor: Audience::Own,
-    max_rows: DEFAULT_MAX_ROWS,
+    max_rows: ROW_LIMIT,
 };
 
 /// What is left of each kind of leave, of those who work here on the last day of the period.
@@ -232,7 +238,7 @@ pub const LEAVE_BALANCES: DatasetSpec = DatasetSpec {
     grain: "satu baris per karyawan per jenis cuti",
     fields: &LEAVE_BALANCE_FIELDS,
     floor: Audience::Own,
-    max_rows: DEFAULT_MAX_ROWS,
+    max_rows: ROW_LIMIT,
 };
 
 /// The requests that touch the period, without what was said in them and without their attachment.
@@ -241,7 +247,7 @@ pub const LEAVE_REQUESTS: DatasetSpec = DatasetSpec {
     grain: "satu baris per pengajuan cuti",
     fields: &LEAVE_REQUEST_FIELDS,
     floor: Audience::Own,
-    max_rows: DEFAULT_MAX_ROWS,
+    max_rows: ROW_LIMIT,
 };
 
 /// The overtime that was approved and worked, in minutes. What it is paid is payroll's to say.
@@ -250,7 +256,7 @@ pub const OVERTIME_MONTHLY: DatasetSpec = DatasetSpec {
     grain: "satu baris per karyawan per bulan",
     fields: &OVERTIME_FIELDS,
     floor: Audience::Own,
-    max_rows: DEFAULT_MAX_ROWS,
+    max_rows: ROW_LIMIT,
 };
 
 const PAYROLL_PERIOD_FIELDS: [FieldSpec; 11] = [
@@ -354,7 +360,7 @@ pub const PAYROLL_PERIODS: DatasetSpec = DatasetSpec {
     grain: "satu baris per periode payroll yang terkunci",
     fields: &PAYROLL_PERIOD_FIELDS,
     floor: Audience::Company,
-    max_rows: DEFAULT_MAX_ROWS,
+    max_rows: ROW_LIMIT,
 };
 
 /// What each person was paid in each locked period, as sums of the snapshot's lines. Base pay is not
@@ -364,7 +370,7 @@ pub const PAYROLL_PEOPLE: DatasetSpec = DatasetSpec {
     grain: "satu baris per karyawan per periode payroll yang terkunci",
     fields: &PAYROLL_PERSON_FIELDS,
     floor: Audience::Company,
-    max_rows: DEFAULT_MAX_ROWS,
+    max_rows: ROW_LIMIT,
 };
 
 /// The requisitions that were opened. No employee is its grain, so it is the company's alone.
@@ -373,7 +379,7 @@ pub const ATS_REQUISITIONS: DatasetSpec = DatasetSpec {
     grain: "satu baris per permintaan tenaga kerja yang dibuka",
     fields: &ATS_REQUISITION_FIELDS,
     floor: Audience::Company,
-    max_rows: DEFAULT_MAX_ROWS,
+    max_rows: ROW_LIMIT,
 };
 
 /// Where applications stood, with no candidate named, counted or reached.
@@ -382,7 +388,7 @@ pub const ATS_PIPELINE: DatasetSpec = DatasetSpec {
     grain: "satu baris per lamaran per tahap yang dilalui",
     fields: &ATS_PIPELINE_FIELDS,
     floor: Audience::Company,
-    max_rows: DEFAULT_MAX_ROWS,
+    max_rows: ROW_LIMIT,
 };
 
 /// Where each person's goals stand in each cycle that began.
@@ -391,7 +397,7 @@ pub const PERFORMANCE_GOALS: DatasetSpec = DatasetSpec {
     grain: "satu baris per peserta per siklus",
     fields: &PERFORMANCE_GOAL_FIELDS,
     floor: Audience::Own,
-    max_rows: DEFAULT_MAX_ROWS,
+    max_rows: ROW_LIMIT,
 };
 
 /// How many reviews were asked about each person, and how many were sent; not what they say.
@@ -400,7 +406,7 @@ pub const PERFORMANCE_REVIEWS: DatasetSpec = DatasetSpec {
     grain: "satu baris per orang yang dinilai per siklus",
     fields: &PERFORMANCE_REVIEW_FIELDS,
     floor: Audience::Own,
-    max_rows: DEFAULT_MAX_ROWS,
+    max_rows: ROW_LIMIT,
 };
 
 /// The scores of cycles that were published, and of no other.
@@ -409,7 +415,7 @@ pub const PERFORMANCE_RESULTS: DatasetSpec = DatasetSpec {
     grain: "satu baris per karyawan per siklus yang sudah terbit",
     fields: &PERFORMANCE_RESULT_FIELDS,
     floor: Audience::Own,
-    max_rows: DEFAULT_MAX_ROWS,
+    max_rows: ROW_LIMIT,
 };
 
 /// The latest round of each course each person was given.
@@ -418,7 +424,7 @@ pub const LMS_ENROLLMENTS: DatasetSpec = DatasetSpec {
     grain: "satu baris per karyawan per kursus",
     fields: &LMS_ENROLLMENT_FIELDS,
     floor: Audience::Own,
-    max_rows: DEFAULT_MAX_ROWS,
+    max_rows: ROW_LIMIT,
 };
 
 const DATASETS: [DatasetSpec; 14] = [
@@ -507,7 +513,7 @@ impl Row {
 }
 
 /// The days a reading covers, both included.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Period {
     pub from: Date,
     pub to: Date,

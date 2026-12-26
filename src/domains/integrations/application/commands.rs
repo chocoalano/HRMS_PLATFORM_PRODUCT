@@ -1,5 +1,6 @@
 //! What a person asks of the integrations.
 
+use crate::domains::integrations::domain::incident::{Reference, Severity};
 use crate::domains::integrations::domain::{ReaderProvider, SandboxReading};
 
 /// The accounting endpoint as the page sends it. No secret keeps the one already saved.
@@ -62,4 +63,12 @@ pub struct Incoming<'a> {
     pub timestamp: &'a str,
     pub signature: &'a str,
     pub content: &'a [u8],
+}
+
+/// An incident as a person opens it.
+#[derive(Clone, Debug)]
+pub struct IncidentDraft {
+    pub severity: Severity,
+    pub title: String,
+    pub reference: Option<Reference>,
 }

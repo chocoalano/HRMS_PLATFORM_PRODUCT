@@ -2,15 +2,16 @@
 
 use laravel::time::Timestamp;
 
+use super::incident::{Incident, NewIncident, Severity, Targets};
+use super::reconciliation::{NewRun, Run};
+use super::retention::Cutoffs;
 use super::secret_ref::SecretRef;
 use super::subscription::{NewSubscription, Signing, Subscription};
 use super::{
     Delivery, DeliveryStatus, Endpoint, Outgoing, ReaderProvider, ReaderSettings, ReaderTarget, SandboxReading, Target,
 };
+use super::{Held, NewWebhook, Tried, WebhookDelivery};
 use super::{InboxEvent, NewInbox};
-use super::reconciliation::{NewRun, Run};
-use super::webhook_delivery::Held;
-use super::{NewWebhook, Tried, WebhookDelivery};
 use crate::shared::tenancy::TenantScope;
 
 pub trait EndpointRepository: Send + Sync {
@@ -83,6 +84,7 @@ pub trait DeliveryRepository: Send + Sync {
         id: u64,
         now: Timestamp,
         status: i32,
+        latency_ms: Option<i32>,
     ) -> impl Future<Output = laravel::Result<()>> + Send;
 
     /// Leaves the delivery waiting for another try at `at`. `false`, and nothing written, when it was
@@ -93,6 +95,7 @@ pub trait DeliveryRepository: Send + Sync {
         id: u64,
         at: Timestamp,
         status: Option<i32>,
+        latency_ms: Option<i32>,
         error: &str,
     ) -> impl Future<Output = laravel::Result<bool>> + Send;
 
@@ -104,6 +107,7 @@ pub trait DeliveryRepository: Send + Sync {
         id: u64,
         now: Timestamp,
         status: Option<i32>,
+        latency_ms: Option<i32>,
         error: &str,
     ) -> impl Future<Output = laravel::Result<bool>> + Send;
 
@@ -365,4 +369,100 @@ pub trait InboxRepository: Send + Sync {
         now: Timestamp,
         error: &str,
     ) -> impl Future<Output = laravel::Result<bool>> + Send;
+}
+
+pub trait IncidentRepository: Send + Sync {
+    /// Writes down an incident. Its id.
+    fn add(&self, scope: TenantScope, new: &NewIncident) -> impl Future<Output = laravel::Result<u64>> + Send;
+
+    fn find(&self, scope: TenantScope, id: u64) -> impl Future<Output = laravel::Result<Option<Incident>>> + Send;
+
+    /// The newest first.
+    fn recent(&self, scope: TenantScope, limit: u64) -> impl Future<Output = laravel::Result<Vec<Incident>>> + Send;
+
+    /// Those not resolved, the oldest first.
+    fn unresolved(&self, scope: TenantScope) -> impl Future<Output = laravel::Result<Vec<Incident>>> + Send;
+
+    /// The incident the system opened under the key that is not resolved yet.
+    fn automatic(
+        &self,
+        scope: TenantScope,
+        key: &str,
+    ) -> impl Future<Output = laravel::Result<Option<Incident>>> + Send;
+
+    /// The three ways an incident moves on. Each is written only while the incident is in a state it
+    /// may be moved on from, and says whether it was. The first to take it up is its response.
+    fn acknowledge(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        by_sub: &str,
+        now: Timestamp,
+    ) -> impl Future<Output = laravel::Result<bool>> + Send;
+
+    fn mitigate(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        by_sub: &str,
+        note: &str,
+        now: Timestamp,
+    ) -> impl Future<Output = laravel::Result<bool>> + Send;
+
+    fn resolve(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        by_sub: &str,
+        note: &str,
+        now: Timestamp,
+    ) -> impl Future<Output = laravel::Result<bool>> + Send;
+
+    /// The targets agreed for a severity, empty when there are none.
+    fn targets(&self, scope: TenantScope, severity: Severity) -> impl Future<Output = laravel::Result<Targets>> + Send;
+
+    fn set_targets(
+        &self,
+        scope: TenantScope,
+        severity: Severity,
+        targets: &Targets,
+    ) -> impl Future<Output = laravel::Result<()>> + Send;
+}
+
+/// Lets go of what is over and old, in the tenant in scope. A row that waits for something is not
+/// among them, and neither is anything of the audit trail.
+pub trait RetentionRepository: Send + Sync {
+    /// Deliveries the receiver accepted, and those a person set aside, kept longer than the cutoffs say.
+    fn purge_webhook_deliveries(
+        &self,
+        scope: TenantScope,
+        cutoffs: &Cutoffs,
+    ) -> impl Future<Output = laravel::Result<u64>> + Send;
+
+    /// Events that were processed, and those a person set aside.
+    fn purge_inbox_events(
+        &self,
+        scope: TenantScope,
+        cutoffs: &Cutoffs,
+    ) -> impl Future<Output = laravel::Result<u64>> + Send;
+
+    /// The notes of what was set aside, except for the outbox, whose note is its only mark.
+    fn purge_dead_letter_actions(
+        &self,
+        scope: TenantScope,
+        cutoffs: &Cutoffs,
+    ) -> impl Future<Output = laravel::Result<u64>> + Send;
+
+    fn purge_reconciliation_runs(
+        &self,
+        scope: TenantScope,
+        cutoffs: &Cutoffs,
+    ) -> impl Future<Output = laravel::Result<u64>> + Send;
+
+    /// Incidents that are resolved; their service level targets stay.
+    fn purge_resolved_incidents(
+        &self,
+        scope: TenantScope,
+        cutoffs: &Cutoffs,
+    ) -> impl Future<Output = laravel::Result<u64>> + Send;
 }

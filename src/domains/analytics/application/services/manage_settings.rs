@@ -4,9 +4,9 @@ use serde_json::json;
 
 use crate::domains::analytics::application::ports::Holders;
 use crate::domains::analytics::application::ports::{Journal, Ports};
-use crate::domains::analytics::domain::anomaly::{AnomalyRefusal, Thresholds};
+use crate::domains::analytics::domain::anomaly::AnomalyRefusal;
 use crate::domains::analytics::domain::repositories::SettingsRepository;
-use crate::domains::analytics::domain::{AnalyticsRefusal, AuditAction, AuditEntry, Settings};
+use crate::domains::analytics::domain::{AccessWatch, AnalyticsRefusal, AuditAction, AuditEntry, Settings};
 use crate::shared::auth::User;
 use crate::shared::auth::access::permission;
 use crate::shared::tenancy::{Tenant, TenantScope};
@@ -48,18 +48,19 @@ pub async fn save(
     .await
 }
 
-/// The numbers of the anomaly rules the tenant set, each within its limits.
-pub async fn thresholds(ports: &impl Ports, scope: TenantScope) -> laravel::Result<Thresholds> {
-    ports.settings().thresholds(scope).await
+/// What the tenant set for watching access: the numbers of the anomaly rules, each within its limits, and
+/// the working day an export is judged by.
+pub async fn watch(ports: &impl Ports, scope: TenantScope) -> laravel::Result<AccessWatch> {
+    ports.settings().watch(scope).await
 }
 
-/// Saves the numbers of the anomaly rules. Whoever manages analytics may; the trail names what changed,
+/// Saves what is set for watching access. Whoever manages analytics may; the trail names what changed,
 /// not what it changed to, and the same numbers again write nothing.
-pub async fn save_thresholds(
+pub async fn save_watch(
     ports: &impl Ports,
     tenant: &Tenant,
     actor: &User,
-    wanted: Thresholds,
+    wanted: AccessWatch,
 ) -> laravel::Result<Result<(), AnomalyRefusal>> {
     if !ports
         .holders()
@@ -75,13 +76,13 @@ pub async fn save_thresholds(
     let scope = TenantScope::of(tenant);
 
     laravel::db::transaction(async |_| {
-        let before = ports.settings().thresholds(scope).await?;
+        let before = ports.settings().watch(scope).await?;
         let changed = before.changed(&wanted);
         if changed.is_empty() {
             return Ok(Ok(()));
         }
 
-        ports.settings().save_thresholds(scope, &wanted).await?;
+        ports.settings().save_watch(scope, &wanted).await?;
         let entry = AuditEntry {
             action: AuditAction::SettingsSaved,
             subject: "analytics:settings".to_owned(),

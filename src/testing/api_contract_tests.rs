@@ -24,7 +24,7 @@ fn unnamed(path: &str) -> String {
     out
 }
 
-fn routed() -> Vec<String> {
+fn routed(shape: fn(&str) -> String) -> Vec<String> {
     let mut routed = Vec::new();
     for method in METHODS {
         for call in ROUTES.split(&format!("route.{method}(")).skip(1) {
@@ -34,35 +34,79 @@ fn routed() -> Vec<String> {
                 assert!(path.starts_with("/iclock/"), "not an API path: {path}");
                 path.trim_end_matches(".aspx")
             });
-            routed.push(format!("{method} {}", unnamed(path)));
+            routed.push(format!("{method} {}", shape(path)));
         }
     }
 
     routed
 }
 
-fn documented() -> Vec<String> {
-    let mut documented = Vec::new();
+fn named(path: &str) -> String {
+    path.to_owned()
+}
+
+/// What the contract writes, with the operations marked `x-routed: false` left out: a draft nothing serves.
+fn documented(shape: fn(&str) -> String) -> Vec<String> {
+    let mut documented: Vec<(String, bool)> = Vec::new();
     let mut path = String::new();
     for line in CONTRACT.lines() {
-        if let Some(named) = line.strip_prefix("    /").and_then(|line| line.strip_suffix(':')) {
-            path = unnamed(&format!("/{named}"));
+        if let Some(address) = line.strip_prefix("    /").and_then(|line| line.strip_suffix(':')) {
+            path = shape(&format!("/{address}"));
         } else if let Some(method) = line.strip_prefix("        ").and_then(|line| line.strip_suffix(':'))
             && METHODS.contains(&method)
         {
-            documented.push(format!("{method} {path}"));
+            documented.push((format!("{method} {path}"), true));
+        } else if line.trim() == "x-routed: false"
+            && let Some(last) = documented.last_mut()
+        {
+            last.1 = false;
         }
     }
 
     documented
+        .into_iter()
+        .filter(|(_, served)| *served)
+        .map(|(call, _)| call)
+        .collect()
 }
 
 #[test]
 fn every_routed_call_is_in_the_contract() {
-    let routed = routed();
-    let documented = documented();
+    let routed = routed(unnamed);
+    let documented = documented(unnamed);
     assert!(routed.len() >= 40, "read too few: {routed:?}");
 
     let missing: Vec<&String> = routed.iter().filter(|one| !documented.contains(one)).collect();
     assert!(missing.is_empty(), "not in openapi_hrms_core.yaml: {missing:#?}");
+}
+
+/// The parameters of an address are called in the contract what the router calls them, so that whoever
+/// builds against one finds the other.
+#[test]
+fn every_routed_call_names_its_parameters_as_the_contract_does() {
+    let documented = documented(named);
+    let unlike: Vec<String> = routed(named)
+        .into_iter()
+        .filter(|one| !documented.contains(one))
+        .collect();
+
+    assert!(
+        unlike.is_empty(),
+        "named otherwise in openapi_hrms_core.yaml: {unlike:#?}"
+    );
+}
+
+/// What the contract promises, the router serves: an operation nothing serves says `x-routed: false`.
+#[test]
+fn every_documented_operation_is_routed() {
+    let routed = routed(unnamed);
+    let promised: Vec<String> = documented(unnamed)
+        .into_iter()
+        .filter(|one| !routed.contains(one))
+        .collect();
+
+    assert!(
+        promised.is_empty(),
+        "in openapi_hrms_core.yaml, and not routed: {promised:#?}"
+    );
 }

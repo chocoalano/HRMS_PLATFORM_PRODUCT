@@ -14,7 +14,6 @@ use serde_json::{Value, json};
 use super::audience_tests::user;
 use super::trail_tests::{AUDITOR, KEEPER, OUTSIDER, at, other_tenant, row, staff};
 use crate::domains::analytics::application::ports::{Journal, Ports};
-use crate::domains::analytics::delivery::http::responses::audit_status;
 use crate::domains::analytics::domain::governance::{
     AuditRefusal, Correction, CorrectionKind, DisposableReport, Hold, HoldScope, MAX_RETENTION_YEARS,
     MIN_RETENTION_YEARS, NewHold,
@@ -1146,20 +1145,6 @@ async fn viewer_without_audit_manage_or_view_gets_403_from_the_keeping_too(app: 
     .await;
     assert_eq!(kept.unwrap_err(), AuditRefusal::NotAllowed);
     assert_eq!(everything().await.len(), before);
-
-    // How each refusal reaches a client.
-    assert_eq!(audit_status(AuditRefusal::NotAllowed), (403, "forbidden"));
-    assert_eq!(audit_status(AuditRefusal::NotFound), (404, "not_found"));
-    assert_eq!(audit_status(AuditRefusal::AlreadyReleased), (409, "already_released"));
-    for refusal in [
-        AuditRefusal::ReasonRequired,
-        AuditRefusal::ReasonTooLong,
-        AuditRefusal::RetentionTooShort,
-        AuditRefusal::RetentionTooLong,
-        AuditRefusal::BadScope,
-    ] {
-        assert_eq!(audit_status(refusal), (422, "validation_failed"), "{refusal:?}");
-    }
 }
 
 /// The use case already refuses a floor under five years; the table refuses it too, for whoever

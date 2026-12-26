@@ -60,7 +60,13 @@ impl ReconciliationRepository for PostgresReconciliationRepository {
         Ok(rows.into_iter().map(Run::from).collect())
     }
 
-    async fn begin_redelivery(&self, scope: TenantScope, id: u64, by_sub: &str, now: Timestamp) -> laravel::Result<bool> {
+    async fn begin_redelivery(
+        &self,
+        scope: TenantScope,
+        id: u64,
+        by_sub: &str,
+        now: Timestamp,
+    ) -> laravel::Result<bool> {
         let untaken = mine(scope, id) & Row::redelivered_at.is_null();
         let taken = update!(Row::query().filter(untaken) {
             redelivered_at: Some(now),
