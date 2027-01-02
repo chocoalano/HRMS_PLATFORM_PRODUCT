@@ -174,3 +174,22 @@ describe('controls', () => {
         expect(entries('shared/components/ui')).not.toContain('native-select');
     });
 });
+
+describe('product name', () => {
+    /** What a person reads: the code without comments. The product's name comes from `APP_NAME` (`appName`). */
+    const withoutComments = (code: string) =>
+        code
+            .replace(/<!--[\s\S]*?-->/g, '')
+            .replace(/\/\*[\s\S]*?\*\//g, '')
+            .replace(/^\s*\/\/.*$/gm, '');
+
+    it('writes it in no text a person reads', () => {
+        const named = files
+            .filter((file) => !file.path.startsWith('shared/components/ui/'))
+            .filter((file) => /\bHRMS\b/.test(withoutComments(file.code)))
+            .map((file) => file.path);
+
+        expect(files.length).toBeGreaterThan(0);
+        expect(named).toEqual([]);
+    });
+});

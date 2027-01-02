@@ -40,7 +40,7 @@ vi.mock('@inertiajs/vue3', async () => {
         }),
         router: { reload: vi.fn(), get: vi.fn(), post: vi.fn() },
         usePage: () => ({
-            props: { appName: 'HRMS', errors: inertia.errors, auth: { can: inertia.can } },
+            props: { appName: 'Acme', errors: inertia.errors, auth: { can: inertia.can } },
             flash: {},
         }),
         useForm: (initial: Record<string, unknown>) =>
@@ -329,7 +329,7 @@ describe('the reconciliation', () => {
         const page = await render(Reconciliation, { ...props, runs: [run()], selected: detail() });
 
         expect(page.text).toContain('Kurang di penerima');
-        expect(page.text).toContain('Tak dikenal di HRMS');
+        expect(page.text).toContain('Tak dikenal di Acme');
         expect(page.text).toContain('Cocok di kedua pihak');
     });
 

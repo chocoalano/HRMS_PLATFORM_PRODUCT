@@ -16,6 +16,9 @@ import LoadingRows from '../../components/LoadingRows.vue';
 import ReconciliationResult from '../../components/ReconciliationResult.vue';
 import ReconciliationUpload from '../../components/ReconciliationUpload.vue';
 import type { ReconciliationDetail, ReconciliationLimits, ReconciliationRun, SubscriptionChoice } from '../../types';
+import { useAppName } from '@/shared/composables/useAppName';
+
+const { appName } = useAppName();
 
 defineProps<{
     tenant: string;
@@ -46,7 +49,7 @@ const guide = {
         {
             target: 'hasil',
             title: 'Hasil',
-            text: 'Tiga kelompok: kurang di penerima, tak dikenal di HRMS, dan cocok di kedua pihak.',
+            text: `Tiga kelompok: kurang di penerima, tak dikenal di ${appName.value}, dan cocok di kedua pihak.`,
         },
         {
             target: 'riwayat',
@@ -57,7 +60,7 @@ const guide = {
     steps: [
         'Minta penerima mengekspor ID event yang sudah diterimanya pada rentang hari yang sama, sebagai berkas satu kolom.',
         'Pilih langganan dan hari, unggah daftarnya, lalu periksa. Berkas hanya dibaca dan dibandingkan, tidak disimpan.',
-        'Kurang di penerima dapat dikirim ulang sekali; ID yang tak dikenal di HRMS hanya dilaporkan dan tidak diubah.',
+        `Kurang di penerima dapat dikirim ulang sekali; ID yang tak dikenal di ${appName.value} hanya dilaporkan dan tidak diubah.`,
         'Pemeriksaan internal membuat pengiriman yang seharusnya ada tetapi tidak pernah dibuat; aman diulang.',
     ],
 };
@@ -69,7 +72,7 @@ const kindLabels = { internal: 'Internal', list: 'Dengan daftar' } as const;
     <PageHeader
         :guide="guide"
         title="Rekonsiliasi event"
-        description="Cocokkan event yang HRMS kirim dengan yang diterima penerima, berdasarkan ID event."
+        :description="`Cocokkan event yang ${appName} kirim dengan yang diterima penerima, berdasarkan ID event.`"
     />
 
     <Notice v-if="!allowed" tone="warning">Anda tidak punya izin mengelola integrasi di organisasi ini.</Notice>

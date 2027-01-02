@@ -118,7 +118,7 @@ pub fn read_rows(bytes: &[u8], file_name: &str) -> Result<Vec<SheetRow>, SheetEr
     match extension.as_deref() {
         Some("xlsx") => workbook_rows(bytes),
         Some("csv") => csv_rows(bytes),
-        _ => Err(SheetError("File harus berformat .xlsx atau .csv.".to_owned())),
+        _ => Err(SheetError("Berkas harus berformat .xlsx atau .csv.".to_owned())),
     }
 }
 
@@ -297,7 +297,7 @@ fn xls_table(bytes: &[u8], limit: usize) -> Option<Vec<TableRow>> {
 }
 
 fn text_table(bytes: &[u8], limit: usize) -> Result<Vec<TableRow>, SheetError> {
-    let unreadable = || SheetError("File teks tidak dapat dibaca. Simpan dengan enkode UTF-8.".to_owned());
+    let unreadable = || SheetError("Berkas teks tidak dapat dibaca. Simpan dengan enkode UTF-8.".to_owned());
     let bytes = bytes.strip_prefix("\u{FEFF}".as_bytes()).unwrap_or(bytes);
     let header = bytes
         .split(|byte| *byte == b'\n')
@@ -356,7 +356,7 @@ fn table_cell(cell: &Data) -> TableCell {
 
 fn unreadable_workbook() -> SheetError {
     SheetError(
-        "File .xlsx tidak dapat dibaca. Simpan ulang sebagai buku kerja Excel (.xlsx) lalu coba lagi.".to_owned(),
+        "Berkas .xlsx tidak dapat dibaca. Simpan ulang sebagai buku kerja Excel (.xlsx) lalu coba lagi.".to_owned(),
     )
 }
 
@@ -385,8 +385,8 @@ fn csv_rows(bytes: &[u8]) -> Result<Vec<SheetRow>, SheetError> {
     let mut breaks_in_cells = 0;
     for record in reader.records() {
         let record = record.map_err(|error| match error.kind() {
-            csv::ErrorKind::Utf8 { .. } => SheetError("File .csv harus disimpan dengan enkode UTF-8.".to_owned()),
-            _ => SheetError("File .csv tidak dapat dibaca.".to_owned()),
+            csv::ErrorKind::Utf8 { .. } => SheetError("Berkas .csv harus disimpan dengan enkode UTF-8.".to_owned()),
+            _ => SheetError("Berkas .csv tidak dapat dibaca.".to_owned()),
         })?;
         let number = first_line(bytes, record.position()).saturating_sub(breaks_in_cells);
         breaks_in_cells += record.iter().map(|cell| cell.matches('\n').count()).sum::<usize>();

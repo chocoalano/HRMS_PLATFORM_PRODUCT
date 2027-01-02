@@ -100,6 +100,22 @@ async fn a_notice_is_emailed_once(app: Application) {
     assert!(kept.sent_at.is_some());
 }
 
+#[laravel::test(app = common::renamed)]
+async fn the_link_in_the_email_names_the_application_as_configured(app: Application) {
+    let platform = platform();
+    let _web = platform.serve();
+    budi(&app, &platform).await;
+    let mail = mail::fake();
+
+    tell("sub-budi", "approval:1:1", "Cuti Andi", "/approvals").await;
+    send(&app).await;
+
+    mail.assert_sent_where::<NotificationEmail>(|sent| {
+        sent.html()
+            .is_some_and(|html| html.contains("Buka di Acme") && !html.contains("HRMS"))
+    });
+}
+
 /// Lets another run send everything else the moment this one has sent its first, as happens when a
 /// batch outlasts the lock that keeps one sender at a time.
 fn another_run_sends_the_rest() {

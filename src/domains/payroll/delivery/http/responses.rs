@@ -568,8 +568,8 @@ impl From<&WithholdingRow> for WithholdingRowView {
 
 /// One row of the yearly file of withholding data, in the order of its columns, for a person whose
 /// year is settled. Text that a spreadsheet would read as a formula is made harmless.
-pub fn withholding_cells(year: i32, row: &WithholdingRow) -> Option<Vec<String>> {
-    use crate::domains::statutory::SLIP_NOTE;
+pub fn withholding_cells(year: i32, row: &WithholdingRow, app: &str) -> Option<Vec<String>> {
+    use crate::domains::statutory::slip_note;
     use crate::shared::files::spreadsheet::safe_cell;
 
     let slip = row.slip.as_ref()?;
@@ -582,7 +582,7 @@ pub fn withholding_cells(year: i32, row: &WithholdingRow) -> Option<Vec<String>>
         safe_cell(&slip.status),
     ];
     cells.extend(slip.figures().map(|figure| figure.to_string()));
-    cells.push(SLIP_NOTE.to_owned());
+    cells.push(slip_note(app));
 
     Some(cells)
 }
@@ -590,7 +590,7 @@ pub fn withholding_cells(year: i32, row: &WithholdingRow) -> Option<Vec<String>>
 /// The columns of the sheet DATA of the DJP template for the withholding slip of employees (BPA1,
 /// the Excel-to-XML converter updated 7 November 2024), in its order; then the columns that are
 /// only here, to tell the rows apart and what to check. The last four are not in the template and
-/// are taken out before it is filled.
+/// are taken out before it is filled. `{app}` stands for the application's name: see [`bpa1_columns`].
 pub const BPA1_COLUMNS: [&str; 31] = [
     "Pemberi Kerja Selanjutnya",
     "Masa Pajak Awal",
@@ -621,17 +621,20 @@ pub const BPA1_COLUMNS: [&str; 31] = [
     "Tanggal Pemotongan",
     "(Bukan kolom templat) Nomor karyawan",
     "(Bukan kolom templat) Nama",
-    "(Bukan kolom templat) PPh 21 yang dipotong menurut HRMS",
+    "(Bukan kolom templat) PPh 21 yang dipotong menurut {app}",
     "(Bukan kolom templat) Yang harus diperiksa",
 ];
 
-/// Said in every row of the file, so that it cannot be taken for what it is not.
-pub const BPA1_NOTE: &str = "Data bantu dari HRMS. Bukan bukti potong dan bukan dokumen DJP.";
+/// The header of the file, with the application's name in the one column that names it.
+pub fn bpa1_columns(app: &str) -> Vec<String> {
+    BPA1_COLUMNS.map(|column| column.replace("{app}", app)).to_vec()
+}
 
-/// One row of the data for the BPA1 template, for a person whose year is settled. What HRMS cannot
-/// know is left empty and named in the last column. Text that a spreadsheet would read as a formula
-/// is made harmless.
-pub fn bpa1_cells(year: i32, row: &WithholdingRow) -> Option<Vec<String>> {
+/// One row of the data for the BPA1 template, for a person whose year is settled. What the
+/// application (`app`) cannot know is left empty and named in the last column. Text that a
+/// spreadsheet would read as a formula is made harmless.
+pub fn bpa1_cells(year: i32, row: &WithholdingRow, app: &str) -> Option<Vec<String>> {
+    use crate::domains::statutory::slip_note;
     use crate::shared::files::spreadsheet::safe_cell;
 
     let slip = row.slip.as_ref()?;
@@ -652,7 +655,7 @@ pub fn bpa1_cells(year: i32, row: &WithholdingRow) -> Option<Vec<String>> {
     if id.is_empty() {
         checks.push("NPWP/NIK kosong: wajib valid di templat.".to_owned());
     }
-    checks.push("Zakat tidak dicatat di HRMS: isi bila ada.".to_owned());
+    checks.push(format!("Zakat tidak dicatat di {app}: isi bila ada."));
     checks.push("Kode objek pajak 21-100-01 untuk pegawai tetap: ganti bila bukan.".to_owned());
     checks.push("No. paspor, ID TKU, tanggal pemotongan, dan nomor bukti potong sebelumnya diisi manusia.".to_owned());
     if filing.foreign_national {
@@ -702,7 +705,7 @@ pub fn bpa1_cells(year: i32, row: &WithholdingRow) -> Option<Vec<String>> {
         safe_cell(&row.employee_number),
         safe_cell(&row.employee_name),
         money(filing.withheld),
-        safe_cell(&format!("{BPA1_NOTE} {}", checks.join(" "))),
+        safe_cell(&format!("{} {}", slip_note(app), checks.join(" "))),
     ];
 
     Some(cells)

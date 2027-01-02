@@ -13,6 +13,9 @@ import HealthCard from '../../components/HealthCard.vue';
 import LoadingRows from '../../components/LoadingRows.vue';
 import { healthLabels, healthTones } from '../../schemas/labels';
 import type { Health } from '../../types';
+import { useAppName } from '@/shared/composables/useAppName';
+
+const { appName } = useAppName();
 
 defineProps<{
     tenant: string;
@@ -43,7 +46,7 @@ const guide = {
         'Halaman ini dihitung saat dibuka; muat ulang untuk melihat keadaan terbaru.',
         'Belum dikonfigurasi berarti belum ada yang diatur untuk sambungan itu. Itu bukan berarti sehat.',
         'Menurun atau Gagal: buka Antrean gagal untuk melihat butirnya, dan buka insiden bila perlu dilacak.',
-        'SSO dikelola platform. HRMS hanya menampilkan jumlah akun yang ditangguhkan dan dihapus yang diketahuinya.',
+        `SSO dikelola platform. ${appName.value} hanya menampilkan jumlah akun yang ditangguhkan dan dihapus yang diketahuinya.`,
     ],
 };
 </script>
@@ -52,7 +55,7 @@ const guide = {
     <PageHeader
         :guide="guide"
         title="Kesehatan integrasi"
-        description="Keadaan sambungan HRMS ke sistem lain: antrean, galat, dan kesegarannya."
+        :description="`Keadaan sambungan ${appName} ke sistem lain: antrean, galat, dan kesegarannya.`"
     />
 
     <Notice v-if="!allowed" tone="warning">Anda tidak punya izin mengelola integrasi di organisasi ini.</Notice>

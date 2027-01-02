@@ -82,7 +82,7 @@ const guide = computed(() => ({
                   'Pilih Sertifikasi setelah angkanya dicocokkan dengan angka yang sudah Anda pegang. Untuk payroll dan legal, tulis dengan apa dicocokkan.',
                   'Menaikkan versi rumus di kode membuat sertifikasi harus diulang.',
               ]
-            : ['Halaman ini hanya dibaca. Menetapkan pemilik dan mensertifikasi memerlukan izin mengelola analytics.']),
+            : ['Halaman ini hanya dibaca. Menetapkan pemilik dan mensertifikasi memerlukan izin mengelola analitik.']),
     ],
 }));
 </script>

@@ -52,6 +52,9 @@ async fn every_data_route_resolves_the_tenant_behind_a_verified_sign_in(app: App
         // Nor has a kiosk: its own token admits it, and it is throttled.
         let needed: &[&str] = if uri.starts_with("/iclock/") || KIOSK.contains(&uri) {
             &["Throttle"]
+        } else if uri.starts_with("/api/v1/hrms/support/") {
+            // The platform's support staff: an order the platform signed stands for the sign-in.
+            &["verify_support_call", "Throttle"]
         } else if uri.starts_with("/api/v1/hrms/") {
             &["resolve_bearer_workspace", "Throttle"]
         } else if BEFORE_A_TENANT.contains(&uri) {
@@ -67,4 +70,31 @@ async fn every_data_route_resolves_the_tenant_behind_a_verified_sign_in(app: App
     }
 
     assert!(unguarded.is_empty(), "{}", unguarded.join("\n"));
+}
+
+/// An access token must not open the support route, and an order must not open any other: the two
+/// groups share nothing.
+#[laravel::test(app = create)]
+async fn the_support_route_takes_orders_and_no_access_token(app: Application) {
+    let listed = app.command("route:list --json -v").await;
+    let routes: Vec<Value> = serde_json::from_str(listed.output()).expect("the route list");
+
+    let mut seen = 0;
+    for route in &routes {
+        let uri = route["uri"].as_str().unwrap();
+        let through: Vec<&str> = route["middleware"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Value::as_str)
+            .collect();
+        let has = |name: &str| through.iter().any(|middleware| middleware.contains(name));
+        if uri.starts_with("/api/v1/hrms/support/") {
+            seen += 1;
+            assert!(!has("resolve_bearer_workspace"), "{uri} takes an access token");
+        } else if has("verify_support_call") {
+            panic!("{uri} takes a support order and is not a support route");
+        }
+    }
+    assert_eq!(seen, 1, "one support route");
 }

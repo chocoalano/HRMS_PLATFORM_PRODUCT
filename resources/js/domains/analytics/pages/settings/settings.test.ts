@@ -25,7 +25,7 @@ vi.mock('@inertiajs/vue3', async () => {
         }),
         router: { get: vi.fn(), post: vi.fn() },
         usePage: () => ({
-            props: { appName: 'HRMS', errors: inertia.errors, auth: { can: inertia.can } },
+            props: { appName: 'Acme', errors: inertia.errors, auth: { can: inertia.can } },
             flash: {},
         }),
         useForm: (initial: Record<string, unknown>) =>
@@ -117,7 +117,8 @@ describe('the settings of watching access', () => {
         inertia.can = { 'analytics.view': true };
         const page = await render({ settings: defaults, customized: false });
 
-        expect(page.text).toContain('Anda tidak punya izin');
+        expect(page.text).toContain('Anda tidak punya izin mengelola analitik');
+        expect(page.text).not.toContain('analytics');
         expect(page.html).not.toContain('type="submit"');
         expect(page.html).not.toContain('<form');
         expect(page.html).not.toContain('value="30"');

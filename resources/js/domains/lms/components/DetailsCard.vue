@@ -148,7 +148,7 @@ const saveSettings = () =>
                             id="settings-renew"
                             v-slot="field"
                             label="Tugaskan ulang sebelum berakhir (hari)"
-                            hint="Kursus ditugaskan lagi sekali, sekian hari sebelum sertifikat habis. Paling banyak setengah masa berlaku: 15 hari untuk tiap bulan."
+                            hint="Kursus ditugaskan lagi sekali, sekian hari sebelum sertifikat habis. Paling banyak setengah masa berlaku (15 hari untuk tiap bulan), dan tidak lebih dari 180 hari."
                             :error="settings.errors.renew_days"
                         >
                             <Input

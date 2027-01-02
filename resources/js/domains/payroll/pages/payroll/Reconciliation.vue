@@ -17,6 +17,9 @@ import { payrollRoutes } from '../../api/routes';
 import { useUnsentDeliveries } from '../../composables/usePayroll';
 import { deliveryStateLabels, exceptionLabels, rupiah, spokenMonth, stateLabels } from '../../schemas/labels';
 import type { Reconciliation } from '../../types';
+import { useAppName } from '@/shared/composables/useAppName';
+
+const { appName } = useAppName();
 
 const props = defineProps<{
     tenant: string;
@@ -115,8 +118,8 @@ const age = (days: number | null) => (days === null ? '–' : days === 0 ? 'Hari
                 </div>
                 <CardDescription>
                     Periode yang sudah diserahkan ke Finance dan belum diakui, tetapi tidak pernah dikirim ke sistem
-                    akuntansi, misalnya karena titik akhirnya baru disambungkan sesudahnya. HRMS tidak mengirimnya
-                    sendiri. Tiap periode terkirim paling banyak sekali.
+                    akuntansi, misalnya karena titik akhirnya baru disambungkan sesudahnya. {{ appName }} tidak
+                    mengirimnya sendiri. Tiap periode terkirim paling banyak sekali.
                 </CardDescription>
             </CardHeader>
             <CardContent class="flex flex-col gap-3">

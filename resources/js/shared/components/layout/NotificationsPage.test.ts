@@ -67,7 +67,11 @@ describe('the notifications page', () => {
     });
 
     it('says an empty bell is empty', async () => {
-        expect(await text([])).toContain('Belum ada notifikasi');
+        const shown = await text([]);
+
+        expect(shown).toContain('Belum ada notifikasi');
+        expect(shown).toContain('30, 14, 7, dan 1 hari sebelum harinya');
+        expect(shown).toContain('kontrak kerja juga 90 dan 60 hari sebelumnya');
     });
 
     it('lets everyone choose whether to be emailed, and only that', async () => {

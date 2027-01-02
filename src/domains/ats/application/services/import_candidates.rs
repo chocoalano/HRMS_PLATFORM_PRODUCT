@@ -162,14 +162,14 @@ async fn judge(
     rows: &[SheetRow],
 ) -> laravel::Result<(Report, Vec<CandidateDetails>)> {
     let Some((header, rows)) = rows.split_first() else {
-        return Ok((Report::unreadable("File kosong."), Vec::new()));
+        return Ok((Report::unreadable("Berkas kosong."), Vec::new()));
     };
     let positions = match positions(header) {
         Ok(positions) => positions,
         Err(message) => return Ok((Report::unreadable(message), Vec::new())),
     };
     if rows.is_empty() {
-        return Ok((Report::unreadable("File tidak berisi baris data."), Vec::new()));
+        return Ok((Report::unreadable("Berkas tidak berisi baris data."), Vec::new()));
     }
     if rows.len() > MAX_ROWS {
         let message = format!("Paling banyak {MAX_ROWS} baris dapat diimpor sekaligus.");

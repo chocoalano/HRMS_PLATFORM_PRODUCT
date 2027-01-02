@@ -74,7 +74,7 @@ async fn judge(
     let scope = TenantScope::of(tenant);
     let mut rows = rows.into_iter();
     let Some(header) = rows.next() else {
-        return Ok(Err(rejected(0, FILE, "File kosong.")));
+        return Ok(Err(rejected(0, FILE, "Berkas kosong.")));
     };
     let positions = match positions(&header) {
         Ok(positions) => positions,
@@ -82,14 +82,14 @@ async fn judge(
     };
     let rows: Vec<SheetRow> = rows.collect();
     if rows.is_empty() {
-        return Ok(Err(rejected(0, FILE, "File tidak berisi baris data.")));
+        return Ok(Err(rejected(0, FILE, "Berkas tidak berisi baris data.")));
     }
     if rows.len() > MAX_ROWS {
         return Ok(Err(rejected(
             0,
             FILE,
             format!(
-                "File berisi lebih dari {MAX_ROWS} baris data. Paling banyak {MAX_ROWS} baris dapat diimpor sekaligus."
+                "Berkas berisi lebih dari {MAX_ROWS} baris data. Paling banyak {MAX_ROWS} baris dapat diimpor sekaligus."
             ),
         )));
     }

@@ -235,3 +235,28 @@ impl EmployeeFilters {
         }
     }
 }
+
+/// One named operation of the platform's support staff, with what it is done to. The employee is
+/// named by number, as the platform knows nobody by the local id.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SupportCommand {
+    AddRole {
+        employee_number: String,
+        role: String,
+    },
+    RemoveRole {
+        employee_number: String,
+        role: String,
+    },
+    GrantPermission {
+        employee_number: String,
+        permission: String,
+    },
+    RevokePermission {
+        employee_number: String,
+        permission: String,
+    },
+    RevokeAccess {
+        employee_number: String,
+    },
+}

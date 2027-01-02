@@ -15,6 +15,9 @@ import WithdrawalTable from '../../components/WithdrawalTable.vue';
 import { useExceptions } from '../../composables/useEarnedWage';
 import { attentionOf, NOT_A_PROVIDER, statusLabels, statusTones } from '../../schemas/labels';
 import type { Withdrawal } from '../../types';
+import { useAppName } from '@/shared/composables/useAppName';
+
+const { nameApp } = useAppName();
 
 const props = defineProps<{ tenant: string; waiting: Withdrawal[]; closed: Withdrawal[] }>();
 
@@ -50,7 +53,7 @@ const guide = {
         description="Penarikan upah lebih awal yang gagal atau belum jelas hasilnya."
     />
 
-    <Notice tone="info" class="mb-6">{{ NOT_A_PROVIDER }}</Notice>
+    <Notice tone="info" class="mb-6">{{ nameApp(NOT_A_PROVIDER) }}</Notice>
     <Notice v-if="refused()" tone="danger" class="mb-6">{{ refused() }}</Notice>
 
     <div class="flex flex-col gap-6">

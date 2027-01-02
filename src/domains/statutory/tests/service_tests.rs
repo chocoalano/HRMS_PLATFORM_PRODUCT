@@ -1,6 +1,7 @@
 //! The pages of the module: who may open them, and what they keep.
 
 use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
 use serde_json::{Value, json};
 
 use crate::domains::statutory::{RateKind, StatutoryRefusal, defaults, manage_rates};
@@ -97,6 +98,8 @@ async fn the_starting_rates_are_loaded_once_and_say_where_they_come_from(app: Ap
 
 #[laravel::test(app = create)]
 async fn a_rate_is_added_from_a_day_and_never_written_over(app: Application) {
+    // The new rate starts on 2027-01-01; what is in force is judged by this day, not by the machine's.
+    app.travel_to("2026-12-14T03:00:00Z".parse::<Timestamp>().unwrap());
     let platform = platform();
     let _fake = platform.serve();
     joins(&platform, "sub-tina", "Tina Wulan");

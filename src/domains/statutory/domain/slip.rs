@@ -22,8 +22,11 @@ pub const SLIP_COLUMNS: [&str; 15] = [
     "Catatan",
 ];
 
-/// Said in every row of the file, so that it cannot be taken for what it is not.
-pub const SLIP_NOTE: &str = "Data bantu dari HRMS. Bukan bukti potong dan bukan dokumen DJP.";
+/// Said in every row of the file, so that it cannot be taken for what it is not. `app` is the
+/// application's name.
+pub fn slip_note(app: &str) -> String {
+    format!("Data bantu dari {app}. Bukan bukti potong dan bukan dokumen DJP.")
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Slip {

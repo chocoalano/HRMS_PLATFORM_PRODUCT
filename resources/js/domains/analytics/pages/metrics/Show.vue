@@ -94,7 +94,7 @@ const guide = computed(() => ({
                     </p>
                     <Notice v-if="!card.certified" tone="warning">
                         Metrik ini belum tersertifikasi. Angkanya tampil apa adanya dengan label ini sampai pemegang
-                        izin mengelola analytics mensertifikasinya.
+                        izin mengelola analitik mensertifikasinya.
                     </Notice>
                     <FreshnessStamp :as-of="figure.as_of" :source="figure.source" :period="figure.period" />
                 </CardContent>

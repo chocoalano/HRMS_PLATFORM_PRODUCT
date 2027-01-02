@@ -31,7 +31,6 @@ import { analyticsRoutes } from '../api/routes';
 import GetStarted from '../components/GetStarted.vue';
 import LoadingRows from '../components/LoadingRows.vue';
 import MetricCard from '../components/MetricCard.vue';
-import { spanText } from '../schemas/dashboard';
 import { audienceLabels, personaHints, personaLabels } from '../schemas/labels';
 import type { Board, Card as MetricCardData, Persona, Step } from '../types';
 
@@ -216,12 +215,13 @@ const guide = computed(() => ({
         </div>
 
         <Notice v-if="board === null" tone="info">
-            Anda belum punya izin melihat angka analitik. Minta pengelola akses memberi izin melihat analytics.
+            Anda belum punya izin melihat angka analitik. Minta pengelola akses memberi izin melihat analitik.
         </Notice>
         <template v-else-if="board">
             <p v-if="board.persona" class="text-sm text-muted-foreground">
-                {{ personaHints[board.persona] }} Dihitung dari {{ audienceLabels[board.audience] ?? board.audience }},
-                {{ spanText(board.period) }}.
+                {{ personaHints[board.persona] }} Dihitung dari {{ audienceLabels[board.audience] ?? board.audience }}.
+                Tiap kartu menyebut periodenya sendiri: bulan ini sampai hari ini, kecuali kartu keterlambatan dan
+                ketidakhadiran dihitung sampai kemarin (pada tanggal 1, seluruh bulan lalu).
             </p>
             <LoadingRows v-if="cards === undefined" label="Memuat angka organisasi" :rows="3" />
             <Empty v-else-if="cards.length === 0">

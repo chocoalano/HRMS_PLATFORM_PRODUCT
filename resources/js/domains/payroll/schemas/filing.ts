@@ -10,8 +10,8 @@ export const SOURCES_READ_ON = '16 Desember 2026';
 
 /** What HRMS is and is not in this, said above every part of the guide. */
 export const FILING_LIMITS = [
-    'HRMS tidak terhubung ke DJP, tidak menyimpan nama pengguna, kata sandi, kode otorisasi, atau sertifikat DJP, dan tidak pernah menandatangani, mengunggah, melapor, atau menyetor atas nama perusahaan.',
-    'Berkas dari HRMS bukan bukti potong, bukan e-Bupot, dan bukan dokumen resmi DJP. Ia hanya data bantu untuk orang yang mengisi di sistem DJP.',
+    '{app} tidak terhubung ke DJP, tidak menyimpan nama pengguna, kata sandi, kode otorisasi, atau sertifikat DJP, dan tidak pernah menandatangani, mengunggah, melapor, atau menyetor atas nama perusahaan.',
+    'Berkas dari {app} bukan bukti potong, bukan e-Bupot, dan bukan dokumen resmi DJP. Ia hanya data bantu untuk orang yang mengisi di sistem DJP.',
     'DJP memindahkan e-Bupot ke Coretax. Menurut PER-11/PJ/2025, bukti pemotongan PPh Pasal 21/26 untuk Masa Pajak sejak Januari 2025 dibuat lewat modul eBupot di Coretax dan bertanda tangan elektronik. Nama menu, templat, dan tampilan Coretax dapat berubah; yang tertulis di sini harus dicocokkan dengan layar Coretax saat Anda mengerjakannya.',
 ];
 
@@ -24,7 +24,7 @@ export type FilingStep = {
 export const filingSteps: FilingStep[] = [
     {
         who: 'hrms',
-        title: 'Selesaikan tahun pajaknya di HRMS',
+        title: 'Selesaikan tahun pajaknya di {app}',
         text: 'Kunci semua periode tahun itu, termasuk Desember atau bulan terakhir karyawan bekerja. Karyawan yang tahun pajaknya belum selesai tidak ada di berkas. Lengkapi NPWP dan NIK mereka (yang kosong ditandai di tabel), serta tandai karyawan asing dan subjek pajaknya di halaman Pajak karyawan.',
     },
     {
@@ -35,12 +35,12 @@ export const filingSteps: FilingStep[] = [
     {
         who: 'company',
         title: 'Siapkan orang dan alat masuknya',
-        text: 'Pemotong adalah perusahaan sebagai pemberi kerja. Yang masuk ke Coretax adalah wakil wajib pajak (atau kuasa yang ditunjuk) dengan akunnya sendiri, dan ia harus punya Kode Otorisasi DJP atau Sertifikat Elektronik untuk menandatangani (PER-11/PJ/2025, lampiran bagian "Prasyarat Penggunaan Modul eBupot"). Mengajukannya dilakukan orang itu sendiri di Coretax; HRMS tidak pernah memegangnya.',
+        text: 'Pemotong adalah perusahaan sebagai pemberi kerja. Yang masuk ke Coretax adalah wakil wajib pajak (atau kuasa yang ditunjuk) dengan akunnya sendiri, dan ia harus punya Kode Otorisasi DJP atau Sertifikat Elektronik untuk menandatangani (PER-11/PJ/2025, lampiran bagian "Prasyarat Penggunaan Modul eBupot"). Mengajukannya dilakukan orang itu sendiri di Coretax; {app} tidak pernah memegangnya.',
     },
     {
         who: 'company',
         title: 'Siapkan berkas impor dari templat resmi DJP',
-        text: 'Unduh templat atau converter Excel ke XML untuk Bukti Pemotongan A1 (BPA1) dari halaman Template XML dan Converter Excel ke XML di pajak.go.id, jangan memakai salinan lama. Isi lembar DATA dari berkas BPA1 HRMS (kolomnya sudah mengikuti urutan templat; empat kolom terakhir bukan milik templat, hapus sebelum menempel) dan dari catatan lain (lihat tabel pemetaan), lalu ekspor ke XML dengan Microsoft Excel desktop (menu Developer, Export). Periksa halaman unduhan apakah ada versi converter yang lebih baru untuk tahun pajak ini.',
+        text: 'Unduh templat atau converter Excel ke XML untuk Bukti Pemotongan A1 (BPA1) dari halaman Template XML dan Converter Excel ke XML di pajak.go.id, jangan memakai salinan lama. Isi lembar DATA dari berkas BPA1 {app} (kolomnya sudah mengikuti urutan templat; empat kolom terakhir bukan milik templat, hapus sebelum menempel) dan dari catatan lain (lihat tabel pemetaan), lalu ekspor ke XML dengan Microsoft Excel desktop (menu Developer, Export). Periksa halaman unduhan apakah ada versi converter yang lebih baru untuk tahun pajak ini.',
     },
     {
         who: 'tax-office',
@@ -55,7 +55,7 @@ export const filingSteps: FilingStep[] = [
     {
         who: 'company',
         title: 'Simpan buktinya',
-        text: 'Simpan berkas XML, bukti impor, bukti potong yang terbit, dan bukti setor. Buat catatan bila ada selisih antara HRMS dan Coretax, dan perbaiki sumbernya di HRMS agar tahun berikutnya sama.',
+        text: 'Simpan berkas XML, bukti impor, bukti potong yang terbit, dan bukti setor. Buat catatan bila ada selisih antara {app} dan Coretax, dan perbaiki sumbernya di {app} agar tahun berikutnya sama.',
     },
 ];
 
@@ -80,7 +80,7 @@ export const bpa1Map: ColumnMap[] = [
     {
         column: 'Masa Pajak Awal, Masa Pajak Akhir',
         field: 'TaxPeriodMonthStart, TaxPeriodMonthEnd',
-        note: 'Bulan pertama dan terakhir yang kena PPh 21 di HRMS pada tahun itu. Untuk disetahunkan, bulan sebagai subjek pajak dalam negeri.',
+        note: 'Bulan pertama dan terakhir yang kena PPh 21 di {app} pada tahun itu. Untuk disetahunkan, bulan sebagai subjek pajak dalam negeri.',
         fills: 'direct',
     },
     {
@@ -98,7 +98,7 @@ export const bpa1Map: ColumnMap[] = [
     {
         column: 'No. Paspor',
         field: 'No. Paspor',
-        note: 'Kosong: HRMS tidak menyimpannya. Isi untuk WNA.',
+        note: 'Kosong: {app} tidak menyimpannya. Isi untuk WNA.',
         fills: 'none',
     },
     {
@@ -110,7 +110,7 @@ export const bpa1Map: ColumnMap[] = [
     {
         column: 'Status PTKP',
         field: 'Status PTKP',
-        note: 'Hanya TK/0 sampai K/3. Templat juga punya HB, yang tidak didukung HRMS; K/I tidak ada di templat maupun PP 58/2023.',
+        note: 'Hanya TK/0 sampai K/3. Templat juga punya HB, yang tidak didukung {app}; K/I tidak ada di templat maupun PP 58/2023.',
         fills: 'direct',
     },
     {
@@ -140,7 +140,7 @@ export const bpa1Map: ColumnMap[] = [
     {
         column: 'Opsi Gross Up, Tunjangan PPh',
         field: 'Opsi Gross Up, Tunjangan PPh',
-        note: 'Yes bila karyawan digross-up di HRMS. Tunjangan PPh diisi 0 karena templat mengabaikannya bila Yes, dan kolom penghasilan di sini tidak memuat tunjangan itu.',
+        note: 'Yes bila karyawan digross-up di {app}. Tunjangan PPh diisi 0 karena templat mengabaikannya bila Yes, dan kolom penghasilan di sini tidak memuat tunjangan itu.',
         fills: 'ask',
     },
     {
@@ -152,7 +152,7 @@ export const bpa1Map: ColumnMap[] = [
     {
         column: 'Honorarium',
         field: 'Honorarium',
-        note: 'Selalu 0: HRMS tidak membedakannya.',
+        note: 'Selalu 0: {app} tidak membedakannya.',
         fills: 'none',
     },
     {
@@ -170,7 +170,7 @@ export const bpa1Map: ColumnMap[] = [
     {
         column: 'Tantiem, Bonus, Gratifikasi, THR',
         field: 'Tantiem, Bonus, Gratifikasi, THR',
-        note: 'THR dari HRMS.',
+        note: 'THR dari {app}.',
         fills: 'direct',
     },
     {
@@ -182,7 +182,7 @@ export const bpa1Map: ColumnMap[] = [
     {
         column: 'Zakat/Sumbangan Keagamaan',
         field: 'Zakat',
-        note: 'Kosong: HRMS tidak mencatat zakat. Isi bila ada.',
+        note: 'Kosong: {app} tidak mencatat zakat. Isi bila ada.',
         fills: 'none',
     },
     {
@@ -194,13 +194,13 @@ export const bpa1Map: ColumnMap[] = [
     {
         column: 'Fasilitas Pajak',
         field: 'N/A, DTP, ETC',
-        note: 'Selalu N/A. HRMS tidak menghitung fasilitas pajak.',
+        note: 'Selalu N/A. {app} tidak menghitung fasilitas pajak.',
         fills: 'ask',
     },
     {
         column: 'PPh Pasal 21',
         field: 'Article21IncomeTax',
-        note: 'Selalu 0, karena templat menulis "diisi 0". Yang dipotong HRMS ada di kolom pembanding paling akhir.',
+        note: 'Selalu 0, karena templat menulis "diisi 0". Yang dipotong {app} ada di kolom pembanding paling akhir.',
         fills: 'ask',
     },
     {
@@ -210,7 +210,7 @@ export const bpa1Map: ColumnMap[] = [
         fills: 'none',
     },
     {
-        column: '(Bukan kolom templat) Nomor karyawan, Nama, PPh 21 menurut HRMS, Yang harus diperiksa',
+        column: '(Bukan kolom templat) Nomor karyawan, Nama, PPh 21 menurut {app}, Yang harus diperiksa',
         field: 'Tidak ada',
         note: 'Untuk mencocokkan baris dan membandingkan. Hapus sebelum menempel ke templat.',
         fills: 'none',
@@ -228,7 +228,7 @@ export const columnMap: ColumnMap[] = [
     {
         column: 'Nomor karyawan',
         field: 'Tidak ada',
-        note: 'Hanya untuk mencocokkan baris dengan HRMS.',
+        note: 'Hanya untuk mencocokkan baris dengan {app}.',
         fills: 'none',
     },
     {
@@ -282,7 +282,7 @@ export const columnMap: ColumnMap[] = [
     {
         column: 'PTKP',
         field: 'Bukan isian (dari Status PTKP)',
-        note: 'Pembanding. HRMS memakai tarif tersimpan; periksa nilai PTKP yang berlaku ke DJP.',
+        note: 'Pembanding. {app} memakai tarif tersimpan; periksa nilai PTKP yang berlaku ke DJP.',
         fills: 'compare',
     },
     {
@@ -316,11 +316,11 @@ export const notInTheFile: string[] = [
     'NPWP pemotong (harus sama dengan NPWP yang dipakai masuk, sel A1 templat) dan ID TKU atau NITKU pemotong',
     'Tanggal Pemotongan (tidak boleh lebih awal dari masa pajak)',
     'Nomor paspor karyawan asing, Pemberi Kerja Selanjutnya, dan Nomor Bukti Potong Sebelumnya bila ada penggabungan',
-    'Zakat atau sumbangan keagamaan wajib yang dibayarkan lewat pemberi kerja (HRMS tidak mencatatnya)',
-    'Kode Objek Pajak yang benar (HRMS mengisi 21-100-01, untuk pegawai tetap)',
-    'Fasilitas Pajak (HRMS mengisi N/A) dan isi kolom PPh Pasal 21 sesuai petunjuk DJP (HRMS mengisi 0)',
+    'Zakat atau sumbangan keagamaan wajib yang dibayarkan lewat pemberi kerja ({app} tidak mencatatnya)',
+    'Kode Objek Pajak yang benar ({app} mengisi 21-100-01, untuk pegawai tetap)',
+    'Fasilitas Pajak ({app} mengisi N/A) dan isi kolom PPh Pasal 21 sesuai petunjuk DJP ({app} mengisi 0)',
     'Karyawan yang dikenai PPh Pasal 26 tidak ada di berkas: bukti potongnya bukan BPA1 (templat BP26)',
-    'Status PTKP K/I dan HB tidak didukung HRMS',
+    'Status PTKP K/I dan HB tidak didukung {app}',
 ];
 
 /** What stays with a person at the tax office and the company. HRMS does none of it. */

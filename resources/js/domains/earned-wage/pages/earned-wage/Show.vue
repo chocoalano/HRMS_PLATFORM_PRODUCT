@@ -23,6 +23,9 @@ import { earnedWageRoutes } from '../../api/routes';
 import { useExceptions } from '../../composables/useEarnedWage';
 import { attentionOf, deductionOf, NOT_A_PROVIDER, repaymentOf, statusLabels, statusTones } from '../../schemas/labels';
 import type { Withdrawal } from '../../types';
+import { useAppName } from '@/shared/composables/useAppName';
+
+const { nameApp } = useAppName();
 
 const props = defineProps<{ tenant: string; withdrawal: Withdrawal; can: { manage: boolean } }>();
 
@@ -61,7 +64,7 @@ const guide = {
 <template>
     <PageHeader :guide="guide" title="Penarikan upah" :description="`Diajukan ${formatDay(withdrawal.requested_on)}`" />
 
-    <Notice tone="info" class="mb-6">{{ NOT_A_PROVIDER }}</Notice>
+    <Notice tone="info" class="mb-6">{{ nameApp(NOT_A_PROVIDER) }}</Notice>
     <Notice v-if="errors(asking.errors).withdrawal" tone="danger" class="mb-6">
         {{ errors(asking.errors).withdrawal }}
     </Notice>

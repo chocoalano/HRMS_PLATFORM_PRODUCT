@@ -19,6 +19,9 @@ import { Spinner } from '@/shared/components/ui/spinner';
 import { useOfferForm } from '../composables/useOffers';
 import { makesVersion, salaryHint } from '../schemas/offer';
 import type { Offer, OfferPanel } from '../types/offer';
+import { useAppName } from '@/shared/composables/useAppName';
+
+const { appName } = useAppName();
 
 const props = defineProps<{
     tenant: string;
@@ -53,7 +56,7 @@ watch(open, (now) => now && start(props.position, props.offer));
                         tetap tercatat.
                     </template>
                     <template v-else>
-                        {{ candidate }}. Disimpan sebagai draf. HRMS tidak mengirim apa pun ke kandidat.
+                        {{ candidate }}. Disimpan sebagai draf. {{ appName }} tidak mengirim apa pun ke kandidat.
                     </template>
                 </DialogDescription>
             </DialogHeader>

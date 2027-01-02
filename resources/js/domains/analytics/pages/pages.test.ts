@@ -1,5 +1,5 @@
 /** The four states of every page of reports, runs and exports: loading, empty, failed, and not allowed. */
-import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { createSSRApp, type Component, h } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 
@@ -30,7 +30,7 @@ vi.mock('@inertiajs/vue3', async () => {
         }),
         router: { reload: vi.fn(), get: vi.fn(), post: vi.fn() },
         usePage: () => ({
-            props: { appName: 'HRMS', errors: inertia.errors, auth: { can: inertia.can } },
+            props: { appName: 'Acme', errors: inertia.errors, auth: { can: inertia.can } },
             get flash() {
                 return inertia.flash;
             },
@@ -124,9 +124,15 @@ async function render(page: Component, props: Record<string, unknown>) {
 }
 
 beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-14T03:00:00Z'));
     inertia.can = { 'analytics.view': true, 'audit.view': true };
     inertia.errors = {};
     inertia.flash = {};
+});
+
+afterEach(() => {
+    vi.useRealTimers();
 });
 
 describe('the list of reports', () => {
@@ -314,7 +320,7 @@ describe('a report', () => {
     it('explains why a report cannot be shared by someone who may not manage analytics', async () => {
         const page = await render(ReportShow, { ...props, can: can(), runs: [] });
 
-        expect(page.text).toContain('izin mengelola analytics');
+        expect(page.text).toContain('izin mengelola analitik');
     });
 
     it('says what went wrong, and who may not look', async () => {

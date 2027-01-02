@@ -16,6 +16,9 @@ import WithdrawalTable from '../../components/WithdrawalTable.vue';
 import { useWithdrawing } from '../../composables/useEarnedWage';
 import { NOT_A_PROVIDER, owedOf, termsOf } from '../../schemas/labels';
 import type { Position } from '../../types';
+import { useAppName } from '@/shared/composables/useAppName';
+
+const { nameApp } = useAppName();
 
 const props = defineProps<{ tenant: string; position: Position; can: { manage: boolean } }>();
 
@@ -70,7 +73,7 @@ const guide = computed(() => ({
         description="Ambil sebagian upah yang sudah Anda hasilkan sebelum hari gajian."
     />
 
-    <Notice tone="info" class="mb-6">{{ NOT_A_PROVIDER }}</Notice>
+    <Notice tone="info" class="mb-6">{{ nameApp(NOT_A_PROVIDER) }}</Notice>
 
     <Empty v-if="!policy.enabled" class="mb-6">
         <EmptyHeader>

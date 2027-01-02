@@ -12,6 +12,9 @@ import { Label } from '@/shared/components/ui/label';
 import { OptionSelect } from '@/shared/components/ui/select';
 import { contributionLabels, residencyOptions } from '../schemas/labels';
 import type { ContributionKind, TaxEmployee } from '../types';
+import { useAppName } from '@/shared/composables/useAppName';
+
+const { appName } = useAppName();
 
 const props = defineProps<{
     employee: TaxEmployee;
@@ -80,7 +83,8 @@ const domestic = computed(() => props.residency === 'domestic');
                     <h3 id="subject-title" class="text-sm font-medium">Karyawan asing dan subjek pajak</h3>
                     <p class="text-sm text-muted-foreground">
                         Apakah orang asing menjadi subjek pajak dalam negeri ditentukan HR (tinggal di Indonesia atau
-                        lebih dari 183 hari dalam 12 bulan, UU PPh Pasal 2 ayat 3). HRMS tidak menghitung harinya.
+                        lebih dari 183 hari dalam 12 bulan, UU PPh Pasal 2 ayat 3). {{ appName }} tidak menghitung
+                        harinya.
                     </p>
                     <div class="flex items-start gap-2">
                         <Checkbox

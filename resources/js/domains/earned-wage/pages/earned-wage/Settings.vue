@@ -23,6 +23,9 @@ import {
     sandboxLabels,
 } from '../../schemas/labels';
 import type { Policy } from '../../types';
+import { useAppName } from '@/shared/composables/useAppName';
+
+const { appName, nameApp } = useAppName();
 
 const props = defineProps<{ tenant: string; policy: Policy; declaration: string; local_allowed: boolean }>();
 
@@ -74,7 +77,7 @@ const guide = {
         description="Kapan karyawan boleh menarik sebagian upah sebelum gajian, seberapa banyak, dan lewat penyedia mana."
     />
 
-    <Notice tone="info" class="mb-6">{{ NOT_A_PROVIDER }}</Notice>
+    <Notice tone="info" class="mb-6">{{ nameApp(NOT_A_PROVIDER) }}</Notice>
 
     <form novalidate class="flex flex-col gap-6" @submit.prevent="save">
         <Card data-tour="aktif">
@@ -248,8 +251,8 @@ const guide = {
             <CardHeader>
                 <h2 class="text-base font-medium">Penyedia</h2>
                 <CardDescription>
-                    Uang karyawan dicairkan penyedia ini. HRMS hanya mengirim permintaan bertanda tangan dan mencatat
-                    jawabannya.
+                    Uang karyawan dicairkan penyedia ini. {{ appName }} hanya mengirim permintaan bertanda tangan dan
+                    mencatat jawabannya.
                 </CardDescription>
             </CardHeader>
             <CardContent class="flex flex-col gap-4">

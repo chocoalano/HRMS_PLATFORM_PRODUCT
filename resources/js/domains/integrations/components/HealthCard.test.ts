@@ -1,10 +1,12 @@
 /** One connection and how it is doing: a thing nobody set up is not a healthy one. */
-import { describe, expect, it } from 'vite-plus/test';
+import { describe, expect, it, vi } from 'vite-plus/test';
 import { createSSRApp, h } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 
 import type { HealthConnection } from '../types';
 import HealthCard from './HealthCard.vue';
+
+vi.mock('@inertiajs/vue3', () => ({ usePage: () => ({ props: { appName: 'Acme' } }) }));
 
 const connection = (parts: Partial<HealthConnection> = {}): HealthConnection => ({
     key: 'subscription:4',
@@ -119,10 +121,11 @@ describe('the platform’s sign-in', () => {
 
         expect(page.text).toContain('Dikelola platform');
         expect(page.text).not.toContain('Sehat');
-        expect(page.text).toContain('HRMS tidak menilai kesehatannya');
+        expect(page.text).toContain('Acme tidak menilai kesehatannya');
+        expect(page.text).not.toContain('HRMS');
     });
 
-    it('shows only what HRMS knows: how many accounts were put aside', async () => {
+    it('shows only what the application knows: how many accounts were put aside', async () => {
         const page = await render(sso());
 
         expect(page.text).toContain('Akun ditangguhkan');

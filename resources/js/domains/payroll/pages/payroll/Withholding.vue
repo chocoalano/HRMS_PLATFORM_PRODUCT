@@ -17,6 +17,9 @@ import FilingGuide from '../../components/FilingGuide.vue';
 import { chooseYear } from '../../composables/usePayroll';
 import { rupiah, taxDisclaimer } from '../../schemas/labels';
 import type { WithholdingRow } from '../../types';
+import { useAppName } from '@/shared/composables/useAppName';
+
+const { appName } = useAppName();
 
 const props = defineProps<{
     tenant: string;
@@ -51,9 +54,9 @@ const guide = {
     ],
     steps: [
         'Kunci semua periode tahun itu, termasuk Desember atau bulan terakhir karyawan bekerja.',
-        'Pilih tahun, periksa angkanya, lalu unduh CSV. Berkas BPA1 mengikuti urutan kolom templat DJP tertanggal 7 November 2024; kolom yang tidak bisa diketahui HRMS dikosongkan dan dicatat di kolom terakhir tiap baris.',
+        `Pilih tahun, periksa angkanya, lalu unduh CSV. Berkas BPA1 mengikuti urutan kolom templat DJP tertanggal 7 November 2024; kolom yang tidak bisa diketahui ${appName.value} dikosongkan dan dicatat di kolom terakhir tiap baris.`,
         'Data ini membantu mengisi bukti potong. Bukan bukti potong, bukan e-Bupot, dan bukan dokumen DJP.',
-        'Baca panduan di bawah tabel: siapa yang masuk ke Coretax, apa yang diperiksa sebelum mengunggah, dan apa yang tetap dikerjakan manusia di DJP. HRMS tidak terhubung ke DJP dan tidak menyimpan kredensialnya.',
+        `Baca panduan di bawah tabel: siapa yang masuk ke Coretax, apa yang diperiksa sebelum mengunggah, dan apa yang tetap dikerjakan manusia di DJP. ${appName.value} tidak terhubung ke DJP dan tidak menyimpan kredensialnya.`,
     ],
 };
 

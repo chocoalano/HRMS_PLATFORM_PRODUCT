@@ -63,7 +63,7 @@ src/
 ├── routes/
 │   ├── mod.rs
 │   ├── web.rs
-│   └── api.rs                # API sistem lain, dan `devices` untuk mesin absensi (/iclock)
+│   └── api.rs                # API sistem lain, `devices` untuk mesin absensi (/iclock), dan satu rute dukungan platform (/v1/hrms/support)
 ├── shared/
 │   ├── auth/                 # SSO verification, permission context
 │   ├── tenancy/              # TenantContext, scoped connection adapter
@@ -443,6 +443,42 @@ resources/js/domains/integrations/schemas/labels.ts    # `severityMeanings`: sat
 **Arti tingkat SLA.** S1 layanan mati total, S2 fungsi utama terganggu, S3 sebagian fungsi terganggu, S4 gangguan kecil; satu tabel (`severityMeanings` di `labels.ts`) dipakai panduan halaman insiden dan pilihan tingkat pada formulir. Target menit tetap kosong (kebijakan klien, Task 011); panduan tidak memuat angka menit atau jam.
 
 **Pembanding dasbor.** Pembanding diputuskan per metrik (`dashboard::comparison_of`, `match` tanpa cabang bawaan sehingga metrik baru wajib memilih). Aturan: **proporsi yang tidak bertambah dengan panjang periode** (tingkat terlambat, tingkat mangkir) dibandingkan dengan **bulan lalu penuh**: perbandingan adil, dan bulan lalu penuh tidak berubah oleh jam baca; semua metrik lain tetap dibandingkan dengan **hari yang sama bulan lalu** karena jumlah mutlak, jumlah jam, dan laju per periode (turnover) bertambah dengan panjang periode, sehingga bulan berjalan yang sebagian dibandingkan dengan bulan penuh akan tampak turun padahal tidak. Kartu menyebut dasarnya ("dibanding bulan lalu (penuh)" atau "dibanding hari yang sama bulan lalu"). Kedua kartu itu membaca bulan berjalan **sampai kemarin** (`dashboard::month_so_far`), karena sesi hari ini belum selesai dan tidak boleh dihitung sebagai mangkir; pada tanggal 1 belum ada hari yang selesai, jadi kartu membaca bulan lalu penuh (`period_read`) dan dibandingkan dengan bulan sebelumnya (`earlier_than`); titik tren bulan berjalan kosong sampai ada hari yang selesai. Perincian per cabang dan departemen memakai periode yang sama dengan kartunya.
+
+### 3.1.10 Operasi dukungan bernama dari platform (S3 jalur 1)
+
+Platform SSO-AUTH dapat memerintahkan satu operasi bernama pada satu tenant, atas nama orang dukungannya, lewat `POST /api/v1/hrms/support/operations/{operation}`. Rancangannya ada di `SSO-AUTH/docs/superpowers/specs/2026-12-31-support-database-access-design.md` (5.2). Yang dicatat di sini adalah letak berkas dan aturan di HRMS; tidak ada domain ke-17 dan tidak ada `mod.rs` baru.
+
+```text
+shared/auth/support.rs                     # `SupportCall` (ekstraktor), `verify_support_call` (middleware), `params_sha256`, `OPERATE`
+shared/audit/mod.rs                        # `SUPPORT_CONTEXT`, `VIA`: `append` menambahkan `meta.support` bila konteks dukungan terpasang
+database/tenant/2026_12_31_100000_create_support_calls.rs   # buku `jti`: satu baris per perintah, `unique(tenant_id, jti)`
+database/tenant/2027_01_02_100000_add_approval_to_support_calls.rs   # `approval_id` dan `approver_sub`, satu persetujuan satu kali per tenant
+domains/employees/
+├── domain/support.rs                      # `Operation` (lima varian), `Spec` (audit, keputusan event, persetujuan), `SupportRefusal`, `SupportOutcome`
+├── application/
+│   ├── commands.rs                        # `SupportCommand`
+│   └── services/support/
+│       ├── catalog.rs                     # `run`: pencocokan menyeluruh atas `SupportCommand`
+│       ├── add_role.rs  remove_role.rs  grant_permission.rs  revoke_permission.rs  revoke_access.rs
+├── delivery/http/{handlers,requests}.rs   # `api_support_operations::store`, badan bertipe yang menolak kunci tak dikenal
+└── tests/{support_operation_tests,support_contract_tests}.rs
+```
+
+**Aturan.**
+
+1. **Rute tersendiri.** Rute dukungan berada di kelompok middleware sendiri `(api_errors, Throttle::per_minute(30).bucket("support"), verify_support_call)` dan **tidak** di belakang `resolve_bearer_workspace`: token akses biasa ditolak di sini (`401`), dan perintah dukungan ditolak di semua rute lain. `routes_tests` menuntut kelompok itu memuat `verify_support_call` dan `Throttle`, dan melarang `resolve_bearer_workspace` di dalamnya.
+2. **Perintah, bukan sesi.** Tidak ada `Workspace`: sebelum sampai ke use case, perintah lolos `verify_signed` (`sso-sas`: RS256, `typ` `support+jwt`, `aud` klien perusahaan HRMS, `iss` platform, `exp` wajib dan paling lama 300 detik sesudah `iat`), dicocokkan dengan rute (`operation` klaim = `{operation}`) dan badan (`tenant` klaim = `tenant` badan), lalu tenant dicari di tabel pusat (`tenant_unknown` bila tak ada). Semua sebab penolakan tanda tangan dijawab satu kode, `support_token_invalid`.
+3. **`jti` dihabiskan sebelum bekerja, di dalam database tenant.** Baris `support_calls` ditulis dengan `tenancy::run` (tanpa transaksi pembungkus, jadi langsung terkunci) sebelum use case berjalan; pelanggaran `unique(tenant_id, jti)` dijawab `409 token_used`; pelanggaran `unique(tenant_id, approval_id)` (persetujuan yang sama pada `jti` lain) dijawab `409 approval_used` (aturan 11). Operasi yang ditolak aturan bisnis tetap menghabiskan perintahnya. Tenant yang belum siap dijawab `503` seperti `resolve_bearer_workspace` dan **tidak** menghabiskan `jti` (tidak ada database yang dapat ditulisi). Statusnya (`started`, lalu `done`, `refused`, atau `failed` menurut status respons) diperbarui setelah jawaban.
+4. **Aktor dukungan.** `User` pusat yang dicari menurut `sub` perintah; bila belum ada, dibuat dengan nama dari perintah dan email `support-<sub>@dukungan.invalid` (domain `.invalid` tidak dapat dikirimi surel dan tidak pernah dipakai akun platform). Tanpa `TenantUser`, tanpa `sync`, tanpa `link_by_email`: ia tidak tampil di daftar anggota tenant, tidak tertaut ke karyawan, dan tidak memegang izin. Baris yang sudah ada tidak diubah. Akun yang ditangguhkan atau dihapus ditolak (`actor_forbidden`).
+5. **Izin tersurat per operasi.** `support.operate:<operation>` bukan nama izin tenant: ia tidak ada di `permission::ALL`, tidak di peran mana pun, tidak lewat `Workspace::can`. Ia hanya ada pada `SupportCall` yang perintahnya menamai operasi yang sama dengan rute (`SupportCall::permits`). Handler memanggilnya sebelum membaca parameter, dan `SupportCall::params_match` menolak badan yang sidik `params`-nya bukan `params_sha256` perintah (`params_mismatch`).
+6. **Use case yang sama.** Operasi memakai `manage_permissions` dan `manage_access` yang sama dengan layar biasa; aturan, audit, dan transaksi tidak digandakan (`manage_permissions::adjust` memakai ulang badan `update`). Hanya `permissions.manage` dan `audit.manage` yang tidak pernah dapat diberi atau dicabut dukungan (`not_for_support`). Operasi hanya menyentuh anggota tenant: karyawan tanpa akun yang pernah masuk ditolak `no_account`. Operasi yang di katalog platform butuh persetujuan orang kedua (`role.add`, `permission.grant`) ditolak `403 approval_required` bila perintah tidak membawa `approval`.
+7. **Audit bertanda.** `audit::append` menggabungkan `meta.support = {via: "dukungan platform", operation, ticket, reason (dipotong 500), approval, approver, run, jti}` ke setiap entri yang ditulis selama panggilan, lewat konteks `support_call` yang hanya dipasang middleware dan dihapus kerangka di akhir permintaan; tak satu pun header atau isian permintaan dapat memasangnya. `correlation_id` entri adalah `sup-<run>`.
+8. **Keputusan per operasi** (ditegakkan `support_contract_tests`): tiap `Operation` menyatakan aksi audit (`PermissionsUpdated` atau `AccessRevocationRequested`), keputusan event (`NoneBecause(alasan)`: use case izin dan pencabutan akses tidak menerbitkan event outbox hari ini), tanda butuh persetujuan, serta dua tes bernama (`<nama>_is_audited_as_support` dan `<nama>_refuses_another_tenants_employee`). Nama operasi sama persis dengan katalog platform (larik literal yang sama di kedua sisi) dan tercantum di kontrak OpenAPI.
+9. **Migrasi.** `support_calls` adalah migrasi tenant baru; `NEWEST_MIGRATION` dinaikkan, sehingga tenant yang belum dimigrasi dijawab `503 tenant_not_ready` sampai platform menjalankan `tenants:migrate`. SSO-AUTH menandai `support_calls` `HIDDEN` di klasifikasi kolom konsol SQL-nya.
+10. **Belum ada.** Operasi domain lain (registri dirakit di `app.rs`, bukan domain ke-17) dan kirim ulang undangan (melebarkan API `app-access` platform). Menambah operasi: satu varian `Operation`, satu berkas di `services/support/`, satu baris `catalog::run`, satu entri katalog platform, dua tes bernama.
+11. **Persetujuan orang kedua (S3b).** Persetujuan itu sendiri ada di platform (tabel `support_operation_approvals`); HRMS tidak dapat memeriksa bahwa ia ada, ia hanya mempercayai tanda tangan platform. Perintah membawa dua klaim yang selalu ada: `approval` (id persetujuan di platform, atau `null`) dan `approver` (`public_id` penyetuju, atau `null`). Keduanya terisi atau keduanya `null`; satu terisi tanpa yang lain, `approval` nol atau bukan angka, atau `approver` kosong atau bentuk asing dijawab `401 support_token_invalid`. `approval_required` tidak dilonggarkan: operasi yang `Spec::approval` meminta persetujuan tetap ditolak `403` bila `approval` kosong, per operasi di kode HRMS (`role.add`, `permission.grant`). Operasi yang mengurangi hak tidak pernah butuh persetujuan dan berjalan dengan kedua klaim `null`.
+
+    Satu persetujuan dipakai **sekali per tenant**: migrasi `add_approval_to_support_calls` menambah `support_calls.approval_id` (bigint) dan `approver_sub` (string 100), keduanya terisi atau keduanya kosong (CHECK), dan indeks unik parsial `(tenant_id, approval_id) WHERE approval_id IS NOT NULL`. Baris ditulis sebelum bekerja seperti `jti`; bila penulisan melanggar keunikan, HRMS memeriksa apakah `(tenant_id, jti)` sudah ada: ada berarti perintah yang sama dibaca dua kali (`409 token_used`), tidak ada berarti persetujuan yang sama dengan perintah lain (`409 approval_used`), dan tidak ada operasi yang berjalan. `approver` masuk `meta.support` di audit tenant bersama `approval`. `NEWEST_MIGRATION` naik lagi: tenant yang belum menjalankan `tenants:migrate` menjawab `503 tenant_not_ready` di semua rute sampai migrasi itu (dan `create_support_calls` bila belum) diterapkan.
 
 ## 4. Target frontend layout
 

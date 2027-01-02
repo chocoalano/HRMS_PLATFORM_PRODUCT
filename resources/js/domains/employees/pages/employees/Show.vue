@@ -196,7 +196,7 @@ const guide = computed(() => ({
             text: 'Buat naskah dari templat, lalu kirim untuk ditandatangani.',
         },
         { target: 'aset', title: 'Aset perusahaan', text: 'Barang yang dipegang orang ini.' },
-        { target: 'akses', title: 'Akses login', text: 'Apakah orang ini sudah bisa masuk ke aplikasi.' },
+        { target: 'akses', title: 'Akses masuk', text: 'Apakah orang ini sudah bisa masuk ke aplikasi.' },
         {
             target: 'akun',
             title: 'Akun',
@@ -226,7 +226,7 @@ const guide = computed(() => ({
                   'Di bagian Penyelesaian keluar, tandai gaji terakhir, serah terima, dan masa simpan data bila sudah beres.',
               ]
             : []),
-        ...(props.can.invite ? ['Di bagian Akses login, beri atau cabut akses masuk ke aplikasi.'] : []),
+        ...(props.can.invite ? ['Di bagian Akses masuk, beri atau cabut akses ke aplikasi.'] : []),
     ],
 }));
 </script>
@@ -374,7 +374,7 @@ const guide = computed(() => ({
         <div class="flex flex-col gap-6 lg:col-start-2 lg:row-span-8 lg:row-start-1">
             <Card data-tour="akses">
                 <CardHeader class="flex flex-wrap items-center justify-between gap-2">
-                    <h2 class="text-base font-medium">Akses login</h2>
+                    <h2 class="text-base font-medium">Akses masuk</h2>
                     <AccessBadge :state="access.state" />
                 </CardHeader>
                 <CardContent class="flex flex-col gap-4">

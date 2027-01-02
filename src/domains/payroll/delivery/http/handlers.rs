@@ -920,7 +920,7 @@ pub mod payroll_bpa1_files {
     use laravel::prelude::*;
 
     use crate::domains::payroll::delivery::http::requests::YearQuery;
-    use crate::domains::payroll::delivery::http::responses::{BPA1_COLUMNS, bpa1_cells};
+    use crate::domains::payroll::delivery::http::responses::{bpa1_cells, bpa1_columns};
     use crate::domains::payroll::{ports, report_payroll};
     use crate::shared::auth::access::permission;
     use crate::shared::files::spreadsheet::csv_bytes;
@@ -936,8 +936,9 @@ pub mod payroll_bpa1_files {
             .unwrap_or_else(|| i32::from(crate::shared::tenancy::today().year()));
         let ports = ports();
         let found = report_payroll::withholding(&ports, workspace.scope(), year).await?;
-        let mut table = vec![BPA1_COLUMNS.map(str::to_owned).to_vec()];
-        table.extend(found.rows.iter().filter_map(|row| bpa1_cells(year, row)));
+        let app = &laravel::config().app.name;
+        let mut table = vec![bpa1_columns(app)];
+        table.extend(found.rows.iter().filter_map(|row| bpa1_cells(year, row, app)));
         report_payroll::record_withholding_export(&ports, &workspace.tenant, &workspace.user, year, table.len() - 1)
             .await?;
         let mut response =
@@ -972,7 +973,8 @@ pub mod payroll_withholding_files {
         let ports = ports();
         let found = report_payroll::withholding(&ports, workspace.scope(), year).await?;
         let mut table = vec![SLIP_COLUMNS.map(str::to_owned).to_vec()];
-        table.extend(found.rows.iter().filter_map(|row| withholding_cells(year, row)));
+        let app = &laravel::config().app.name;
+        table.extend(found.rows.iter().filter_map(|row| withholding_cells(year, row, app)));
         report_payroll::record_withholding_export(&ports, &workspace.tenant, &workspace.user, year, table.len() - 1)
             .await?;
         let mut response = Download::new(

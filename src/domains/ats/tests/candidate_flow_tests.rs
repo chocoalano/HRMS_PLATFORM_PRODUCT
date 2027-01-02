@@ -891,7 +891,7 @@ async fn an_import_needs_its_columns_a_way_of_consenting_and_a_readable_file(app
             "Kolom full_name tidak ada di baris judul.",
         ),
         ("full_name\nBudi\n", "Baris judul harus memuat kolom email atau phone."),
-        (HEADER, "File tidak berisi baris data."),
+        (HEADER, "Berkas tidak berisi baris data."),
     ] {
         let page = file(&app, &office.recruiter, csv, consented(false)).await;
         assert_eq!(preview_of(&page)["rows"][0]["message"], message);

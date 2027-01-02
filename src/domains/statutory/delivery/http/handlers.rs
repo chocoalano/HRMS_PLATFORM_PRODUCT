@@ -8,7 +8,7 @@ fn refuse(refusal: StatutoryRefusal) -> laravel::Result<()> {
     match refusal {
         StatutoryRefusal::UnknownEmployee => invalid!(status => "Karyawan itu tidak ditemukan."),
         StatutoryRefusal::BadStatus => invalid!(
-            status => "Status PTKP tidak didukung. HRMS hanya mengenal TK/0 sampai TK/3 dan K/0 sampai K/3: PP 58/2023 Pasal 2 ayat (4) hanya menggolongkan delapan status itu ke tarif efektif bulanan, dan templat bukti potong BPA1 dari DJP juga tidak punya K/I. Status K/I (penghasilan istri digabung) dan HB belum didukung; tanyakan ke konsultan pajak atau DJP."
+            status => format!("Status PTKP tidak didukung. {} hanya mengenal TK/0 sampai TK/3 dan K/0 sampai K/3: PP 58/2023 Pasal 2 ayat (4) hanya menggolongkan delapan status itu ke tarif efektif bulanan, dan templat bukti potong BPA1 dari DJP juga tidak punya K/I. Status K/I (penghasilan istri digabung) dan HB belum didukung; tanyakan ke konsultan pajak atau DJP.", laravel::config().app.name)
         ),
         StatutoryRefusal::BadResidency => invalid!(residency => "Status subjek pajak tidak dikenal."),
         StatutoryRefusal::BadDomesticDates => invalid!(

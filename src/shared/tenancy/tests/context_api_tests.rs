@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use sso_sas::testing::FakePlatform;
 
 use crate::shared::auth::User;
-use crate::testing::fixtures::{create, sso_tenant, tenant_id};
+use crate::testing::fixtures::{create, renamed, sso_tenant, tenant_id};
 
 const CONTEXT: &str = "/api/v1/hrms/context";
 const TOKEN: &str = "an-access-token";
@@ -152,4 +152,43 @@ async fn a_suspended_account_is_refused_and_the_error_names_the_request(app: App
     response
         .assert_header("x-correlation-id", "call-42")
         .assert_json_path("correlation_id", "call-42");
+}
+
+fn said(response: &TestResponse) -> String {
+    response.json()["error"]["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[laravel::test(app = renamed)]
+async fn the_refusal_of_a_token_without_an_organization_names_the_application_as_configured(app: Application) {
+    let _fake = platform_says(claims(Vec::new()));
+
+    let response = ask(&app).await;
+
+    response.assert_status(403);
+    assert!(
+        said(&response).contains("Acme") && !said(&response).contains("HRMS"),
+        "{}",
+        said(&response)
+    );
+}
+
+#[laravel::test(app = renamed)]
+async fn the_refusal_of_a_suspended_account_names_the_application_as_configured(app: Application) {
+    let _fake = platform_says(claims(vec![sso_tenant("maju-jaya", "user")]));
+    ask(&app).await.assert_ok();
+    update!(User::query().filter(User::sub.eq("sub-api")) { suspended: true })
+        .await
+        .unwrap();
+
+    let response = ask(&app).await;
+
+    response.assert_status(403);
+    assert!(
+        said(&response).contains("Acme") && !said(&response).contains("HRMS"),
+        "{}",
+        said(&response)
+    );
 }

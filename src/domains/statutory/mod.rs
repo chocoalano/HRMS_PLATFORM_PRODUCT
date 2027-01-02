@@ -49,7 +49,7 @@ mod domain {
     };
     pub use profile::{Exclusion, Profile, Residency, Settings, Taxpayer, ThrEvent};
     pub use rates::{Missing, PTKP_STATUSES, Rate, RateKind, RateSet};
-    pub use slip::{SLIP_COLUMNS, SLIP_NOTE, Slip};
+    pub use slip::{SLIP_COLUMNS, Slip, slip_note};
 }
 
 mod infrastructure {
@@ -74,8 +74,8 @@ pub use domain::repositories::StatutoryRepository;
 pub use domain::{
     Annual, AuditAction, AuditEntry, Blocked, Contribution, ContributionKind, Exclusion, Holiday, Kept, Lent,
     LoanBenefit, Method, Missing, Month, Note, Outcome, PTKP_STATUSES, Pph21, Profile, Rate, RateKind, RateSet,
-    Residency, SLIP_COLUMNS, SLIP_NOTE, Settings, Slip, StatutoryRefusal, Tax, Taxable, Taxpayer, ThrEvent, Worker,
-    Ytd, art26, assess, category, completed_months, contributions, defaults, gross_up, is_last, loan_benefit, pph21,
+    Residency, SLIP_COLUMNS, Settings, Slip, StatutoryRefusal, Tax, Taxable, Taxpayer, ThrEvent, Worker, Ytd, art26,
+    assess, category, completed_months, contributions, defaults, gross_up, is_last, loan_benefit, pph21, slip_note,
     surcharge, tax_on, thr,
 };
 

@@ -56,7 +56,7 @@ const buttons = (html: string) => html.match(/<button[^>]*aria-busy[^>]*>/g) ?? 
 
 beforeEach(() => {
     state.choosing = null;
-    state.props = { appName: 'HRMS', errors: {}, auth: { user: person, tenant: null, can: {} } };
+    state.props = { appName: 'Acme', errors: {}, auth: { user: person, tenant: null, can: {} } };
 });
 
 describe('signing in', () => {

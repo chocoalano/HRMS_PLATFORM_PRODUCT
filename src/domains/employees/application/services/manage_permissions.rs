@@ -36,6 +36,61 @@ pub async fn update(
     roles: Vec<String>,
     permissions: Vec<String>,
 ) -> laravel::Result<Result<bool, PermissionRefusal>> {
+    save(ports, tenant, actor, actor_is_admin, id, |_| {
+        (roles.clone(), permissions.clone())
+    })
+    .await
+}
+
+/// One step away from what the person holds now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Adjustment<'a> {
+    AddRole(&'a str),
+    RemoveRole(&'a str),
+    Grant(&'a str),
+    Revoke(&'a str),
+}
+
+impl Adjustment<'_> {
+    /// What the person holds after the step, sorted and each once.
+    fn apply(self, before: &Member) -> (Vec<String>, Vec<String>) {
+        let (mut roles, mut permissions) = (before.roles.clone(), before.permissions.clone());
+        match self {
+            Self::AddRole(name) => roles.push(name.to_owned()),
+            Self::RemoveRole(name) => roles.retain(|held| held != name),
+            Self::Grant(name) => permissions.push(name.to_owned()),
+            Self::Revoke(name) => permissions.retain(|held| held != name),
+        }
+        for names in [&mut roles, &mut permissions] {
+            names.sort();
+            names.dedup();
+        }
+
+        (roles, permissions)
+    }
+}
+
+/// Moves one role or permission of the person, as it stands when this one's turn comes, on behalf of
+/// `actor`, who never counts as an administrator of the platform. Whoever saves at the same moment
+/// is kept, not written over. `true` when something changed.
+pub async fn adjust(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    actor: &User,
+    id: u64,
+    step: Adjustment<'_>,
+) -> laravel::Result<Result<bool, PermissionRefusal>> {
+    save(ports, tenant, actor, false, id, |before| step.apply(before)).await
+}
+
+async fn save(
+    ports: &impl Ports,
+    tenant: &Tenant,
+    actor: &User,
+    actor_is_admin: bool,
+    id: u64,
+    chosen: impl Fn(&Member) -> (Vec<String>, Vec<String>),
+) -> laravel::Result<Result<bool, PermissionRefusal>> {
     // Setting up the tenant may not happen inside the transaction below.
     ports.permissions().prepare(tenant).await?;
 
@@ -46,6 +101,7 @@ pub async fn update(
         let Some(before) = ports.permissions().member(tenant, id).await? else {
             return Err(laravel::abort_with(404, "Not Found"));
         };
+        let (roles, permissions) = chosen(&before);
         let manage = permission::PERMISSIONS_MANAGE.to_owned();
         if !actor_is_admin && before.permissions.contains(&manage) != permissions.contains(&manage) {
             return Ok(Err(PermissionRefusal::ManageOnlyByAdmins));

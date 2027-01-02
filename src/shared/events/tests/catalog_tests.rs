@@ -92,6 +92,26 @@ fn every_published_name_is_in_the_catalog_and_every_catalog_name_is_published() 
 }
 
 #[test]
+fn a_description_that_names_a_key_writes_it_in_code_and_the_rest_in_indonesian() {
+    let cancelled: Vec<_> = EVENTS
+        .iter()
+        .filter(|entry| entry.description.contains("pending"))
+        .collect();
+
+    assert!(!cancelled.is_empty());
+    for entry in cancelled {
+        assert!(
+            entry
+                .description
+                .contains("`was` berisi keadaan sebelumnya, `pending` atau `approved`"),
+            "{}: {}",
+            entry.name,
+            entry.description
+        );
+    }
+}
+
+#[test]
 fn the_catalog_is_in_order_and_each_entry_is_complete() {
     let listed: Vec<_> = EVENTS.iter().map(|entry| entry.name).collect();
     let mut sorted = listed.clone();

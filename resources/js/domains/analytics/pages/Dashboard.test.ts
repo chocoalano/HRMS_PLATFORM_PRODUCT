@@ -1,5 +1,5 @@
 /** What the dashboard shows to someone who may do little or nothing. */
-import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { createSSRApp, h } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 
@@ -25,7 +25,7 @@ vi.mock('@inertiajs/vue3', async () => {
                     h('a', { href: props.href }, slots.default?.()),
         }),
         router: { post: vi.fn(), get: vi.fn() },
-        usePage: () => ({ flash: {}, props: { appName: 'HRMS', auth: { user: inertia.user, can: inertia.can } } }),
+        usePage: () => ({ flash: {}, props: { appName: 'Acme', auth: { user: inertia.user, can: inertia.can } } }),
     };
 });
 
@@ -44,6 +44,15 @@ const step = (key: Step['key'], done: boolean, allowed = true, optional = false)
     done,
     allowed,
     optional,
+});
+
+beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date(2026, 11, 14, 10, 0, 0));
+});
+
+afterEach(() => {
+    vi.useRealTimers();
 });
 
 describe('dashboard', () => {
@@ -204,7 +213,9 @@ describe('the figures of the organization on the dashboard', () => {
 
         expect(html).toContain('Angka Eksekutif ditambah cuti');
         expect(html).toContain('seluruh perusahaan');
-        expect(html).toContain('1 Des 2026 sampai 14 Des 2026');
+        expect(html).toContain('Tiap kartu menyebut periodenya sendiri');
+        expect(html).toContain('kartu keterlambatan dan ketidakhadiran dihitung sampai kemarin');
+        expect(html).not.toContain('Dihitung dari seluruh perusahaan, 1 Des 2026');
         expect(html).toContain('role="tablist"');
         expect(html).toContain('Eksekutif');
         expect(html).toContain('HR');

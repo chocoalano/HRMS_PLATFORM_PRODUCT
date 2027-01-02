@@ -73,7 +73,7 @@ const guide = computed(() => ({
         {
             target: 'identitas',
             title: 'Data identitas',
-            text: 'Export berkas rahasia diajukan di sini dan harus disetujui orang lain.',
+            text: 'Ekspor berkas rahasia diajukan di sini dan harus disetujui orang lain.',
         },
     ],
     steps: [
@@ -90,7 +90,7 @@ const guide = computed(() => ({
             : []),
         ...(props.can.export_identities
             ? [
-                  'Untuk pelaporan ke luar, ajukan export di kotak Data identitas. Orang lain harus menyetujuinya, lalu Anda punya 24 jam untuk mengunduh.',
+                  'Untuk pelaporan ke luar, ajukan ekspor di kotak Data identitas. Orang lain harus menyetujuinya, lalu Anda punya 24 jam untuk mengunduh.',
               ]
             : []),
     ],

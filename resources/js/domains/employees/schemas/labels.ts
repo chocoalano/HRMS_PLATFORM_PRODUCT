@@ -235,7 +235,7 @@ export const reconciliationFieldLabels: Record<string, string> = {
     department: 'Departemen',
     position: 'Jabatan',
     status: 'Status',
-    missing_in_hrms: 'Tidak ada di HRMS',
+    missing_in_hrms: 'Tidak ada di {app}',
     missing_in_source: 'Tidak ada di daftar pembanding',
 };
 
@@ -283,7 +283,7 @@ export function offboardingHint(line: OffboardingLine): string {
         case 'assets':
             return `${line.remaining ?? 0} aset belum kembali. Catat pengembaliannya di bagian Aset perusahaan.`;
         case 'access':
-            return 'Akses belum tercabut. Cabut di bagian Akses login.';
+            return 'Akses belum tercabut. Cabut di bagian Akses masuk.';
         case 'reports':
             return `${line.remaining ?? 0} orang masih melapor kepadanya. Tetapkan atasan baru di Organisasi.`;
         case 'payroll':

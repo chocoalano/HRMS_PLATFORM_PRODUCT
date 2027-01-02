@@ -6,6 +6,7 @@ use laravel::http::client::{self, HttpFake, Request};
 use laravel::model::create;
 use laravel::testing::TestResponse;
 use laravel::testing::prelude::*;
+use laravel::time::Timestamp;
 use serde_json::{Value, json};
 use sso_sas::testing::FakePlatform;
 
@@ -13,7 +14,7 @@ use crate::domains::employees::records::{Employee, EmploymentChange, ImportRun};
 use crate::shared::auth::User;
 use crate::shared::auth::access::{self, permission};
 use crate::shared::tenancy::Tenant;
-use crate::testing::fixtures::{audit_trails, create, in_tenant, sso_tenant, tenant_id};
+use crate::testing::fixtures::{audit_trails, create, in_tenant, renamed, sso_tenant, tenant_id};
 
 const EMPLOYEES: &str = "/api/v1/hrms/employees";
 const TOKEN: &str = "an-access-token";
@@ -242,6 +243,7 @@ async fn a_refused_create_says_why_and_may_be_corrected_under_the_same_key(app: 
 
 #[laravel::test(app = create)]
 async fn a_change_keeps_the_rest_needs_a_reason_and_records_the_employment(app: Application) {
+    app.travel_to("2026-12-14T03:00:00Z".parse::<Timestamp>().unwrap());
     let _fake = platform();
     allow(&app, &[permission::EMPLOYEES_UPDATE, permission::EMPLOYEES_VIEW]).await;
     let id = kept("maju-jaya", "E-001", "Andi Pratama").await;
@@ -380,6 +382,24 @@ async fn an_export_gives_the_file_and_never_identity_numbers(app: Application) {
         422,
         "validation_failed",
     );
+}
+
+#[laravel::test(app = renamed)]
+async fn the_refusal_of_an_export_of_identity_numbers_names_the_application_as_configured(app: Application) {
+    let _fake = platform();
+    allow(&app, &[permission::EMPLOYEES_EXPORT]).await;
+
+    let response = app
+        .post(format!("{EMPLOYEES}/exports"))
+        .token(TOKEN)
+        .header("idempotency-key", "export-000000000009")
+        .json(json!({ "format": "CSV", "purpose": "Sinkron payroll bulanan", "fields": ["nik"] }))
+        .await;
+
+    response.assert_status(422);
+    let said = response.json()["error"]["fields"]["fields"].to_string();
+    assert!(said.contains("di Acme") && !said.contains("HRMS"), "{said}");
+    assert!(said.contains("kolom ekspor"), "{said}");
 }
 
 #[laravel::test(app = create)]

@@ -36,6 +36,8 @@ pub struct NotificationEmail {
     pub title: String,
     pub name: String,
     pub tenant: String,
+    /// What the link opens, as `APP_NAME` names it.
+    pub app_name: String,
     pub url: Option<String>,
     pub closing: Option<String>,
 }
@@ -212,6 +214,7 @@ async fn send(
         title: notice.title.clone(),
         name: user.name.clone(),
         tenant: tenant.name.clone(),
+        app_name: laravel::config().app.name.clone(),
         url: notice.link.as_deref().map(laravel::url::to),
         closing: company.closing.clone(),
     };

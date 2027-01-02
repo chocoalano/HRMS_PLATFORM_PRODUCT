@@ -207,7 +207,7 @@ const guide = {
             </CardHeader>
             <CardContent>
                 <form novalidate class="flex flex-col gap-4" @submit.prevent="submit">
-                    <FormField id="file" v-slot="field" label="File karyawan" :error="form.errors.file">
+                    <FormField id="file" v-slot="field" label="Berkas karyawan" :error="form.errors.file">
                         <FilePicker
                             id="file"
                             :model-value="form.file"
@@ -241,7 +241,7 @@ const guide = {
     >
         <Notice tone="danger">
             <template #title>
-                <h2 id="masalah-file">File tidak diimpor</h2>
+                <h2 id="masalah-file">Berkas tidak diimpor</h2>
             </template>
             Ada {{ formatNumber(total_errors) }} masalah di file ini, jadi tidak ada data yang disimpan. Perbaiki
             semuanya di file, lalu unggah lagi.

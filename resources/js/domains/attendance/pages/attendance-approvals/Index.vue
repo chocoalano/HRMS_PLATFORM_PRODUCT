@@ -44,7 +44,7 @@ const guide = {
     steps: [
         'Di sini muncul permintaan dari orang yang Anda setujui. Permintaan Anda sendiri diputuskan orang lain.',
         'Koreksi yang disetujui menjadi jam yang dipakai; absen asli tetap tersimpan.',
-        'Absen di luar lokasi, di luar jaringan kantor, di luar jadwal, berakurasi buruk, atau berlokasi palsu perlu ditinjau; yang ditolak tidak dihitung.',
+        'Absen di luar lokasi, di luar jaringan kantor, di luar jadwal, akurasinya rendah, atau lokasinya dipalsukan perlu ditinjau; yang ditolak tidak dihitung.',
         'Menolak wajib disertai alasan. Karyawan diberi tahu hasilnya.',
     ],
 };

@@ -2178,7 +2178,7 @@ pub mod api_employee_imports {
                 },
                 Outcome::Rejected(errors) => {
                     let mut fields = Fields::new();
-                    wrong(&mut fields, "file", "File ditolak; tidak ada yang disimpan.");
+                    wrong(&mut fields, "file", "Berkas ditolak; tidak ada yang disimpan.");
                     let rows: Vec<_> = errors
                         .iter()
                         .take(SENT_ERRORS)
@@ -2233,7 +2233,10 @@ pub mod api_employee_exports {
             wrong(
                 &mut fields,
                 "fields",
-                "Pakai nama kolom export. NIK, NPWP, dan rekening hanya lewat persetujuan di HRMS.",
+                &format!(
+                    "Pakai nama kolom ekspor. NIK, NPWP, dan rekening hanya lewat persetujuan di {}.",
+                    laravel::config().app.name
+                ),
             );
         }
         let purpose = text(&sent, "purpose", &mut fields).unwrap_or_default();
@@ -2394,6 +2397,70 @@ pub mod api_employee_app_access_revocations {
             Ok(queued())
         })
         .await
+    }
+}
+
+pub mod api_support_operations {
+    //! The platform's support staff carrying out one named operation, admitted by an order the
+    //! platform signed and by nothing else. The order already names the tenant and the operation and
+    //! has been spent; what is left is to check that the body is what was signed for.
+
+    use laravel::prelude::*;
+    use serde_json::json;
+
+    use crate::domains::employees::delivery::http::requests::{SupportBody, support_command};
+    use crate::domains::employees::{Operation, ports, support};
+    use crate::shared::auth::support::SupportCall;
+    use crate::shared::errors::{api_data, api_error};
+
+    pub async fn store(call: SupportCall, Params(name): Params<String>, request: Request) -> laravel::Result<Response> {
+        let Some(operation) = Operation::from_name(&name) else {
+            return Ok(api_error(404, "operation_unknown", "Operasi ini tidak dikenal."));
+        };
+        if !call.permits(operation.name()) {
+            return Ok(api_error(
+                403,
+                "operation_mismatch",
+                "Perintah ini untuk operasi lain daripada yang dipanggil.",
+            ));
+        }
+        if operation.spec().approval && call.approval.is_none() {
+            return Ok(api_error(
+                403,
+                "approval_required",
+                "Operasi ini butuh persetujuan orang kedua, dan perintah ini tidak membawanya.",
+            ));
+        }
+        let body: Option<SupportBody> = request
+            .json::<serde_json::Value>()
+            .ok()
+            .and_then(|raw| serde_json::from_value(raw).ok());
+        let Some(body) = body else {
+            return Ok(params_invalid());
+        };
+        if !call.params_match(&body.params) {
+            return Ok(api_error(
+                403,
+                "params_mismatch",
+                "Parameter tidak sama dengan yang ditandatangani platform.",
+            ));
+        }
+        let Ok(command) = support_command(operation, body.params) else {
+            return Ok(params_invalid());
+        };
+
+        match support::catalog::run(&ports(), &call.tenant, &call.actor, command).await? {
+            Ok(outcome) => Ok(api_data(json!({
+                "operation": operation.name(),
+                "changed": outcome.changed,
+                "summary": outcome.summary,
+            }))),
+            Err(refusal) => Ok(api_error(refusal.status(), refusal.code(), refusal.message())),
+        }
+    }
+
+    fn params_invalid() -> Response {
+        api_error(422, "params_invalid", "Parameter tidak sesuai dengan operasi ini.")
     }
 }
 

@@ -194,7 +194,7 @@ const guide = computed(() => ({
                             @click="share('shared')"
                         >
                             <Share2Icon aria-hidden="true" />
-                            Bagikan ke semua pemegang izin analytics
+                            Bagikan ke semua pemegang izin analitik
                         </Button>
                         <Button
                             v-else
@@ -215,7 +215,7 @@ const guide = computed(() => ({
                     >
                         Jadikan pribadi
                     </Button>
-                    <p v-else class="text-muted-foreground">Membagikan laporan butuh izin mengelola analytics.</p>
+                    <p v-else class="text-muted-foreground">Membagikan laporan butuh izin mengelola analitik.</p>
                 </div>
             </CardContent>
         </Card>

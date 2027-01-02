@@ -268,6 +268,8 @@ describe('employee pages', () => {
 
         expect(page.text).toContain('Belum diisi');
         expect(page.text).toContain('Belum tertaut ke akun.');
+        expect(page.text).toContain('Akses masuk');
+        expect(page.text).not.toContain('Akses login');
         for (const offer of ['Hapus', 'Ubah', 'Beri akses', 'Lepas akun', 'Tautkan']) {
             expect(page.text).not.toContain(offer);
         }
@@ -342,6 +344,8 @@ describe('employee pages', () => {
         });
 
         expect(page.text).toContain('Nama lengkap wajib diisi.');
+        expect(page.text).toContain('Berkas karyawan');
+        expect(page.text).not.toContain('File karyawan');
         expect(page.text).toContain('5.000');
     });
 
@@ -619,7 +623,8 @@ describe('employee pages', () => {
         const page = await reports(exports);
 
         expect(page.html).toMatch(/<textarea(?=[^>]*required)(?=[^>]*minlength="10")[^>]*>/);
-        expect(page.text).toContain('Ajukan export');
+        expect(page.text).toContain('Ajukan ekspor');
+        expect(page.text).not.toContain('export');
         expect(page.text).toContain('Tulis keperluan paling sedikit 10 karakter.');
     });
 

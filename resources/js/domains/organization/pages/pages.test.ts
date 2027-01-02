@@ -1,5 +1,5 @@
 /** What each page says when there is nothing, when something is wrong or pending, and to whom. */
-import { beforeEach, describe, expect, it, vi } from 'vite-plus/test';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vite-plus/test';
 import { createSSRApp, type Component, h } from 'vue';
 import { renderToString } from 'vue/server-renderer';
 
@@ -144,12 +144,18 @@ const reports = {
 const team = { tenant: 't', me: null, members: [], colleagues: [], delegations: [] };
 
 beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-14T03:00:00Z'));
     inertia.errors = {};
     inertia.processing = false;
     inertia.can = {};
     opened.department = false;
     opened.position = false;
     opened.ending = null;
+});
+
+afterEach(() => {
+    vi.useRealTimers();
 });
 
 describe('forms opened by a button', () => {

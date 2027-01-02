@@ -34,7 +34,7 @@ pub fn source_rows(rows: Vec<SheetRow>) -> Result<Vec<SourceRow>, String> {
     let mut rows = rows.into_iter();
     let names: Vec<String> = match rows.next() {
         Some(header) => header.cells.iter().map(|name| name.trim().to_lowercase()).collect(),
-        None => return Err("File kosong.".to_owned()),
+        None => return Err("Berkas kosong.".to_owned()),
     };
     let at = |column: &str| names.iter().position(|name| name == column);
     let Some(number) = at(NUMBER) else {
@@ -64,7 +64,7 @@ pub fn source_rows(rows: Vec<SheetRow>) -> Result<Vec<SourceRow>, String> {
         });
     }
     if found.is_empty() {
-        return Err("File tidak berisi data.".to_owned());
+        return Err("Berkas tidak berisi data.".to_owned());
     }
 
     Ok(found)

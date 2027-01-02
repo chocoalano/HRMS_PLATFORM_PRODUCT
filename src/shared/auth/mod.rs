@@ -5,6 +5,7 @@ pub mod bearer;
 pub mod client;
 pub mod handlers;
 pub mod inertia;
+pub mod support;
 mod user;
 
 pub use user::User;
@@ -15,4 +16,5 @@ mod tests {
     mod bearer_tests;
     mod sign_in_tests;
     mod stored_names_tests;
+    mod support_token_tests;
 }

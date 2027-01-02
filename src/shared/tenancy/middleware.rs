@@ -80,7 +80,10 @@ async fn serve(identity: Identity, mut request: Request, next: Next) -> laravel:
             return Ok(api_error(
                 403,
                 "no_tenant",
-                "Akun ini tidak punya organisasi yang membuka HRMS.",
+                &format!(
+                    "Akun ini tidak punya organisasi yang membuka {}.",
+                    laravel::config().app.name
+                ),
             ));
         }
         _ => {
@@ -97,7 +100,11 @@ async fn serve(identity: Identity, mut request: Request, next: Next) -> laravel:
         None => <User as Account>::sync(&identity).await?,
     };
     if user.suspended || user.deleted_at.is_some() {
-        return Ok(api_error(403, "forbidden", "Akun ini tidak boleh membuka HRMS."));
+        return Ok(api_error(
+            403,
+            "forbidden",
+            &format!("Akun ini tidak boleh membuka {}.", laravel::config().app.name),
+        ));
     }
 
     let mut workspace = Workspace::enter(user, platform_tenant).await?;

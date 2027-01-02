@@ -35,6 +35,9 @@ import {
     termsOf,
 } from '../../schemas/labels';
 import type { Advance, Policy } from '../../types';
+import { useAppName } from '@/shared/composables/useAppName';
+
+const { appName } = useAppName();
 
 const props = defineProps<{
     tenant: string;
@@ -460,7 +463,7 @@ const statusVariant = (status: Advance['status']) =>
                     </FormField>
                     <Notice tone="warning">
                         Pinjaman dengan bunga di bawah bunga pasar dapat dianggap tunjangan kena pajak bagi karyawan.
-                        HRMS tidak menghitung pajaknya; konsultasikan dengan konsultan pajak perusahaan.
+                        {{ appName }} tidak menghitung pajaknya; konsultasikan dengan konsultan pajak perusahaan.
                     </Notice>
                     <Button type="submit" class="self-start" :disabled="terms.form.processing">Simpan aturan</Button>
                 </form>

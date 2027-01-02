@@ -28,7 +28,7 @@ vi.mock('@inertiajs/vue3', async () => {
             url: inertia.url,
             flash: {},
             props: {
-                appName: 'HRMS',
+                appName: 'Acme',
                 auth: {
                     user: { name: 'Sari', email: 'sari@example.test' },
                     tenant: { name: 'Maju Jaya', slug: 'maju-jaya' },

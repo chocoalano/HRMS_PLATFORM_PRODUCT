@@ -14,6 +14,9 @@ import { earnedWageRoutes } from '../../api/routes';
 import WithdrawalTable from '../../components/WithdrawalTable.vue';
 import { NOT_A_PROVIDER } from '../../schemas/labels';
 import type { Exposure } from '../../types';
+import { useAppName } from '@/shared/composables/useAppName';
+
+const { nameApp } = useAppName();
 
 defineProps<{ tenant: string; exposure: Exposure }>();
 
@@ -59,7 +62,7 @@ const guide = {
         </template>
     </PageHeader>
 
-    <Notice tone="info" class="mb-6">{{ NOT_A_PROVIDER }}</Notice>
+    <Notice tone="info" class="mb-6">{{ nameApp(NOT_A_PROVIDER) }}</Notice>
 
     <div class="flex flex-col gap-6">
         <Stats data-tour="ringkasan">

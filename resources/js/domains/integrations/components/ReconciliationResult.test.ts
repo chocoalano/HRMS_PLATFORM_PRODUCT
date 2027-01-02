@@ -10,6 +10,7 @@ vi.mock('@inertiajs/vue3', async () => {
     const { reactive } = await import('vue');
 
     return {
+        usePage: () => ({ props: { appName: 'Acme' } }),
         useForm: (initial: Record<string, unknown>) =>
             reactive({ ...initial, errors: {}, processing: false, post: vi.fn(), transform: vi.fn() }),
     };
@@ -55,12 +56,14 @@ async function render(detail: ReconciliationDetail, props: Record<string, unknow
 }
 
 describe('the result of a list', () => {
-    it('falls into three groups: lacking at the receiver, unknown to HRMS, and both', async () => {
+    it('falls into three groups: lacking at the receiver, unknown to the application, and both', async () => {
         const page = await render(run());
 
         expect(page.text).toContain('Kurang di penerima');
-        expect(page.text).toContain('Tak dikenal di HRMS');
+        expect(page.text).toContain('Tak dikenal di Acme');
         expect(page.text).toContain('Cocok di kedua pihak');
+        expect(page.text).toContain('Acme seharusnya mengirim 10 event');
+        expect(page.text).not.toContain('HRMS');
         expect(page.html).toContain('data-tour="hasil"');
     });
 
@@ -72,7 +75,7 @@ describe('the result of a list', () => {
         expect(page.text).toContain('3 ID tercatat lebih dari sekali di daftar.');
     });
 
-    it('lists the ids of what the receiver lacks and what HRMS does not know', async () => {
+    it('lists the ids of what the receiver lacks and what the application does not know', async () => {
         const page = await render(run());
 
         expect(page.text).toContain('6f1c2a52-8d0e-4c1b-9a57-3e0d1b7a4c11');
@@ -118,6 +121,6 @@ describe('the result of a run that needs no list', () => {
 
         expect(page.text).toContain('Pemeriksaan internal');
         expect(page.text).toContain('4 pengiriman yang belum pernah dibuat');
-        expect(page.text).not.toContain('Tak dikenal di HRMS');
+        expect(page.text).not.toContain('Tak dikenal di Acme');
     });
 });

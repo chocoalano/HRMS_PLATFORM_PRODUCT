@@ -17,7 +17,7 @@ use crate::domains::earned_wage::delivery::http::handlers::{
 };
 use crate::domains::employees::delivery::http::handlers::{
     api_employee_app_access, api_employee_app_access_revocations, api_employee_exports, api_employee_imports,
-    api_employees, api_employment_changes, api_profile, api_profile_changes,
+    api_employees, api_employment_changes, api_profile, api_profile_changes, api_support_operations,
 };
 use crate::domains::integrations::delivery::http::handlers::inbound_webhooks;
 use crate::domains::leave::delivery::http::handlers::{
@@ -30,6 +30,7 @@ use crate::domains::organization::delivery::http::handlers::{
 use crate::domains::overtime::delivery::http::handlers::{api_overtime_decisions, api_overtime_requests};
 use crate::domains::payroll::delivery::http::handlers::api_payroll_acknowledgements;
 use crate::domains::reimbursement::delivery::http::handlers::api_receipt_readings;
+use crate::shared::auth::support::verify_support_call;
 use crate::shared::errors::api_errors;
 use crate::shared::notifications::handlers::{api_notification_preferences, api_notification_reads, api_notifications};
 use crate::shared::tenancy::handlers::contexts;
@@ -75,6 +76,16 @@ pub fn routes(route: &mut Router) {
         .group(|route| {
             route.get("/v1/hrms/kiosk", api_kiosk::show);
             route.post("/v1/hrms/kiosk/punches", api_kiosk_punches::store);
+        });
+    // Nor has the platform's support staff: an order the platform signed is checked before anything is read.
+    route
+        .middleware((
+            api_errors,
+            Throttle::per_minute(30).bucket("support"),
+            verify_support_call,
+        ))
+        .group(|route| {
+            route.post("/v1/hrms/support/operations/{operation}", api_support_operations::store);
         });
     route
         .middleware((

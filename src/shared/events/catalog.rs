@@ -702,7 +702,7 @@ pub const EVENTS: &[Entry] = &[
             "end_minute",
             "was",
         ],
-        "Pengajuan lembur dibatalkan; was berisi pending atau approved.",
+        "Pengajuan lembur dibatalkan; `was` berisi keadaan sebelumnya, `pending` atau `approved`.",
     ),
     event(
         "hrms.overtime.rejected.v1",
@@ -909,7 +909,7 @@ pub const EVENTS: &[Entry] = &[
             "days",
             "was",
         ],
-        "Pengajuan cuti dibatalkan; was berisi pending atau approved.",
+        "Pengajuan cuti dibatalkan; `was` berisi keadaan sebelumnya, `pending` atau `approved`.",
     ),
     event(
         "hrms.timeoff.rejected.v1",

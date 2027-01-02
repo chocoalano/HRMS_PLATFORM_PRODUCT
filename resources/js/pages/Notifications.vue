@@ -88,7 +88,10 @@ const guide = computed(() => ({
         <EmptyHeader>
             <EmptyMedia variant="icon"><BellIcon /></EmptyMedia>
             <EmptyTitle>Belum ada notifikasi</EmptyTitle>
-            <EmptyDescription>Pengingat muncul di sini 30, 14, 7, dan 1 hari sebelum harinya.</EmptyDescription>
+            <EmptyDescription
+                >Pengingat muncul di sini 30, 14, 7, dan 1 hari sebelum harinya; kontrak kerja juga 90 dan 60 hari
+                sebelumnya.</EmptyDescription
+            >
         </EmptyHeader>
     </Empty>
 

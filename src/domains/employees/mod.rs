@@ -46,6 +46,15 @@ mod application {
         pub mod share_figures;
         pub mod start_incoming;
         pub mod update_employee;
+
+        pub mod support {
+            pub mod add_role;
+            pub mod catalog;
+            pub mod grant_permission;
+            pub mod remove_role;
+            pub mod revoke_access;
+            pub mod revoke_permission;
+        }
     }
 }
 
@@ -69,6 +78,7 @@ mod domain {
     pub mod reminder;
     pub mod repositories;
     mod signature;
+    mod support;
 
     pub use access::{AccessChange, AccessStatus, LoginAccess};
     pub use account::{Account, Member};
@@ -99,6 +109,7 @@ mod domain {
         Applied, LetterValues, PLACEHOLDERS, SignatureReport, SignatureRequest, SignatureState, Template,
         TemplateDetails, fill, placeholders,
     };
+    pub use support::{EventDecision, NOT_FOR_SUPPORT, Operation, Spec, SupportOutcome, SupportRefusal};
 }
 
 /// How the ports are served: PostgreSQL for storage, HTTP for the platform.
@@ -167,6 +178,8 @@ mod tests {
     mod signature_tests;
     mod stored_names_tests;
     mod structure_edit_tests;
+    mod support_contract_tests;
+    mod support_operation_tests;
 }
 
 use infrastructure::encrypted_disk::EncryptedDisk;
@@ -194,8 +207,8 @@ use infrastructure::tenant_journal::TenantJournal;
 
 use crate::domains::organization::OrganizationPorts;
 
-pub use application::commands::Starting;
 pub use application::commands::{COLUMNS, EmployeeFilters, EmployeeForm, IDENTITY_FIELDS, IdentityForm, PTKP_STATUSES};
+pub use application::commands::{Starting, SupportCommand};
 pub use application::jobs::RevokeAccess;
 pub use application::ports::{
     Answer, AppAccess, Files, Journal, NoShows, Notices, OtherSignatures, Ports, SignatureProvider,
@@ -207,7 +220,8 @@ pub use application::services::{
     browse_employees, change_profile, create_employee, delete_employee, export_employees, export_identities,
     import_employees, link_account, manage_access, manage_assets, manage_documents, manage_employment, manage_identity,
     manage_offboarding, manage_permissions, manage_signatures, manage_templates, purge_former, reconcile,
-    report_attention, report_turnover, review_history, send_reminders, share_figures, start_incoming, update_employee,
+    report_attention, report_turnover, review_history, send_reminders, share_figures, start_incoming, support,
+    update_employee,
 };
 pub use domain::repositories::{
     AccessRepository, AccountDirectory, AssetRepository, DocumentRepository, EmployeeRepository, EmploymentRepository,
@@ -227,6 +241,7 @@ pub use domain::{
     Snapshot, Source, SourceRow, StatusCounts, Template, TemplateDetails, Wanted, access_state, compare, conflicts,
     duplicates, email_problem, fill, incoming_problem, may_invite, movement_only, movement_only_message,
 };
+pub use domain::{EventDecision, NOT_FOR_SUPPORT, Operation, Spec, SupportOutcome, SupportRefusal};
 pub use domain::{Evidence, ProfileChange, ProfileRefusal, ProfileRequest, ProfileRequestState};
 pub use domain::{OffboardingItem, OffboardingLine, Tick};
 pub use infrastructure::esign_consumer::ESignConsumer;

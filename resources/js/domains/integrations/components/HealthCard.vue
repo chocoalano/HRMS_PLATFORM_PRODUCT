@@ -6,6 +6,9 @@ import { Card, CardContent, CardDescription, CardHeader } from '@/shared/compone
 import { formatDateTime, formatNumber } from '@/shared/lib/format';
 import { durationText, healthLabels, healthTones, knownLabels } from '../schemas/labels';
 import type { HealthConnection } from '../types';
+import { useAppName } from '@/shared/composables/useAppName';
+
+const { appName } = useAppName();
 
 /**
  * One connection and how it is doing. A thing nobody set up is said not to be configured, never healthy,
@@ -28,7 +31,7 @@ const machines = computed(() => props.connection.kind === 'machines');
                 Belum ada yang diatur untuk sambungan ini, jadi tidak ada yang bisa dinilai sehat atau tidak.
             </CardDescription>
             <CardDescription v-else-if="connection.status === 'managed'">
-                Dijalankan platform. HRMS tidak menilai kesehatannya; hanya yang diketahuinya yang ditampilkan.
+                Dijalankan platform. {{ appName }} tidak menilai kesehatannya; hanya yang diketahuinya yang ditampilkan.
             </CardDescription>
         </CardHeader>
         <CardContent v-if="judged || connection.known.length" class="flex flex-col gap-1 text-sm">

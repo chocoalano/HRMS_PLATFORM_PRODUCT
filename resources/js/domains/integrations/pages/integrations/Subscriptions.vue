@@ -13,6 +13,9 @@ import LoadingRows from '../../components/LoadingRows.vue';
 import SubscriptionCard from '../../components/SubscriptionCard.vue';
 import SubscriptionForm from '../../components/SubscriptionForm.vue';
 import type { CatalogEvent, SecretRules, Subscription } from '../../types';
+import { useAppName } from '@/shared/composables/useAppName';
+
+const { appName } = useAppName();
 
 const props = defineProps<{
     tenant: string;
@@ -62,7 +65,7 @@ const guide = {
     <PageHeader
         :guide="guide"
         title="Langganan webhook"
-        description="Penerima event HRMS milik perusahaan ini, dan rahasia yang menandatangani kiriman ke mereka."
+        :description="`Penerima event ${appName} milik perusahaan ini, dan rahasia yang menandatangani kiriman ke mereka.`"
     >
         <template #actions>
             <Button data-tour="buat" :disabled="!allowed" @click="creating = true">

@@ -38,7 +38,7 @@ vi.mock('@inertiajs/vue3', async () => {
         }),
         router: { reload: vi.fn(), get: vi.fn(), post: vi.fn() },
         usePage: () => ({
-            props: { appName: 'HRMS', errors: inertia.errors, auth: { can: inertia.can } },
+            props: { appName: 'Acme', errors: inertia.errors, auth: { can: inertia.can } },
             flash: {},
         }),
         useForm: (initial: Record<string, unknown>) =>

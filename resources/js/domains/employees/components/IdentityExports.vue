@@ -78,7 +78,7 @@ function decide(request: number, approve: boolean) {
                     <Label for="identity_format">Format</Label>
                     <OptionSelect id="identity_format" v-model="form.format" class="w-44" :options="formats" />
                 </div>
-                <Button type="submit" :disabled="form.processing">Ajukan export</Button>
+                <Button type="submit" :disabled="form.processing">Ajukan ekspor</Button>
             </div>
         </form>
 

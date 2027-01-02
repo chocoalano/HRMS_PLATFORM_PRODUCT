@@ -182,7 +182,8 @@ pub async fn assess_period(ports: &impl Ports, scope: TenantScope, request: &Req
                 "Dikenai PPh Pasal 26 final 20% atas penghasilan bruto, bukan PPh 21 (PMK 168/2023 Pasal 14 ayat 1): {names}. Tarif P3B (perjanjian penghindaran pajak berganda) tidak dihitung; periksa dengan konsultan pajak."
             ),
             Note::CreditNotFigured => format!(
-                "Menjadi subjek pajak dalam negeri di tengah tahun: PPh Pasal 26 yang sudah dipotong sebelumnya dapat dikreditkan (PMK 168/2023 Pasal 14 ayat 3), tetapi HRMS tidak menghitung kreditnya: {names}."
+                "Menjadi subjek pajak dalam negeri di tengah tahun: PPh Pasal 26 yang sudah dipotong sebelumnya dapat dikreditkan (PMK 168/2023 Pasal 14 ayat 3), tetapi {} tidak menghitung kreditnya: {names}.",
+                laravel::config().app.name
             ),
             Note::BorneNotIncome => format!(
                 "Pajak ditanggung perusahaan tanpa gross-up: PMK 168/2023 menganggap pajak yang ditanggung pemberi kerja sebagai penghasilan (kenikmatan), tetapi di sini tidak ditambahkan ke penghasilan bruto: {names}. Aktifkan gross-up agar sesuai, atau konsultasikan ke konsultan pajak."

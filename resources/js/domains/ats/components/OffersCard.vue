@@ -17,6 +17,9 @@ import { useOfferActions } from '../composables/useOffers';
 import { offerStatusLabels, offerStatusVariant, outcomeActions, seatsNotice } from '../schemas/offer';
 import type { Offer, OfferPanel, Outcome } from '../types/offer';
 import OfferDialog from './OfferDialog.vue';
+import { useAppName } from '@/shared/composables/useAppName';
+
+const { appName } = useAppName();
 
 const props = defineProps<{
     tenant: string;
@@ -51,8 +54,7 @@ const dialog = computed(() => {
     if (now.kind === 'send') {
         return {
             title: 'Kirim offer ini?',
-            description:
-                'Isi surat dibekukan. HRMS tidak mengirim surel ke kandidat: unduh PDF-nya lalu teruskan sendiri.',
+            description: `Isi surat dibekukan. ${appName.value} tidak mengirim surel ke kandidat: unduh PDF-nya lalu teruskan sendiri.`,
             confirm: 'Kirim',
             reason: false,
             required: false,

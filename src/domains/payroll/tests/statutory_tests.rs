@@ -11,7 +11,7 @@ use crate::domains::payroll::report_payroll::{Filing, WithholdingRow};
 use crate::domains::statutory::{Slip, Taxpayer};
 use crate::shared::auth::access::permission;
 use crate::testing::fixtures::workforce::{Person, joins};
-use crate::testing::fixtures::{create, in_tenant, platform};
+use crate::testing::fixtures::{create, in_tenant, platform, renamed};
 
 const NOVEMBER: &str = "/payroll/cutoffs/2026-11";
 const DECEMBER: &str = "/payroll/cutoffs/2026-12";
@@ -617,17 +617,88 @@ fn text_a_spreadsheet_would_run_is_made_harmless_in_the_withholding_file() {
         }),
         filing: Filing::default(),
     };
-    let cells = withholding_cells(2026, &row).unwrap();
+    let cells = withholding_cells(2026, &row, "Acme").unwrap();
 
     assert_eq!(&cells[1..5], ["'=1+1", "'@SUM(A1)", "'+62", "'-1"]);
     assert_eq!(cells[6..14], ["1", "2", "3", "4", "5", "6", "7", "8"]);
-    assert!(withholding_cells(2026, &WithholdingRow { slip: None, ..row }).is_none());
+    assert!(withholding_cells(2026, &WithholdingRow { slip: None, ..row }, "Acme").is_none());
     let _ = PERIOD;
 }
 
 // ---------------------------------------------------------------------------------------------
 // Fase 10: what decides which tax a person is under, as the period lines and the files have it.
 // ---------------------------------------------------------------------------------------------
+
+#[laravel::test(app = renamed)]
+async fn the_refusal_of_a_status_the_regulation_does_not_know_names_the_application_as_configured(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let office = bridge(&app, &platform).await;
+    let tina = tax_officer(&app, &platform).await;
+    switch_on(&app, &office, &tina, ["K/0", "K/0"]).await;
+
+    tina.put(
+        &app,
+        &format!("/statutory/employees/{}", office.budi_id),
+        json!({ "status": "K/I" }),
+    )
+    .await
+    .assert_redirect_back_with_errors(&["status"]);
+
+    let said = prop(&app, &tina, "/statutory/employees", "errors").await["status"].to_string();
+    assert!(
+        said.contains("Acme hanya mengenal TK/0") && !said.contains("HRMS"),
+        "{said}"
+    );
+}
+
+#[laravel::test(app = renamed)]
+async fn a_warning_that_a_credit_is_not_figured_names_the_application_as_configured(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let office = bridge(&app, &platform).await;
+    let tina = tax_officer(&app, &platform).await;
+    switch_on(&app, &office, &tina, ["K/0", "K/0"]).await;
+    tina.put(
+        &app,
+        &format!("/statutory/employees/{}", office.budi_id),
+        json!({ "status": "K/0", "residency": "domestic", "domestic_from": "2026-11-01" }),
+    )
+    .await
+    .assert_redirect_back_without_errors();
+
+    preview(&app, &office, "2026-11").await;
+
+    let warnings = prop(&app, &office.hr, NOVEMBER, "readiness").await["warnings"].to_string();
+    assert!(warnings.contains("Acme tidak menghitung kreditnya"), "{warnings}");
+    assert!(!warnings.contains("HRMS"), "{warnings}");
+}
+
+#[laravel::test(app = renamed)]
+async fn the_withholding_files_name_the_application_as_configured(app: Application) {
+    let platform = platform();
+    let _fake = platform.serve();
+    let office = bridge(&app, &platform).await;
+    let tina = tax_officer(&app, &platform).await;
+    switch_on(&app, &office, &tina, ["K/0", "K/0"]).await;
+    for month in ["2026-11", "2026-12"] {
+        preview(&app, &office, month).await;
+        office
+            .finance
+            .post(&app, &format!("/payroll/cutoffs/{month}/lock"), json!({}))
+            .await
+            .assert_redirect_back_without_errors();
+    }
+
+    let bpa1 = tina.get(&app, "/payroll/withholding/bpa1?year=2026").await.text();
+    let slips = tina.get(&app, "/payroll/withholding/file?year=2026").await.text();
+
+    assert!(bpa1.contains("PPh 21 yang dipotong menurut Acme"), "{bpa1}");
+    assert!(bpa1.contains("Zakat tidak dicatat di Acme"), "{bpa1}");
+    assert!(bpa1.contains("Data bantu dari Acme."), "{bpa1}");
+    assert!(slips.contains("Data bantu dari Acme."), "{slips}");
+    assert!(!bpa1.contains("HRMS") && !slips.contains("HRMS"));
+}
 
 #[laravel::test(app = create)]
 async fn a_status_the_regulation_does_not_know_is_refused_and_says_why(app: Application) {
@@ -925,7 +996,7 @@ async fn the_data_for_the_bpa1_template_follows_its_columns_and_leaves_blank_wha
 
 #[test]
 fn the_bpa1_data_is_safe_to_open_in_a_spreadsheet_and_a_year_in_part_is_annualized() {
-    use crate::domains::payroll::delivery::http::responses::{BPA1_COLUMNS, bpa1_cells};
+    use crate::domains::payroll::delivery::http::responses::{BPA1_COLUMNS, bpa1_cells, bpa1_columns};
 
     let row = WithholdingRow {
         employee_number: "=1+1".to_owned(),
@@ -956,9 +1027,12 @@ fn the_bpa1_data_is_safe_to_open_in_a_spreadsheet_and_a_year_in_part_is_annualiz
             ..Filing::default()
         },
     };
-    let cells = bpa1_cells(2024, &row).unwrap();
+    let cells = bpa1_cells(2024, &row, "Acme").unwrap();
 
     assert_eq!(cells.len(), BPA1_COLUMNS.len());
+    assert!(bpa1_columns("Acme").contains(&"(Bukan kolom templat) PPh 21 yang dipotong menurut Acme".to_owned()));
+    assert!(bpa1_columns("Acme").iter().all(|column| !column.contains("{app}")));
+    assert!(cells[30].starts_with("Data bantu dari Acme. ") && cells[30].contains("Zakat tidak dicatat di Acme"));
     assert_eq!(cells[4], "Foreign");
     assert_eq!(cells[6], "'-1");
     assert_eq!(cells[8], "'+Manajer");
@@ -969,5 +1043,5 @@ fn the_bpa1_data_is_safe_to_open_in_a_spreadsheet_and_a_year_in_part_is_annualiz
     assert_eq!(&cells[27..29], ["'=1+1", "'@SUM(A1)"]);
     assert!(cells[30].contains("WNA: isi nomor paspor"));
     // A person who is not settled has no row, and neither has one who was not taxed in the year.
-    assert!(bpa1_cells(2024, &WithholdingRow { slip: None, ..row }).is_none());
+    assert!(bpa1_cells(2024, &WithholdingRow { slip: None, ..row }, "Acme").is_none());
 }

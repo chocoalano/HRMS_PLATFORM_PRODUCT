@@ -68,7 +68,7 @@ const statusLabel = computed(() => new Map(props.statuses.map((choice) => [choic
                 <TableHead scope="col">Departemen</TableHead>
                 <TableHead scope="col">Jabatan</TableHead>
                 <TableHead scope="col">Status</TableHead>
-                <TableHead scope="col" class="pr-5">Akses login</TableHead>
+                <TableHead scope="col" class="pr-5">Akses masuk</TableHead>
             </TableRow>
         </TableHeader>
         <TableBody class="max-sm:block">

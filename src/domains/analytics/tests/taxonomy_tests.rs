@@ -12,6 +12,24 @@ use crate::domains::analytics::domain::taxonomy::{
     object_of,
 };
 
+#[test]
+fn no_label_names_the_product_and_each_uses_the_words_of_the_pages() {
+    for action in known_actions() {
+        let label = label_of(action).expect("every known action has a label");
+        for word in ["HRMS", "upah dini", "swafoto"] {
+            assert!(!label.contains(word), "{action}: {label}");
+        }
+    }
+    assert_eq!(
+        label_of("earned_wage.policy_saved"),
+        Some("Kebijakan upah lebih awal disimpan")
+    );
+    assert_eq!(
+        label_of("attendance.selfie_viewed"),
+        Some("Foto selfie absensi dilihat")
+    );
+}
+
 fn source(path: &str) -> String {
     let path: PathBuf = Path::new(env!("CARGO_MANIFEST_DIR")).join(path);
     fs::read_to_string(&path).unwrap_or_else(|error| panic!("{}: {error}", path.display()))

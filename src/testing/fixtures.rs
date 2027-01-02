@@ -87,6 +87,12 @@ pub fn create() -> Application {
     configure(&FakePlatform::new()).create()
 }
 
+/// An application whose `APP_NAME` is not the tests' usual one, for text that has to name the product as
+/// configured.
+pub fn renamed() -> Application {
+    configure(&FakePlatform::new()).with_env("APP_NAME", "Acme").create()
+}
+
 /// Two people at the platform: Sari in two tenants, Budi in one.
 pub fn platform() -> FakePlatform {
     let platform = FakePlatform::new();
@@ -774,5 +780,123 @@ pub mod workforce {
                 .unwrap();
         })
         .await;
+    }
+}
+
+/// What the platform's support staff send: a signed order, and the call that carries it.
+pub mod support {
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use laravel::model::create;
+    use laravel::testing::TestRequest;
+    use laravel::testing::prelude::*;
+    use serde_json::{Value, json};
+    use sso_sas::testing::FakePlatform;
+
+    use crate::shared::tenancy::Tenant;
+
+    pub const ROUTE: &str = "/api/v1/hrms/support/operations";
+    /// The operator of the orders below, as the platform names them.
+    pub const SUB: &str = "7f0c2d9e-1c1b-4c0e-9a55-0a3f6b8d2e10";
+    /// Who gave the agreement the orders below carry, as the platform names them.
+    pub const APPROVER: &str = "sub-penyetuju";
+
+    /// The parameters the shared test vector hashes.
+    pub fn params() -> Value {
+        json!({ "employee_number": "E-001", "role": "hr_manager" })
+    }
+
+    /// The central row of a test tenant, as HRMS makes it the first time someone reaches it.
+    pub async fn local_tenant(slug: &str) -> Tenant {
+        Tenant::first_or_create(
+            Tenant::sso_tenant_id.eq(super::tenant_id(slug)),
+            create!(Tenant { name: slug, .. }),
+        )
+        .await
+        .expect("the tenant row")
+    }
+
+    /// A member of the tenant with the employee record E-001, whom the operations of the tests work on:
+    /// as if they had signed in and HR had linked them. Done once.
+    pub async fn seed_member(slug: &str) {
+        use crate::domains::employees::records::Employee;
+        use crate::shared::auth::User;
+        use crate::shared::auth::access;
+        use crate::shared::tenancy::TenantUser;
+
+        if User::first_where(User::sub.eq("sub-seed")).await.unwrap().is_some() {
+            return;
+        }
+        let tenant = local_tenant(slug).await;
+        let user = create!(User {
+            sub: "sub-seed",
+            name: "Seed",
+            email: "seed@example.test",
+        })
+        .await
+        .unwrap();
+        create!(TenantUser {
+            tenant_id: tenant.id,
+            user_id: user.id,
+        })
+        .await
+        .unwrap();
+        super::in_tenant(slug, async || {
+            access::ensure_tenant(&tenant).await.unwrap();
+            access::grant_default_role(&tenant, &user).await.unwrap();
+            create!(Employee {
+                tenant_id: tenant.id,
+                employee_number: "E-001",
+                full_name: "Seed",
+                user_id: Some(user.id),
+            })
+            .await
+            .unwrap();
+        })
+        .await;
+    }
+
+    /// The claims of a fresh order for `operation` on a test tenant. Each has a `jti` of its own, and
+    /// carries an agreement of its own, and the second person who gave it, which the operations that
+    /// need one ask for. A test that needs none sets both to `null`.
+    pub fn claims(slug: &str, operation: &str, params: &Value) -> Value {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let number = NEXT.fetch_add(1, Ordering::Relaxed);
+        let now = laravel::now().timestamp().as_second();
+
+        json!({
+            "iss": FakePlatform::URL,
+            "aud": FakePlatform::CLIENT_ID,
+            "sub": SUB,
+            "name": "Dewi Dukungan",
+            "tenant": super::tenant_id(slug),
+            "operation": operation,
+            "ticket": "TKT-500",
+            "reason": "Karyawan pindah divisi dan tidak lagi mengelola cuti",
+            "params_sha256": crate::shared::auth::support::params_sha256(params),
+            "approval": number + 1000,
+            "approver": APPROVER,
+            "run": number,
+            "jti": format!("jti-{}-{number}", std::process::id()),
+            "iat": now,
+            "exp": now + 300,
+        })
+    }
+
+    pub fn header(typ: &str) -> Value {
+        json!({ "alg": "RS256", "typ": typ, "kid": "test-key" })
+    }
+
+    /// The order as the platform signs it.
+    pub fn order(platform: &FakePlatform, claims: &Value) -> String {
+        platform.sign_with(&header("support+jwt"), claims)
+    }
+
+    /// The call that carries `token` to `operation`, with a body for the tenant and the params.
+    pub fn call(app: &Application, token: &str, operation: &str, tenant: &str, params: &Value) -> TestRequest {
+        app.post(format!("{ROUTE}/{operation}"))
+            .token(token)
+            .header("accept", "application/json")
+            .json(json!({ "tenant": tenant, "params": params }))
     }
 }

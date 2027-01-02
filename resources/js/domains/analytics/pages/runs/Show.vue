@@ -76,7 +76,7 @@ const guide = computed(() => ({
             ? 'Berkas bisa diekspor setelah run selesai dan selama belum melewati masa simpannya.'
             : mayExport.value
               ? 'Ajukan ekspor bila perlu berkas. Kelasnya menentukan apakah tujuan dan persetujuan diminta; berkas bisa diunduh satu kali.'
-              : 'Berkas laporan ini hanya bisa diekspor oleh pemegang izin ekspor analytics.',
+              : 'Berkas laporan ini hanya bisa diekspor oleh pemegang izin ekspor analitik.',
     ],
 }));
 </script>

@@ -33,7 +33,7 @@ const MISMATCH: &str = "tenant identity mismatch";
 const BUSY_RETRY_AFTER: Duration = Duration::from_millis(250);
 /// The newest file in `database/tenant/`, which a database must have recorded to be served. A test
 /// holds this to the folder.
-pub const NEWEST_MIGRATION: &str = "2026_12_23_100000_add_access_watch_hours";
+pub const NEWEST_MIGRATION: &str = "2027_01_02_100000_add_approval_to_support_calls";
 
 /// How to reach tenant databases. Only the database and the role differ between tenants.
 #[derive(Clone, Section)]

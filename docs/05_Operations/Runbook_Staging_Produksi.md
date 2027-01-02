@@ -106,6 +106,21 @@ Migrasi tenant ikut di binary **platform**, sedangkan HRMS menolak tenant yang b
 6. Restart worker dan scheduler kedua aplikasi: mereka menjalankan kode saat dibangun.
 7. Periksa `/up`, masuk sebagai satu pengguna, buka Absensi.
 
+### Urutan rilis
+
+Platform **tidak membaca migrasi HRMS dari server**. Ia mengompilasi berkas di `HRMS/database/tenant/` ke dalam binary-nya saat dibangun (`db::migrations!("../HRMS/database/tenant")` di `SSO-AUTH/src/tenancy/migrator.rs`, dan `build.rs` menandai folder itu agar platform dibangun ulang bila isinya berubah). Akibatnya `tenants:migrate` hanya menerapkan berkas yang **sudah ada di disk saat binary platform dibangun**. Binary platform yang lebih tua tidak mengenal migrasi baru, dan `tenants:migrate` darinya melaporkan "terbaru" padahal HRMS yang baru menolaknya.
+
+HRMS menolak tenant yang belum sampai migrasi terbaru: semua rute HRMS yang membuka database tenant menjawab 503, yaitu `tenant_not_ready` di API dan "Organisasi sedang disiapkan" di web. Yang diperiksa adalah baris di `hrms.migrations` bernama `NEWEST_MIGRATION` (`src/shared/tenancy/runtime.rs`), yang harus sama dengan berkas terbaru di `database/tenant/` (dijaga tes `readiness_asks_for_the_newest_migration`). Saat dokumen ini ditulis nilainya `2027_01_02_100000_add_approval_to_support_calls`. Siapa pun yang menambah migrasi tenant wajib menaikkan nilai itu dalam komit yang sama.
+
+Urutan yang benar untuk rilis yang membawa migrasi tenant baru:
+
+1. Putuskan komit HRMS yang dirilis, **termasuk semua berkas migrasi barunya**. Jangan menambah berkas migrasi sesudah platform dibangun; bila terjadi, bangun ulang platform dan ulangi dari langkah 2.
+2. Bangun platform dari checkout yang berdampingan dengan komit HRMS itu (`cargo build --release` di `SSO-AUTH`), lalu bangun HRMS dari komit yang sama.
+3. Hentikan HRMS, lalu pasang binary platform baru dan restart platform. Bila rilis platform membawa migrasi pusat baru, jalankan `./example-app migrate --force` lebih dulu.
+4. `./example-app tenants:migrate` (semua tenant, atau satu slug), lalu `./example-app tenants:migration-status`: **tidak boleh ada yang tertunda dan tidak boleh ada yang gagal**. Perintah keluar dengan kode 1 bila ada tenant yang gagal.
+5. Pasang binary HRMS baru, `./hrms migrate --force` untuk database pusat HRMS, lalu jalankan web, worker, dan scheduler.
+6. Periksa satu tenant: masuk dan buka satu halaman, atau panggil `GET /api/v1/hrms/context`. Jawaban 503 `tenant_not_ready` berarti tenant itu belum dimigrasi (ulangi langkah 4 untuk slug-nya).
+
 Untuk mundur, pulihkan cadangan ke database baru dengan `tenants:restore`. Migrasi tidak bisa dibatalkan.
 
 ## 6. Cadangan dan pemantauan

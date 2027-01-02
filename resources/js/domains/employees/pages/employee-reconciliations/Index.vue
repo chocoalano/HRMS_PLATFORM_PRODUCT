@@ -24,6 +24,9 @@ import {
     statusLabels,
 } from '../../schemas/labels';
 import type { EmployeeStatus, ReconciliationChecks, ReconciliationIssue } from '../../types';
+import { useAppName } from '@/shared/composables/useAppName';
+
+const { appName, nameApp } = useAppName();
 
 const props = defineProps<{
     tenant: string;
@@ -75,8 +78,10 @@ const guide = computed(() => ({
                   'Tiap perbedaan menjadi satu selisih dengan tenggat tujuh hari. Pilih penanggung jawabnya.',
                   'Setelah dibereskan, tekan Tandai selesai dan tulis apa yang dilakukan.',
               ]
-            : ['Daftar selisih menunjukkan beda antara HRMS dan data Finance atau cabang, beserta tenggatnya.']),
-        'Bagian Pemeriksaan data HRMS menunjukkan data ganda, karyawan tanpa akun, dokumen kedaluwarsa, dan dokumen yang belum ditandatangani.',
+            : [
+                  `Daftar selisih menunjukkan beda antara ${appName.value} dan data Finance atau cabang, beserta tenggatnya.`,
+              ]),
+        `Bagian Pemeriksaan data ${appName.value} menunjukkan data ganda, karyawan tanpa akun, dokumen kedaluwarsa, dan dokumen yang belum ditandatangani.`,
     ],
 }));
 </script>
@@ -145,7 +150,7 @@ const guide = computed(() => ({
                         <div class="min-w-0">
                             <h3 class="text-sm font-medium break-words">
                                 {{ issue.employee_number }} ·
-                                {{ reconciliationFieldLabels[issue.field] ?? issue.field }}
+                                {{ nameApp(reconciliationFieldLabels[issue.field] ?? issue.field) }}
                             </h3>
                             <p class="text-sm text-muted-foreground">Tenggat {{ formatDate(issue.due_on) }}</p>
                         </div>
@@ -157,7 +162,7 @@ const guide = computed(() => ({
                     <CardContent class="flex flex-col gap-3">
                         <dl class="grid grid-cols-2 gap-3 text-sm">
                             <div>
-                                <dt class="text-muted-foreground">Di HRMS</dt>
+                                <dt class="text-muted-foreground">Di {{ appName }}</dt>
                                 <dd class="break-words">{{ read(issue.field, issue.hrms_value) }}</dd>
                             </div>
                             <div>
@@ -218,7 +223,7 @@ const guide = computed(() => ({
     </section>
 
     <section data-tour="pemeriksaan" aria-labelledby="pemeriksaan">
-        <h2 id="pemeriksaan" class="mb-3 text-base font-medium">Pemeriksaan data HRMS</h2>
+        <h2 id="pemeriksaan" class="mb-3 text-base font-medium">Pemeriksaan data {{ appName }}</h2>
         <div class="grid items-start gap-4 md:grid-cols-2 xl:grid-cols-4">
             <Card>
                 <CardHeader>

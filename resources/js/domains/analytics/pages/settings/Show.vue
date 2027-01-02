@@ -68,7 +68,7 @@ const guide = {
         :back="{ href: analyticsRoutes.dashboard, label: 'Ringkasan' }"
     />
 
-    <Notice v-if="!allowed" tone="warning">Anda tidak punya izin mengelola analytics di organisasi ini.</Notice>
+    <Notice v-if="!allowed" tone="warning">Anda tidak punya izin mengelola analitik di organisasi ini.</Notice>
     <div v-else class="flex flex-col gap-6">
         <Notice v-if="problems.threshold" tone="danger">{{ problems.threshold }}</Notice>
         <Notice v-if="problems.hours" tone="danger">{{ problems.hours }}</Notice>

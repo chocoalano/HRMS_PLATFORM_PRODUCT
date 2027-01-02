@@ -9,8 +9,8 @@ use serde_json::{Map, Value, json};
 use crate::domains::employees::change_profile::Paper;
 use crate::domains::employees::{
     AssetDetails, AssetKind, AssetStatus, ContractEndProblem, DocumentKind, Employed, Employee, EmployeeForm,
-    EmployeeStatus, EmploymentTerms, EmploymentType, Handover, IdentityForm, Movement, ProfileChange, Return, Source,
-    TemplateDetails, Wanted,
+    EmployeeStatus, EmploymentTerms, EmploymentType, Handover, IdentityForm, Movement, Operation, ProfileChange,
+    Return, Source, SupportCommand, TemplateDetails, Wanted,
 };
 use crate::shared::auth::access::permission;
 pub use crate::shared::pagination::Paging;
@@ -145,10 +145,10 @@ pub struct ExportOptions {
 pub struct ImportFile {
     #[validate(
         required.message("Pilih file yang akan diimpor."),
-        extensions("xlsx", "csv").message("File harus berformat .xlsx atau .csv."),
+        extensions("xlsx", "csv").message("Berkas harus berformat .xlsx atau .csv."),
         max_kilobytes(5120).message("Ukuran file paling besar 5 MB."),
         invalid = "Pilih file yang akan diimpor.",
-        label = "File"
+        label = "Berkas"
     )]
     pub file: UploadedFile,
 }
@@ -686,10 +686,10 @@ pub struct ComparisonFile {
     pub source: String,
     #[validate(
         required.message("Pilih file yang akan dibandingkan."),
-        extensions("xlsx", "csv").message("File harus berformat .xlsx atau .csv."),
+        extensions("xlsx", "csv").message("Berkas harus berformat .xlsx atau .csv."),
         max_kilobytes(5120).message("Ukuran file paling besar 5 MB."),
         invalid = "Pilih file yang akan dibandingkan.",
-        label = "File"
+        label = "Berkas"
     )]
     pub file: UploadedFile,
 }
@@ -978,9 +978,9 @@ pub fn api_status(word: &str) -> Option<EmployeeStatus> {
 pub struct ApiImport {
     #[validate(
         required.message("Kirim file di field `file`."),
-        extensions("xlsx", "csv").message("File harus berformat .xlsx atau .csv."),
+        extensions("xlsx", "csv").message("Berkas harus berformat .xlsx atau .csv."),
         max_kilobytes(5120).message("Ukuran file paling besar 5 MB."),
-        label = "File"
+        label = "Berkas"
     )]
     pub file: UploadedFile,
     /// Check the file without writing anything.
@@ -1216,5 +1216,86 @@ pub struct ProfileDecisionForm {
 impl ValidatesRequest for ProfileDecisionForm {
     async fn authorize(request: &Request) -> laravel::Result<bool> {
         Workspace::allows(request, permission::EMPLOYEES_SENSITIVE).await
+    }
+}
+
+/// What a call of the platform's support staff carries: the tenant, which the order already named and
+/// which is only compared, and the parameters. Nothing else is taken.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SupportBody {
+    #[allow(dead_code)]
+    pub tenant: String,
+    pub params: Value,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OfEmployeeRole {
+    employee_number: String,
+    role: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OfEmployeePermission {
+    employee_number: String,
+    permission: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct OfEmployee {
+    employee_number: String,
+}
+
+/// The longest number of an employee the platform's catalog lets through.
+const LONGEST_EMPLOYEE_NUMBER: usize = 64;
+
+/// What `params` come to for this operation, or why they are not its own: a key it does not take, a
+/// missing or mistyped one, a number that is not a plain one.
+pub fn support_command(operation: Operation, params: Value) -> Result<SupportCommand, &'static str> {
+    const REFUSED: &str = "Parameter tidak sesuai dengan operasi ini.";
+    let number = |number: String| {
+        let length = number.chars().count();
+        let plain = number == number.trim() && !number.chars().any(char::is_control);
+
+        ((1..=LONGEST_EMPLOYEE_NUMBER).contains(&length) && plain)
+            .then_some(number)
+            .ok_or(REFUSED)
+    };
+
+    match operation {
+        Operation::AddRole | Operation::RemoveRole => {
+            let given: OfEmployeeRole = serde_json::from_value(params).map_err(|_| REFUSED)?;
+            let (employee_number, role) = (number(given.employee_number)?, given.role);
+
+            Ok(match operation {
+                Operation::AddRole => SupportCommand::AddRole { employee_number, role },
+                _ => SupportCommand::RemoveRole { employee_number, role },
+            })
+        }
+        Operation::GrantPermission | Operation::RevokePermission => {
+            let given: OfEmployeePermission = serde_json::from_value(params).map_err(|_| REFUSED)?;
+            let (employee_number, permission) = (number(given.employee_number)?, given.permission);
+
+            Ok(match operation {
+                Operation::GrantPermission => SupportCommand::GrantPermission {
+                    employee_number,
+                    permission,
+                },
+                _ => SupportCommand::RevokePermission {
+                    employee_number,
+                    permission,
+                },
+            })
+        }
+        Operation::RevokeAccess => {
+            let given: OfEmployee = serde_json::from_value(params).map_err(|_| REFUSED)?;
+
+            Ok(SupportCommand::RevokeAccess {
+                employee_number: number(given.employee_number)?,
+            })
+        }
     }
 }

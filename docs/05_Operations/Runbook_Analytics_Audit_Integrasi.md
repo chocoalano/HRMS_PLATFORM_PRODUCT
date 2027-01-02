@@ -19,9 +19,17 @@ Pengiriman, pemrosesan inbox, pemantauan insiden, dan pemindaian anomali berjala
 | `integrations:process-inbox` | tiap menit | memproses laporan masuk (e-sign) yang jatuh tempo |
 | `integrations:watch-incidents` | tiap 5 menit | membuka insiden otomatis dan membunyikan bel SLA |
 | `analytics:scan-access` | tiap 15 menit | pemindaian anomali akses |
-| `analytics:purge-outputs` | harian 19:45 | menghapus berkas keluaran run yang kedaluwarsa |
+| `analytics:sweep-runs` | tiap 5 menit | menghentikan run laporan yang masih antre atau berjalan tetapi tidak bergerak lebih dari 20 menit (pekerjaannya hilang): run dicatat gagal dan satu baris masuk jejak audit. Aman dijalankan berulang (`src/domains/analytics/application/jobs.rs`, `STUCK_AFTER_MINUTES`) |
+| `analytics:purge-outputs` | harian 19:45 | menghapus berkas keluaran run yang kedaluwarsa menurut `output_retention_days` (lihat di bawah tabel) |
 | `integrations:purge-old` | harian 20:00 (UTC) | membuang butir integrasi yang sudah selesai dan melewati retensi (bagian 7); tidak menyentuh baris audit |
 | `outbox:status`, `outbox:retry` | manual | lihat dan hidupkan lagi event outbox yang disisihkan |
+
+Dua pengaturan tenant memengaruhi pekerjaan di atas. Keduanya diatur pemegang `analytics.manage` di halaman pengaturan analitik (`/analytics/settings`); nilai yang tidak pernah disimpan memakai bawaan kode (`src/domains/analytics/domain/settings.rs`):
+
+| Pengaturan | Bawaan | Rentang sah | Arti |
+|---|---|---|---|
+| `output_retention_days` | 7 hari | 1 sampai 30 | berapa lama berkas keluaran run laporan disimpan sebelum `analytics:purge-outputs` menghapusnya |
+| `privacy_threshold` | 5 orang | 3 sampai 50 | sel yang berisi orang lebih sedikit dari ini disembunyikan (tampil `<N`) di tempat ia bisa menunjuk satu orang |
 
 Di server, jalankan dari folder aplikasi: `./hrms <perintah>` (di mesin pengembangan: `laravel <perintah>` atau `cargo run -- <perintah>`). Daftar perintah yang terdaftar: `./hrms list`.
 
@@ -65,7 +73,7 @@ Yang di luar kode dan karena itu **usulan**, bukan perilaku aplikasi, ditandai (
 2. Periksa hold: di `/audit/retention`, daftar hold yang berlaku dan yang dilepas. Pasang hold untuk semua yang tidak boleh hilang **sebelum** melanjutkan.
 3. Catat angka acuan dari laporan "layak dilepas" (per kategori dan bulan) beserta tanggalnya.
 4. Cadangkan. `./example-app tenants:backup <slug>` di platform (tujuh berkas terakhir disimpan di `TENANCY_BACKUP_PATH`), dan (usulan) salinan baris yang akan dilepas ke arsip luar yang diberi checksum, karena penghapusan tidak bisa dibatalkan.
-5. Sambung ke database tenant (`<TENANCY_PREFIX>_tenant_<id>`; lihat `SSO-AUTH/docs/tenancy-operations.md`) **sebagai role pemilik tabel** (`..._owner`) atau role admin, **bukan** role runtime. Tabel ada di skema `hrms`.
+5. Sambung ke database tenant, **bukan** sebagai role runtime. Nama database: `<TENANCY_PREFIX>_tenant_<uuid tenant tanpa tanda hubung>` (32 digit heksadesimal huruf kecil; lihat `SSO-AUTH/src/tenancy/mod.rs`, `new_database_name`, dan `SSO-AUTH/docs/tenancy-operations.md`). Pemilik tabel adalah peran `<TENANCY_PREFIX>_t<32 digit>_owner`, yang dibuat `NOLOGIN`: **tidak bisa dipakai untuk masuk**. Sambung sebagai pengguna `TENANCY_ADMIN_URL` platform (pengguna itu diberi peran pemilik oleh provisioner), lalu ambil peran itu di sesi: `SET ROLE "<TENANCY_PREFIX>_t<32 digit>_owner";`. Tanpa `SET ROLE`, pengguna admin yang bukan superuser tidak memiliki tabelnya dan `ALTER TABLE ... DISABLE TRIGGER` ditolak. Tabel ada di skema `hrms`. (Rujukan kode: `SSO-AUTH/src/tenancy/provisioner.rs`, `build_database`: `CREATE ROLE ... NOLOGIN`, `GRANT "<owner>" TO CURRENT_USER`; `tenancy::schema_owner` memakai `SET ROLE` yang sama.)
 6. Pastikan database itu hanya berisi satu `tenant_id`: `SELECT DISTINCT tenant_id FROM hrms.audit_events;` harus satu nilai. Bila lebih dari satu, **berhenti**.
 7. Daftar aksi tiap kategori tidak ada di database. Sumbernya taksonomi di kode (`src/domains/analytics/domain/taxonomy.rs`, fungsi `actions_of`; halaman Jejak audit memuat daftar yang sama untuk penyaring). Minta pengembang menyerahkan daftar aksi untuk kategori dan versi yang berjalan. Tidak ada ekspor daftar itu dari aplikasi.
 8. Hitung dengan kueri yang meniru laporan; hasilnya harus sama dengan angka acuan (selisih kecil wajar bila ada baris baru yang lewat batas sejak laporan dibuat):
@@ -128,7 +136,7 @@ Halaman **Integrasi > Antrean gagal** (`/integrations/dead-letters`, `integratio
 
 ### 2.1 Melihat
 
-- Halaman di atas, dengan penyaring `?source=`. Sumber selain kelima di atas menjawab 404.
+- Halaman di atas, dengan penyaring `?source=`. Nilai `?source=` yang tidak dikenal **diabaikan** dan semua sumber ditampilkan (bukan 404). Sumber yang tidak dikenal menjawab 404 hanya pada alamat yang memuatnya di jalur: `/integrations/dead-letters/{source}/{item}` (lihat isi dan buang), `/integrations/dead-letters/{source}/{item}/resend`, dan `/integrations/dead-letters/{source}/resends`.
 - `./hrms outbox:status` untuk outbox: per tenant jumlah yang menunggu dan yang disisihkan, dan event yang menahan antrean. Keluar dengan kode 1 bila ada yang disisihkan atau tenant tak terbaca (cocok untuk pemantauan). Yang sudah dibuang orang tidak dihitung.
 - Insiden otomatis (bagian 5) terbuka bila butir gagal mencapai 10.
 

@@ -182,6 +182,8 @@ describe('the pages', () => {
         expect(shown).toContain('Buang draf');
         expect(shown).toContain('Draf versi 2');
         expect(shown).not.toContain('Hapus kursus');
+        // The server refuses more than 180 days (`MAX_RENEW_DAYS`), so the hint says so.
+        expect(shown).toContain('dan tidak lebih dari 180 hari');
     });
 
     it('offers to move those still on an older version, only while there are some', async () => {

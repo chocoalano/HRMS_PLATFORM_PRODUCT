@@ -3,7 +3,7 @@ import type { FeeBearer, FeeKind, Policy, Provider, Repayment, Sandbox, Withdraw
 
 /** What HRMS is and is not here. Said on every page of the feature. */
 export const NOT_A_PROVIDER =
-    'HRMS bukan penyedia penarikan upah lebih awal dan tidak memegang dana. Pencairan dilakukan penyedia milik perusahaan; HRMS menghitung batas, mencatat, dan memotongnya dari gaji.';
+    '{app} bukan penyedia penarikan upah lebih awal dan tidak memegang dana. Pencairan dilakukan penyedia milik perusahaan; {app} menghitung batas, mencatat, dan memotongnya dari gaji.';
 
 export const statusLabels: Record<WithdrawalStatus, string> = {
     requested: 'Dikirim ke penyedia',

@@ -1476,11 +1476,11 @@ async fn a_missing_wrong_or_broken_file_is_an_error_on_file(app: Application) {
         )
         .await
         .assert_redirect_back_with_errors(&["file"])
-        .assert_invalid_messages(&[("file", "File harus berformat .xlsx atau .csv.")]);
+        .assert_invalid_messages(&[("file", "Berkas harus berformat .xlsx atau .csv.")]);
         budi.upload(&app, tenant_id("maju-jaya"), "karyawan.xlsx", b"bukan excel".to_vec())
             .await
             .assert_redirect_back_with_errors(&["file"])
-            .assert_invalid_messages(&[("file", "File .xlsx tidak dapat dibaca.")]);
+            .assert_invalid_messages(&[("file", "Berkas .xlsx tidak dapat dibaca.")]);
         budi.upload(
             &app,
             tenant_id("maju-jaya"),
@@ -1497,7 +1497,7 @@ async fn a_missing_wrong_or_broken_file_is_an_error_on_file(app: Application) {
             .assert_inertia()
             .equals(
                 "row_errors",
-                json!([{ "row": 0, "column": "file", "message": "File tidak berisi baris data." }]),
+                json!([{ "row": 0, "column": "file", "message": "Berkas tidak berisi baris data." }]),
             )
             .equals("total_errors", 1);
         assert_eq!(count_in("maju-jaya").await, 0);

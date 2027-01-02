@@ -10,6 +10,9 @@ import { formatDateTime, formatNumber } from '@/shared/lib/format';
 import { useRedelivery } from '../composables/useReconciliation';
 import { groupsOf } from '../schemas/reconciliation';
 import type { ReconciliationDetail } from '../types';
+import { useAppName } from '@/shared/composables/useAppName';
+
+const { appName } = useAppName();
 
 /** What one reconciliation found. An unknown id is reported and never changed: HRMS has no such event. */
 const props = defineProps<{ tenant: string; run: ReconciliationDetail }>();
@@ -20,13 +23,12 @@ const list = computed(() => props.run.kind === 'list');
 
 const titles = {
     missing: 'Kurang di penerima',
-    unknown: 'Tak dikenal di HRMS',
+    unknown: `Tak dikenal di ${appName.value}`,
     matched: 'Cocok di kedua pihak',
 };
 const hints = {
-    missing: 'HRMS sudah mengirim event ini, tetapi tidak ada di daftar penerima. Dapat dikirim ulang.',
-    unknown:
-        'Ada di daftar penerima, tetapi HRMS tidak punya event itu untuk langganan ini pada jendela ini. Ia dilaporkan saja dan tidak diubah.',
+    missing: `${appName.value} sudah mengirim event ini, tetapi tidak ada di daftar penerima. Dapat dikirim ulang.`,
+    unknown: `Ada di daftar penerima, tetapi ${appName.value} tidak punya event itu untuk langganan ini pada jendela ini. Ia dilaporkan saja dan tidak diubah.`,
     matched: 'Ada di kedua pihak.',
 };
 
@@ -53,8 +55,8 @@ function ids(key: 'missing' | 'unknown'): { shown: string[]; total: number } {
         <CardContent class="flex flex-col gap-4 text-sm">
             <template v-if="list">
                 <p>
-                    HRMS seharusnya mengirim {{ formatNumber(run.published) }} event pada jendela ini; daftar penerima
-                    memuat {{ formatNumber(run.received ?? 0) }} baris.
+                    {{ appName }} seharusnya mengirim {{ formatNumber(run.published) }} event pada jendela ini; daftar
+                    penerima memuat {{ formatNumber(run.received ?? 0) }} baris.
                 </p>
                 <div v-for="group in groups" :key="group.key" class="flex flex-col gap-2 rounded-md border p-3">
                     <div class="flex flex-wrap items-center gap-2">

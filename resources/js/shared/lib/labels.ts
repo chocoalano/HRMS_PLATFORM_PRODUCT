@@ -56,7 +56,7 @@ export const roleLabels: Record<Role, string> = {
 export const roleDescriptions: Record<Role, string> = {
     employee: 'Melihat profil sendiri serta mengubah telepon dan alamatnya.',
     hr_officer:
-        'Melihat, menambah, mengubah, mengimpor, dan mengekspor data karyawan; mengatur absensi, cuti, dan lembur; mengelola pengumuman; mengajukan dan menjalankan rekrutmen; serta melihat angka metrik.',
+        'Melihat, menambah, mengubah, mengimpor, dan mengekspor data karyawan; mengatur absensi, cuti, dan lembur; mengelola pengumuman; memutuskan klaim reimbursement dan mengatur email notifikasi; mengajukan dan menjalankan rekrutmen; serta melihat angka metrik.',
     hr_manager:
-        'Semua izin Staf HR, ditambah menghapus karyawan, memutuskan koreksi absensi, mengatur gaji dan simulasi payroll, memutuskan permintaan tenaga kerja, mengurus kinerja; serta mensertifikasi metrik dan mengajukan ekspor laporan analitik.',
+        'Semua izin Staf HR, ditambah menghapus karyawan, memutuskan koreksi absensi, mengatur gaji dan simulasi payroll, mengatur kasbon, tarif BPJS dan PPh 21 beserta data pajak karyawan, dan kursus, memutuskan permintaan tenaga kerja, mengurus kinerja; serta mensertifikasi metrik dan mengajukan ekspor laporan analitik.',
 };
